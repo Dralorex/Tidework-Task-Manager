@@ -128,6 +128,17 @@ export async function headObject(key: string) {
   };
 }
 
+export async function getObjectBytes(key: string) {
+  const client = getClient();
+  if (!client) throw new Error("R2 is not configured.");
+  const result = await client.send(
+    new GetObjectCommand({ Bucket: bucket(), Key: key }),
+  );
+  if (!result.Body) throw new Error("Empty object.");
+  const bytes = await result.Body.transformToByteArray();
+  return Buffer.from(bytes);
+}
+
 export async function deleteObject(key: string) {
   const client = getClient();
   if (!client) throw new Error("R2 is not configured.");

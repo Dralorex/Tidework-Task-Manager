@@ -10,6 +10,7 @@ import {
   AVATAR_MAX_BYTES,
   buildAvatarKey,
   deleteObject,
+  getObjectBytes,
   isR2Configured,
   putObjectBytes,
 } from "@/lib/r2";
@@ -122,6 +123,52 @@ export async function uploadAvatarAction(
       err instanceof Error ? err.message : "Couldn’t upload that picture.";
     if (message === "UNAUTHORIZED") {
       return { ok: false, error: "Sign in to update your profile picture." };
+    }
+    return { ok: false, error: message };
+  }
+}
+
+export async function updateAvatarShapeAction(
+  shape: string,
+): Promise<AvatarActionResult> {
+  try {
+    const user = await requireUser();
+    if (!user.avatarKey || user.avatarStatus === "none") {
+      return { ok: false, error: "Add a photo before changing its shape." };
+    }
+    if (!SHAPES.has(shape)) {
+      return { ok: false, error: "Choose a circle or rounded box." };
+    }
+    await prisma.user.update({
+      where: { id: user.id },
+      data: { avatarShape: shape },
+    });
+    revalidateAvatarPaths();
+    return { ok: true, status: user.avatarStatus, message: "Shape updated." };
+  } catch (err) {
+    const message = err instanceof Error ? err.message : "Couldn’t update the shape.";
+    if (message === "UNAUTHORIZED") {
+      return { ok: false, error: "Sign in to update your profile picture." };
+    }
+    return { ok: false, error: message };
+  }
+}
+
+export async function loadOwnAvatarAction(): Promise<
+  { ok: true; dataUrl: string } | { ok: false; error: string }
+> {
+  try {
+    const user = await requireUser();
+    if (!user.avatarKey) return { ok: false, error: "No photo to edit." };
+    const bytes = await getObjectBytes(user.avatarKey);
+    return {
+      ok: true,
+      dataUrl: `data:image/png;base64,${bytes.toString("base64")}`,
+    };
+  } catch (err) {
+    const message = err instanceof Error ? err.message : "Couldn’t open that photo.";
+    if (message === "UNAUTHORIZED") {
+      return { ok: false, error: "Sign in to edit your profile picture." };
     }
     return { ok: false, error: message };
   }

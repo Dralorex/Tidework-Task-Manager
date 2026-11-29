@@ -2,20 +2,25 @@ import { getAccountRosterPublic } from "@/lib/account-roster";
 import { getCurrentUser } from "@/lib/auth";
 import { switchAccountAction, removeDeviceAccountAction } from "@/app/actions/accounts";
 import { InlineActionForm } from "@/app/components/forms";
+import { SettingsChrome } from "@/app/components/settings-chrome";
 import Link from "next/link";
 import { redirect } from "next/navigation";
+import { parseQuickSettings } from "@/lib/quick-settings";
 
 export default async function AccountsPage() {
   const user = await getCurrentUser();
   if (!user) redirect("/login");
   const accounts = await getAccountRosterPublic(user.id);
 
+  const quick = parseQuickSettings(user.quickSettingsJson);
+
   return (
-    <main className="mx-auto max-w-lg px-4 py-10">
-      <h1 className="font-[family-name:var(--font-display)] text-3xl text-[color:var(--tide-deep)]">
-        Accounts
-      </h1>
-      <p className="mt-2 text-sm text-[color:var(--tide-deep)]/65">
+    <SettingsChrome
+      title="Accounts"
+      showBack
+      quickSetting={{ id: "accounts", checked: quick.accounts }}
+    >
+      <p className="text-sm text-[color:var(--tide-deep)]/65">
         Accounts saved on this device. Switch anytime — personal, business, or
         anything else. They’re just separate logins.
       </p>
@@ -77,6 +82,6 @@ export default async function AccountsPage() {
           </span>
         </Link>
       </div>
-    </main>
+    </SettingsChrome>
   );
 }

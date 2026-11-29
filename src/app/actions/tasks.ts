@@ -28,6 +28,12 @@ import type { ActionResult } from "@/app/actions/auth";
 import { personLabel } from "@/lib/utils";
 import { parseTagNames } from "@/lib/tags";
 import { isTaskPriority } from "@/lib/urgency";
+import { markWorkspaceActivity } from "@/lib/workspace-activity";
+
+function touched(workspaceId: string) {
+  revalidatePath(`/app/w/${workspaceId}`);
+  void markWorkspaceActivity(workspaceId);
+}
 
 async function requireTaskFolderAccess(
   workspaceId: string,
@@ -144,7 +150,7 @@ export async function createFolderAction(
     },
   });
 
-  revalidatePath(`/app/w/${workspaceId}`);
+  touched(workspaceId);
   return { ok: true };
 }
 
@@ -185,7 +191,7 @@ export async function renameFolderAction(
     data: { name },
   });
 
-  revalidatePath(`/app/w/${workspaceId}`);
+  touched(workspaceId);
   return { ok: true };
 }
 
@@ -272,7 +278,7 @@ export async function moveFolderAction(
     data: { parentId: newParentId },
   });
 
-  revalidatePath(`/app/w/${workspaceId}`);
+  touched(workspaceId);
   revalidatePath("/app", "layout");
   return { ok: true };
 }
@@ -352,7 +358,7 @@ export async function moveTaskToFolderAction(
     message: `${personLabel(user)} moved this task to “${dest.name}”`,
   });
 
-  revalidatePath(`/app/w/${workspaceId}`);
+  touched(workspaceId);
   revalidatePath("/app", "layout");
   return { ok: true };
 }
@@ -386,7 +392,7 @@ export async function deleteFolderAction(
   const parentId = folder.parentId;
   await prisma.folder.delete({ where: { id: folderId } });
 
-  revalidatePath(`/app/w/${workspaceId}`);
+  touched(workspaceId);
   return {
     ok: true,
     resetUrl: parentId
@@ -592,7 +598,7 @@ export async function createTaskAction(
     ]);
   }
 
-  revalidatePath(`/app/w/${workspaceId}`);
+  touched(workspaceId);
   revalidatePath("/app/notifications");
   revalidatePath("/app", "layout");
   return { ok: true };
@@ -640,7 +646,7 @@ export async function assignTaskAction(
       type: "assignment_cleared",
       message: `${personLabel(user)} cleared the assignment`,
     });
-    revalidatePath(`/app/w/${workspaceId}`);
+    touched(workspaceId);
     return { ok: true };
   }
 
@@ -692,7 +698,7 @@ export async function assignTaskAction(
     ),
   ]);
 
-  revalidatePath(`/app/w/${workspaceId}`);
+  touched(workspaceId);
   revalidatePath("/app/notifications");
   revalidatePath("/app", "layout");
   return { ok: true };
@@ -764,7 +770,7 @@ export async function claimTaskAction(
   });
 
   await syncCalendarForTask(taskId);
-  revalidatePath(`/app/w/${workspaceId}`);
+  touched(workspaceId);
   revalidatePath("/app", "layout");
   return { ok: true };
 }
@@ -854,7 +860,7 @@ export async function unclaimTaskAction(
   });
 
   await syncCalendarForTask(taskId);
-  revalidatePath(`/app/w/${workspaceId}`);
+  touched(workspaceId);
   revalidatePath("/app", "layout");
   return { ok: true };
 }
@@ -912,7 +918,7 @@ export async function updateTaskAction(
   });
 
   await syncCalendarForTask(taskId);
-  revalidatePath(`/app/w/${workspaceId}`);
+  touched(workspaceId);
   revalidatePath("/app", "layout");
   return { ok: true };
 }
@@ -945,7 +951,7 @@ export async function deleteTaskAction(
 
   await prisma.task.delete({ where: { id: taskId } });
 
-  revalidatePath(`/app/w/${workspaceId}`);
+  touched(workspaceId);
   revalidatePath("/app/calendar");
   revalidatePath("/app", "layout");
   return { ok: true };
@@ -1065,7 +1071,7 @@ export async function forceUnclaimTaskAction(
     }),
     pushRefreshForUsers([assigneeId, user.id], [`/app/w/${workspaceId}`]),
   ]);
-  revalidatePath(`/app/w/${workspaceId}`);
+  touched(workspaceId);
   revalidatePath("/app/notifications");
   revalidatePath("/app", "layout");
   return { ok: true };
@@ -1152,7 +1158,7 @@ export async function completeTaskAction(
       [`/app/w/${workspaceId}`],
     ),
   ]);
-  revalidatePath(`/app/w/${workspaceId}`);
+  touched(workspaceId);
   revalidatePath("/app/notifications");
   revalidatePath("/app", "layout");
   return { ok: true };
@@ -1263,7 +1269,7 @@ export async function reviewTaskAction(
       : Promise.resolve(),
     pushRefreshForUsers(notifyIds, [`/app/w/${workspaceId}`]),
   ]);
-  revalidatePath(`/app/w/${workspaceId}`);
+  touched(workspaceId);
   revalidatePath("/app/notifications");
   revalidatePath("/app", "layout");
   return { ok: true };
@@ -1311,7 +1317,7 @@ export async function addChecklistItemAction(
     message: `${personLabel(user)} added checklist item “${label}”`,
   });
 
-  revalidatePath(`/app/w/${workspaceId}`);
+  touched(workspaceId);
   return { ok: true };
 }
 
@@ -1362,7 +1368,7 @@ async function toggleChecklistItemCore(formData: FormData): Promise<ActionResult
   });
 
   // Local checkmarks only — no admin notifications.
-  revalidatePath(`/app/w/${workspaceId}`);
+  touched(workspaceId);
   return { ok: true };
 }
 
@@ -1420,7 +1426,7 @@ export async function addPrivateTagAction(
     });
   }
 
-  revalidatePath(`/app/w/${workspaceId}`);
+  touched(workspaceId);
   return { ok: true };
 }
 
@@ -1468,7 +1474,7 @@ export async function addPublicTagAction(
     });
   }
 
-  revalidatePath(`/app/w/${workspaceId}`);
+  touched(workspaceId);
   return { ok: true };
 }
 
@@ -1502,7 +1508,7 @@ export async function removeTaskTagAction(
     where: { taskId_tagId: { taskId, tagId } },
   });
 
-  revalidatePath(`/app/w/${workspaceId}`);
+  touched(workspaceId);
   return { ok: true };
 }
 
@@ -1577,7 +1583,7 @@ export async function archiveFolderAction(
     data,
   });
 
-  revalidatePath(`/app/w/${workspaceId}`);
+  touched(workspaceId);
   revalidatePath("/app/calendar");
   return { ok: true };
 }
@@ -1605,7 +1611,7 @@ export async function unarchiveFolderAction(
     data: unarchiveUpdateData(),
   });
 
-  revalidatePath(`/app/w/${workspaceId}`);
+  touched(workspaceId);
   revalidatePath("/app/calendar");
   return { ok: true };
 }

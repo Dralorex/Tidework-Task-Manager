@@ -868,6 +868,21 @@ body {
   pointer-events: none;
 }
 
+@keyframes rowgon-settle {
+  from { transform: scale(0.98); }
+  to { transform: scale(1); }
+}
+
+.rowgon-settle {
+  animation: rowgon-settle 220ms ease;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rowgon-settle {
+    animation: none;
+  }
+}
+
 @supports not (background: conic-gradient(from var(--rowgon-glow-angle), red, blue)) {
   .rowgon-glow-orbit::before {
     background: transparent;

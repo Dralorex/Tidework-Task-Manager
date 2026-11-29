@@ -1,6 +1,7 @@
 import bcrypt from "bcryptjs";
 import { cookies } from "next/headers";
 import { nanoid } from "nanoid";
+import { cache } from "react";
 import { upsertRosterAccount, removeRosterAccount } from "@/lib/account-roster";
 import { prisma } from "@/lib/db";
 import { personLabel } from "@/lib/utils";
@@ -112,7 +113,7 @@ export async function destroySession(opts: { removeFromRoster?: boolean } = {}) 
   }
 }
 
-export async function getCurrentUser() {
+export const getCurrentUser = cache(async function getCurrentUser() {
   const cookieStore = await cookies();
   const token =
     cookieStore.get(SESSION_COOKIE)?.value ??
@@ -140,7 +141,7 @@ export async function getCurrentUser() {
   }
 
   return session.user;
-}
+});
 
 export async function requireUser() {
   const user = await getCurrentUser();

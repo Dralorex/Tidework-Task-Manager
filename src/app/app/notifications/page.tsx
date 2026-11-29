@@ -1,4 +1,5 @@
 import { format } from "date-fns";
+import { PageInfoTip } from "@/app/components/page-info-tip";
 import {
   acceptInviteAction,
   declineInviteAction,
@@ -242,15 +243,10 @@ export default async function NotificationsPage() {
   return (
     <main className="mx-auto max-w-3xl px-4 py-10">
       <MarkNotificationsSeen hasUnread={hasUnread} />
-      <h1 className="font-[family-name:var(--font-display)] text-4xl text-[#0A3D45]">
+      <h1 className="flex items-center gap-2 font-[family-name:var(--font-display)] text-4xl text-[#0A3D45]">
         Alerts
+        <PageInfoTip text="Invites, friends, deadlines, role task activity, and task updates. Chat messages and DM requests live under Chat. Opening this tab clears the unread badge for inbox items (role activity is cleared per role when marked seen or when you open that role’s folders)." />
       </h1>
-      <p className="mt-2 text-[#0A3D45]/70">
-        Invites, friends, deadlines, role task activity, and task updates. Chat
-        messages and DM requests live under Chat. Opening this tab clears the
-        unread badge for inbox items (role activity is cleared per role when
-        marked seen or when         you open that role’s folders).
-      </p>
 
       {digestPreview ? (
         <WeeklyDigestPanel
@@ -332,7 +328,12 @@ export default async function NotificationsPage() {
               n.type === "CHAT_MESSAGE" && meta.groupId
                 ? `/app/chat?group=${meta.groupId}`
                 : n.type === "DEADLINE_SOON" && meta.workspaceId
-                  ? `/app/w/${meta.workspaceId}${meta.folderId ? `?folder=${meta.folderId}` : ""}`
+                  ? `/app/w/${meta.workspaceId}?${[
+                      meta.folderId ? `folder=${meta.folderId}` : "",
+                      meta.taskId ? `task=${meta.taskId}` : "",
+                    ]
+                      .filter(Boolean)
+                      .join("&")}`
                   : n.type === "TASK_REVIEW" ||
                       n.type === "TASK_APPROVED" ||
                       n.type === "TASK_REOPENED"

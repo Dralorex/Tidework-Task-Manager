@@ -12,6 +12,8 @@ import { requireUser } from "@/lib/auth";
 import { pushAlertInboxForUsers } from "@/lib/ably-server";
 import { handleBirthdayOnWorkspaceJoin } from "@/lib/birthday";
 import { prisma } from "@/lib/db";
+import { markWorkspaceActivity } from "@/lib/workspace-activity";
+
 import {
   INTERFACE_FEATURE_KEYS,
   parseWorkspaceInterfaceDefaults,
@@ -28,6 +30,11 @@ import {
 } from "@/lib/entitlements";
 import { recountSeatsAfterMembershipChange } from "@/lib/seat-recount";
 import { isPaidPlan } from "@/lib/plans";
+
+function touched(workspaceId: string) {
+  revalidatePath(`/app/w/${workspaceId}`);
+  void markWorkspaceActivity(workspaceId);
+}
 
 export async function createWorkspaceAction(
   _prev: ActionResult | null,
@@ -206,7 +213,7 @@ export async function inviteMemberAction(
     });
   }
 
-  revalidatePath(`/app/w/${workspaceId}`);
+  touched(workspaceId);
   revalidatePath("/app/notifications");
   revalidatePath("/app", "layout");
   return { ok: true };
@@ -349,7 +356,7 @@ export async function renameWorkspaceAction(
   });
 
   revalidatePath("/app");
-  revalidatePath(`/app/w/${workspaceId}`);
+  touched(workspaceId);
   return { ok: true };
 }
 
@@ -385,7 +392,7 @@ export async function leaveWorkspaceAction(
 
   await prisma.membership.delete({ where: { id: membership.id } });
   revalidatePath("/app");
-  revalidatePath(`/app/w/${workspaceId}`);
+  touched(workspaceId);
   return { ok: true, resetUrl: "/app" };
 }
 
@@ -446,7 +453,7 @@ export async function updateMemberRoleAction(
   });
 
   revalidatePath("/app");
-  revalidatePath(`/app/w/${workspaceId}`);
+  touched(workspaceId);
   revalidatePath("/app/notifications");
   revalidatePath("/app", "layout");
   return { ok: true };
@@ -481,7 +488,7 @@ export async function kickMemberAction(
 
   await prisma.membership.delete({ where: { id: target.id } });
   revalidatePath("/app");
-  revalidatePath(`/app/w/${workspaceId}`);
+  touched(workspaceId);
   return { ok: true };
 }
 
@@ -505,7 +512,7 @@ export async function updateUrgencyChipPrefsAction(
     },
   });
 
-  revalidatePath(`/app/w/${workspaceId}`);
+  touched(workspaceId);
   return { ok: true };
 }
 
@@ -541,7 +548,7 @@ export async function archiveWorkspaceAction(
   });
 
   revalidatePath("/app");
-  revalidatePath(`/app/w/${workspaceId}`);
+  touched(workspaceId);
   revalidatePath("/app", "layout");
   revalidatePath("/app/calendar");
   return { ok: true };
@@ -564,7 +571,7 @@ export async function unarchiveWorkspaceAction(
   });
 
   revalidatePath("/app");
-  revalidatePath(`/app/w/${workspaceId}`);
+  touched(workspaceId);
   revalidatePath("/app", "layout");
   revalidatePath("/app/calendar");
   return { ok: true };
@@ -590,7 +597,7 @@ export async function updateWorkspaceInterfaceApplyAction(
     data: { interfaceApplyToMembers: apply },
   });
 
-  revalidatePath(`/app/w/${workspaceId}`);
+  touched(workspaceId);
   return { ok: true };
 }
 
@@ -628,6 +635,6 @@ export async function updateWorkspaceInterfaceDefaultAction(
     },
   });
 
-  revalidatePath(`/app/w/${workspaceId}`);
+  touched(workspaceId);
   return { ok: true };
 }

@@ -9,6 +9,10 @@ import {
 } from "@/app/actions/accounts";
 import { AppLink } from "@/app/components/app-link";
 import { MenuSurface, menuItemClass } from "@/app/components/menu-surface";
+import {
+  QUICK_SETTING_LINKS,
+  type QuickSettings,
+} from "@/lib/quick-settings";
 
 export type NavAccount = {
   userId: string;
@@ -99,7 +103,7 @@ export function AccountSwitcher({
         className={`inline-flex min-w-0 items-center gap-1 truncate underline-offset-2 hover:underline ${
           compact ? "max-w-[7.5rem] text-xs" : "text-sm"
         } text-[color:var(--tide-deep)]/80`}
-        title="Profile"
+        title="Profile Info"
         compactPending={compact}
       >
         <span className="truncate">{displayLabel}</span>
@@ -108,7 +112,13 @@ export function AccountSwitcher({
   );
 }
 
-export function AppHamburgerMenu({ accounts }: { accounts: NavAccount[] }) {
+export function AppHamburgerMenu({
+  accounts,
+  quickSettings,
+}: {
+  accounts: NavAccount[];
+  quickSettings: QuickSettings;
+}) {
   const [open, setOpen] = useState(false);
   const [pending, startTransition] = useTransition();
   const router = useRouter();
@@ -137,26 +147,32 @@ export function AppHamburgerMenu({ accounts }: { accounts: NavAccount[] }) {
       )}
     >
       <AppLink
-        href="/app/profile"
-        className={`${menuItemClass()} inline-flex items-center gap-1.5`}
-        onClick={() => setOpen(false)}
-      >
-        Profile
-      </AppLink>
-      <AppLink
-        href="/app/accounts"
-        className={`${menuItemClass()} inline-flex items-center gap-1.5`}
-        onClick={() => setOpen(false)}
-      >
-        Account
-      </AppLink>
-      <AppLink
         href="/app/settings"
         className={`${menuItemClass()} inline-flex items-center gap-1.5`}
         onClick={() => setOpen(false)}
       >
         Settings
       </AppLink>
+      {QUICK_SETTING_LINKS.some((item) => quickSettings[item.id]) ? (
+        <>
+          <div className="mx-2 my-1 border-t border-[color:var(--tide-deep)]/10" />
+          <div className="px-3 py-1 text-[11px] font-semibold uppercase tracking-wide text-[color:var(--tide-deep)]/45">
+            Quick Settings
+          </div>
+          {QUICK_SETTING_LINKS.filter((item) => quickSettings[item.id]).map(
+            (item) => (
+              <AppLink
+                key={item.id}
+                href={item.href}
+                className={`${menuItemClass()} inline-flex items-center gap-1.5`}
+                onClick={() => setOpen(false)}
+              >
+                {item.label}
+              </AppLink>
+            ),
+          )}
+        </>
+      ) : null}
       <div className="mx-2 my-1 border-t border-[color:var(--tide-deep)]/10" />
       <div className="px-3 py-1 text-[11px] font-semibold uppercase tracking-wide text-[color:var(--tide-deep)]/45">
         Quick switch

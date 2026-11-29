@@ -1,10 +1,11 @@
 import { redirect } from "next/navigation";
 import { StartHereNewWorkspace } from "@/app/components/start-here-new-workspace";
-import { WorkspaceCardMenu } from "@/app/components/workspace-card-menu";
+import { WorkspaceBoard } from "@/app/components/workspace-board";
 import { canViewArchived, isArchived } from "@/lib/archive";
 import { getCurrentUser } from "@/lib/auth";
 import { prisma } from "@/lib/db";
 import { AppLink } from "@/app/components/app-link";
+import { parseWorkspaceSort } from "@/lib/workspace-sort";
 
 export default async function AppHomePage() {
   const user = await getCurrentUser();
@@ -21,36 +22,6 @@ export default async function AppHomePage() {
   );
   const active = visible.filter((m) => !isArchived(m.workspace));
   const archived = visible.filter((m) => isArchived(m.workspace));
-
-  const workspaceIds = active.map((m) => m.workspaceId);
-  const allMembers =
-    workspaceIds.length > 0
-      ? await prisma.membership.findMany({
-          where: { workspaceId: { in: workspaceIds } },
-          include: { user: true },
-          orderBy: { createdAt: "asc" },
-        })
-      : [];
-
-  const membersByWorkspace = new Map<
-    string,
-    {
-      userId: string;
-      role: string;
-      username: string;
-      nickname: string | null;
-    }[]
-  >();
-  for (const m of allMembers) {
-    const list = membersByWorkspace.get(m.workspaceId) ?? [];
-    list.push({
-      userId: m.userId,
-      role: m.role,
-      username: m.user.username,
-      nickname: m.user.nickname,
-    });
-    membersByWorkspace.set(m.workspaceId, list);
-  }
 
   const notifications = await prisma.notification.findMany({
     where: {
@@ -71,44 +42,17 @@ export default async function AppHomePage() {
         access.
       </div>
     ) : (
-      active.map((m, i) => {
-        const isOwner = m.role === "OWNER";
-        return (
-          <div
-            key={m.id}
-            className="tide-panel relative p-5 transition hover:-translate-y-0.5 hover:shadow-lg"
-            style={{ animationDelay: `${i * 60}ms` }}
-          >
-            <div className="flex items-start justify-between gap-2">
-              <AppLink
-                href={`/app/w/${m.workspaceId}`}
-                pending="sheen"
-                className="relative min-w-0 flex-1 rounded-lg"
-              >
-                <div className="flex flex-wrap items-center gap-2">
-                  <p className="font-[family-name:var(--font-display)] text-2xl text-[#0A3D45]">
-                    {m.workspace.name}
-                  </p>
-                  {isOwner ? (
-                    <span className="rounded-md bg-[#0A3D45]/10 px-1.5 py-0.5 text-[11px] font-semibold uppercase tracking-wide text-[#0A3D45]">
-                      Owner
-                    </span>
-                  ) : null}
-                </div>
-                <p className="mt-2 text-sm capitalize text-[#0A3D45]/60">
-                  {m.role.toLowerCase()}
-                </p>
-              </AppLink>
-              <WorkspaceCardMenu
-                workspaceId={m.workspaceId}
-                workspaceName={m.workspace.name}
-                role={m.role}
-                members={membersByWorkspace.get(m.workspaceId) ?? []}
-              />
-            </div>
-          </div>
-        );
-      })
+      <WorkspaceBoard
+        cards={active.map((m) => ({
+          membershipId: m.id,
+          workspaceId: m.workspaceId,
+          name: m.workspace.name,
+          role: m.role,
+          lastVisitedAt: m.lastVisitedAt?.toISOString() ?? null,
+          lastActivityAt: m.workspace.lastActivityAt?.toISOString() ?? null,
+        }))}
+        initialSort={parseWorkspaceSort(user.workspaceSortJson)}
+      />
     );
 
   return (

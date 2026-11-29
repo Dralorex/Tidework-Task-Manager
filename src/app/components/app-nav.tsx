@@ -11,6 +11,7 @@ import {
 import { BrandLockup } from "@/app/components/brand-mark";
 import { useLiveBadges } from "@/app/components/realtime-provider";
 import { UserAvatar } from "@/app/components/user-avatar";
+import type { QuickSettings } from "@/lib/quick-settings";
 
 type NavKey =
   | "home"
@@ -160,6 +161,7 @@ export function AppNav({
   unreadCount = 0,
   chatUnreadCount = 0,
   accounts = [],
+  quickSettings,
 }: {
   displayLabel: string;
   avatarUserId?: string;
@@ -168,6 +170,7 @@ export function AppNav({
   unreadCount?: number;
   chatUnreadCount?: number;
   accounts?: NavAccount[];
+  quickSettings: QuickSettings;
 }) {
   const pathname = usePathname();
   const live = useLiveBadges({ unreadCount, chatUnreadCount });
@@ -210,7 +213,7 @@ export function AppNav({
         accounts={accounts}
         compact={compact}
       />
-      <AppHamburgerMenu accounts={accounts} />
+      <AppHamburgerMenu accounts={accounts} quickSettings={quickSettings} />
     </div>
   );
 

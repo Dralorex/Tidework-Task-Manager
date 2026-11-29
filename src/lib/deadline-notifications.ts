@@ -103,7 +103,34 @@ export async function syncDeadlineNotifications(userId: string) {
   await pushAlertInboxForUsers([userId], {
     title: "Deadline getting close",
     body: `“${first.name}” is ${when}.${more}`,
-    url: `/app/w/${first.workspaceId}?folder=${first.folderId}`,
+    url: `/app/w/${first.workspaceId}?folder=${first.folderId}&task=${first.id}`,
     tag: `deadline-${userId}`,
   });
+}
+
+/** Hourly job: create today's deadline alerts even if that person has not opened the app. */
+export async function syncAllDeadlineNotifications() {
+  const now = new Date();
+  const tasks = await prisma.task.findMany({
+    where: {
+      dueDate: { not: null },
+      assigneeId: { not: null },
+      status: { in: ["CLAIMED", "IN_REVIEW", "OPEN"] },
+    },
+    select: { assigneeId: true, dueDate: true },
+  });
+  const userIds = new Set<string>();
+  for (const task of tasks) {
+    if (
+      task.assigneeId &&
+      task.dueDate &&
+      duePressure(task.dueDate, now) >= DEADLINE_NOTIFY_DATE_MIN
+    ) {
+      userIds.add(task.assigneeId);
+    }
+  }
+  for (const userId of userIds) {
+    await syncDeadlineNotifications(userId);
+  }
+  return { processed: userIds.size, detail: `${userIds.size} people checked` };
 }
