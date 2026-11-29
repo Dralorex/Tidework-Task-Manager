@@ -82,6 +82,10 @@ model User {
   interfacePrefsJson String?
   /** Show personal Follow / Always show / Always hide toggles in workspace sidebar. */
   showInterfaceTogglesInWorkspace Boolean @default(false)
+  /** Hamburger Quick Settings pins: { profileInfo, accounts, phone, interface, display }. */
+  quickSettingsJson String?
+  /** Workspace list sort: active mode, menu order, manual and custom orders. */
+  workspaceSortJson String?
   /** Soft-delete: username is freed; chats keep history labeled with deletedUsername. */
   deletedAt             DateTime?
   deletedUsername       String?
@@ -251,6 +255,8 @@ model Workspace {
   /** Soft-delete / archive — null means active */
   archivedAt DateTime?
   archivedById String?
+  /** Bumped when tasks, folders, or members change. Chat does not bump this. */
+  lastActivityAt DateTime @default(now())
   /** all | roles | members — who (besides Admin+) can still open it */
   archiveVisibility String?
   archiveVisibilityRoles String?
@@ -283,6 +289,8 @@ model Membership {
   workspaceId String
   userId      String
   role        Role
+  /** Last time this member opened the workspace. */
+  lastVisitedAt DateTime?
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
 

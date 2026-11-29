@@ -2,6 +2,7 @@
 
 import { useRef, useState, type ReactNode } from "react";
 import { AppLink } from "@/app/components/app-link";
+import { PageInfoTip } from "@/app/components/page-info-tip";
 import { InlineActionForm } from "@/app/components/forms";
 import { StartHereWorkspaceGlow } from "@/app/components/start-here-workspace-glow";
 import { createWorkspaceAction } from "@/app/actions/workspaces";
@@ -35,13 +36,10 @@ export function StartHereNewWorkspace({
     <>
       <div className="flex flex-col gap-8 md:flex-row md:items-end md:justify-between">
         <div className="animate-tide-rise">
-          <h1 className="font-[family-name:var(--font-display)] text-4xl text-[#0A3D45] sm:text-5xl">
-            Your workspaces
+          <h1 className="flex items-center gap-2 font-[family-name:var(--font-display)] text-4xl text-[#0A3D45] sm:text-5xl">
+            Workspaces
+            <PageInfoTip text="Each workspace is its own tide pool. Create a workspace with Folders, Roles, and Tasks. Then add people, give them roles and tasks, or let them select their own tasks." />
           </h1>
-          <p className="mt-2 max-w-lg text-[#0A3D45]/70">
-            Each workspace is its own tide pool — folders, tasks, and people with
-            roles.
-          </p>
         </div>
         <div
           ref={createRef}

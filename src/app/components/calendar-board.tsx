@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { PageInfoTip } from "@/app/components/page-info-tip";
 import {
   addMonths,
   eachDayOfInterval,
@@ -831,12 +832,10 @@ export function CalendarBoard({
     <main className="mx-auto max-w-6xl px-4 py-10">
       <div className="flex flex-col justify-between gap-5 lg:flex-row lg:items-end">
         <div>
-          <h1 className="font-[family-name:var(--font-display)] text-4xl text-[#0A3D45]">
+          <h1 className="flex items-center gap-2 font-[family-name:var(--font-display)] text-4xl text-[#0A3D45]">
             Calendar
+            <PageInfoTip text="Keep claimed work, plans, and shared birthdays on one tide chart." />
           </h1>
-          <p className="mt-2 text-[#0A3D45]/70">
-            Keep claimed work, plans, and shared birthdays on one tide chart.
-          </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <div className="flex rounded-full border border-[#0A3D45]/15 bg-white/50 p-1">

@@ -1,4 +1,5 @@
 import { format } from "date-fns";
+import { PageInfoTip } from "@/app/components/page-info-tip";
 import { AppLink } from "@/app/components/app-link";
 import { InlineActionForm } from "@/app/components/forms";
 import { ChatMessageBody } from "@/app/components/chat-composer";
@@ -501,12 +502,10 @@ export default async function ChatPage({
       <section className="tide-panel flex h-[min(36rem,calc(100dvh-6rem))] min-h-[28rem] flex-col self-start overflow-hidden p-5">
         {tab === "hub" && !active ? (
           <div className="min-h-0 flex-1 overflow-y-auto">
-            <h1 className="font-[family-name:var(--font-display)] text-2xl text-[#0A3D45]">
+            <h1 className="flex items-center gap-2 font-[family-name:var(--font-display)] text-2xl text-[#0A3D45]">
               Chat
+              <PageInfoTip text="Choose Groups, Workspace groups, or DMs to browse conversations." />
             </h1>
-            <p className="mt-1 text-sm text-[#0A3D45]/60">
-              Choose Groups, Workspace groups, or DMs to browse conversations.
-            </p>
             <div className="mt-8 flex flex-col gap-3">
               <AppLink
                 href={listHref("groups")}

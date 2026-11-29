@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState, useTransition } from "react";
+import { listWorkspaceMembersAction } from "@/app/actions/workspace-members";
 import { useRouter } from "next/navigation";
 import {
   deleteWorkspaceAction,
@@ -24,19 +25,36 @@ export function WorkspaceCardMenu({
   workspaceId,
   workspaceName,
   role,
-  members,
+  members: membersProp,
 }: {
   workspaceId: string;
   workspaceName: string;
   role: string;
-  members: Member[];
+  members?: Member[];
 }) {
   const isOwner = role === "OWNER";
   const canKick = role === "OWNER" || role === "ADMIN";
   const [open, setOpen] = useState(false);
   const [panel, setPanel] = useState<"menu" | "rename" | "members">("menu");
+  const [members, setMembers] = useState<Member[] | null>(membersProp ?? null);
+  const [membersError, setMembersError] = useState<string | null>(null);
   const [name, setName] = useState(workspaceName);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (panel !== "members" || members) return;
+    let cancel = false;
+    void listWorkspaceMembersAction(workspaceId)
+      .then((rows) => {
+        if (!cancel) setMembers(rows);
+      })
+      .catch(() => {
+        if (!cancel) setMembersError("Couldn’t load members.");
+      });
+    return () => {
+      cancel = true;
+    };
+  }, [panel, members, workspaceId]);
   const [pending, startTransition] = useTransition();
   const router = useRouter();
 
@@ -206,8 +224,14 @@ export function WorkspaceCardMenu({
               ← Back
             </button>
             <p className="text-xs font-semibold text-[#0A3D45]">Members</p>
+            {membersError ? (
+              <p className="text-xs text-[#9b2f22]">{membersError}</p>
+            ) : null}
+            {!members ? (
+              <p className="text-xs text-[#0A3D45]/60">Loading members…</p>
+            ) : null}
             <ul className="space-y-2">
-              {members.map((m) => (
+              {(members ?? []).map((m) => (
                 <li
                   key={m.userId}
                   className="rounded-md border border-[#0A3D45]/10 px-2 py-1.5 text-sm"

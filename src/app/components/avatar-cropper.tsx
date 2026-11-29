@@ -188,8 +188,7 @@ export function AvatarCropper({
       <div className="tide-panel w-full max-w-md space-y-4 p-5 shadow-xl">
         <h3 className="font-semibold text-[#0A3D45]">Fit your photo</h3>
         <p className="text-xs text-[#0A3D45]/65">
-          Drag to position, zoom to frame. The clear zone is what people will
-          see.
+          Crop and Zoom photo to your liking
         </p>
 
         <div className="flex justify-center">

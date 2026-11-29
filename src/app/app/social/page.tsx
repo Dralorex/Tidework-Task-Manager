@@ -1,4 +1,5 @@
 import { redirect } from "next/navigation";
+import { PageInfoTip } from "@/app/components/page-info-tip";
 import { InlineActionForm } from "@/app/components/forms";
 import { FriendRowMenu } from "@/app/components/friend-row-menu";
 import {
@@ -78,13 +79,10 @@ export default async function SocialPage() {
 
   return (
     <main className="mx-auto max-w-3xl px-4 py-10">
-      <h1 className="font-[family-name:var(--font-display)] text-4xl text-[#0A3D45]">
+      <h1 className="flex items-center gap-2 font-[family-name:var(--font-display)] text-4xl text-[#0A3D45]">
         Friends
+        <PageInfoTip text="Friends can DM without sharing a workspace. Workspace-only DMs still need an accept on the first message." />
       </h1>
-      <p className="mt-2 text-[#0A3D45]/70">
-        Friends can DM without sharing a workspace. Workspace-only DMs still need an
-        accept on the first message.
-      </p>
 
       <div className="tide-panel mt-8 p-5">
         <h2 className="font-[family-name:var(--font-display)] text-xl text-[#0A3D45]">

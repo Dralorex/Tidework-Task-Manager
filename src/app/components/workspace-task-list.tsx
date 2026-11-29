@@ -26,6 +26,8 @@ export function WorkspaceTaskList({
   emptyMessage,
   showRecurrenceChip = true,
   showTaskHistory = true,
+  focusTaskId,
+  listVersion = 0,
 }: {
   workspaceId: string;
   userId: string;
@@ -40,6 +42,8 @@ export function WorkspaceTaskList({
   emptyMessage?: string;
   showRecurrenceChip?: boolean;
   showTaskHistory?: boolean;
+  focusTaskId?: string;
+  listVersion?: number;
 }) {
   const { sortMode, setSortMode, modes, sorted } = useChipAwareTaskSort(
     tasks,
@@ -68,6 +72,8 @@ export function WorkspaceTaskList({
         emptyMessage={emptyMessage}
         showRecurrenceChip={showRecurrenceChip}
         showTaskHistory={showTaskHistory}
+        focusTaskId={focusTaskId}
+        listVersion={listVersion}
       />
     </div>
   );

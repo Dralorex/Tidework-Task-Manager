@@ -67,21 +67,27 @@ function TaskSection({
   sectionId,
   title,
   count,
+  forceOpen = false,
   children,
 }: {
   workspaceId: string;
   sectionId: SectionId;
   title: string;
   count: number;
+  forceOpen?: boolean;
   children: React.ReactNode;
 }) {
   // Default closed; restore saved preference after mount.
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(forceOpen);
 
   useEffect(() => {
+    if (forceOpen) {
+      setOpen(true);
+      return;
+    }
     const saved = readOpenMap(workspaceId)[sectionId];
     if (typeof saved === "boolean") setOpen(saved);
-  }, [workspaceId, sectionId]);
+  }, [workspaceId, sectionId, forceOpen]);
 
   const toggle = () => {
     setOpen((prev) => {
@@ -132,6 +138,8 @@ export function TaskStatusSections({
   emptyMessage,
   showRecurrenceChip = true,
   showTaskHistory = true,
+  focusTaskId,
+  listVersion = 0,
 }: {
   workspaceId: string;
   userId: string;
@@ -147,6 +155,8 @@ export function TaskStatusSections({
   emptyMessage?: string;
   showRecurrenceChip?: boolean;
   showTaskHistory?: boolean;
+  focusTaskId?: string;
+  listVersion?: number;
 }) {
   const grouped: Record<SectionId, WorkspaceTaskData[]> = {
     unclaimed: [],
@@ -179,6 +189,7 @@ export function TaskStatusSections({
             sectionId={section.id}
             title={section.title}
             count={list.length}
+            forceOpen={Boolean(focusTaskId && list.some((task) => task.id === focusTaskId))}
           >
             {list.length === 0 ? (
               <li className="text-sm text-[#0A3D45]/50">None</li>
@@ -198,6 +209,8 @@ export function TaskStatusSections({
                   moveOptions={moveOptions}
                   showRecurrenceChip={showRecurrenceChip}
                   showTaskHistory={showTaskHistory}
+                  autoOpen={task.id === focusTaskId}
+                  listVersion={listVersion}
                 />
               ))
             )}

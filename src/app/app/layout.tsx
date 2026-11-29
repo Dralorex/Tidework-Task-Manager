@@ -1,5 +1,6 @@
 import { after } from "next/server";
 import { redirect } from "next/navigation";
+import { Suspense } from "react";
 import { AppNav } from "@/app/components/app-nav";
 import { FloatingChatWidget } from "@/app/components/floating-chat-widget";
 import { LiveRefresh } from "@/app/components/live-refresh";
@@ -13,6 +14,8 @@ import { getCurrentUser } from "@/lib/auth";
 import { getNavBadgeCountsCached } from "@/lib/nav-badges";
 import { syncUserNotificationsThrottled } from "@/lib/notification-sync";
 import { personLabel } from "@/lib/utils";
+import { parseQuickSettings } from "@/lib/quick-settings";
+import { SettingsReturnMemory } from "@/app/components/settings-return-memory";
 
 export default async function AppSectionLayout({
   children,
@@ -43,6 +46,9 @@ export default async function AppSectionLayout({
         initialUnreadCount={unreadCount}
         initialChatUnreadCount={chatUnreadCount}
       >
+        <Suspense fallback={null}>
+          <SettingsReturnMemory />
+        </Suspense>
         <AppNav
           displayLabel={personLabel(user)}
           avatarUserId={user.id}
@@ -51,6 +57,7 @@ export default async function AppSectionLayout({
           unreadCount={unreadCount}
           chatUnreadCount={chatUnreadCount}
           accounts={accounts}
+          quickSettings={parseQuickSettings(user.quickSettingsJson)}
         />
         {children}
         <FloatingChatWidget chatUnreadCount={chatUnreadCount} />

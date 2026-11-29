@@ -185,11 +185,7 @@ export function WebPushSettings({
   const needsRepair = !server.configured || pairBroken;
 
   return (
-    <details className="tide-panel p-5" open>
-      <summary className="cursor-pointer font-semibold text-[color:var(--tide-deep)]">
-        Phone notifications
-      </summary>
-      <div className="mt-4 space-y-3 text-sm text-[color:var(--tide-deep)]/75">
+    <div className="space-y-3 text-sm text-[color:var(--tide-deep)]/75">
         {status === "loading" ? <p>Checking this device…</p> : null}
 
         {status === "unsupported" ? (
@@ -366,7 +362,6 @@ export function WebPushSettings({
             {error}
           </p>
         ) : null}
-      </div>
-    </details>
+    </div>
   );
 }

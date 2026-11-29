@@ -2,7 +2,9 @@
 
 import { useRef, useState, useTransition } from "react";
 import {
+  loadOwnAvatarAction,
   removeAvatarAction,
+  updateAvatarShapeAction,
   uploadAvatarAction,
 } from "@/app/actions/avatar";
 import {
@@ -24,9 +26,14 @@ export function ProfileAvatarPanel({
 }) {
   const inputRef = useRef<HTMLInputElement>(null);
   const [cropFile, setCropFile] = useState<File | null>(null);
+  const [localShape, setLocalShape] = useState<AvatarShape>(
+    shape === "rounded" ? "rounded" : "circle",
+  );
+  const [localStatus, setLocalStatus] = useState(status);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [pending, startTransition] = useTransition();
+  const hasPhoto = localStatus !== "none";
 
   function onPick(file: File | undefined) {
     setError(null);
@@ -50,7 +57,24 @@ export function ProfileAvatarPanel({
         setError(result.error);
         return;
       }
+      setLocalShape(nextShape);
+      setLocalStatus(result.status);
       setMessage(result.message);
+    });
+  }
+
+  function onEdit() {
+    setError(null);
+    setMessage(null);
+    startTransition(async () => {
+      const result = await loadOwnAvatarAction();
+      if (!result.ok) {
+        setError(result.error);
+        return;
+      }
+      const response = await fetch(result.dataUrl);
+      const blob = await response.blob();
+      setCropFile(new File([blob], "avatar.png", { type: "image/png" }));
     });
   }
 
@@ -63,34 +87,47 @@ export function ProfileAvatarPanel({
         setError(result.error);
         return;
       }
+      setLocalStatus("none");
+      setMessage(result.message);
+    });
+  }
+
+  function onShape(next: AvatarShape) {
+    if (next === localShape) return;
+    setError(null);
+    setMessage(null);
+    const previous = localShape;
+    setLocalShape(next);
+    startTransition(async () => {
+      const result = await updateAvatarShapeAction(next);
+      if (!result.ok) {
+        setLocalShape(previous);
+        setError(result.error);
+        return;
+      }
       setMessage(result.message);
     });
   }
 
   const statusLabel =
-    status === "approved"
+    localStatus === "approved"
       ? "Live"
-      : status === "pending"
+      : localStatus === "pending"
         ? "Pending review"
-        : status === "rejected"
+        : localStatus === "rejected"
           ? "Rejected — try another"
           : "No photo yet";
 
   return (
     <div className="space-y-3">
       <h3 className="font-semibold text-[#0A3D45]">Profile picture</h3>
-      <p className="text-xs text-[#0A3D45]/60">
-        PNG only. You’ll crop with zoom and drag before saving. Photos are
-        safety-checked; clear NSFW is blocked, borderline ones wait for a
-        moderator.
-      </p>
 
       <div className="flex items-center gap-4">
         <UserAvatar
           userId={userId}
           label={label}
-          shape={shape}
-          status={status === "rejected" ? "none" : status}
+          shape={localShape}
+          status={localStatus === "rejected" ? "none" : localStatus}
           size={72}
         />
         <div className="min-w-0 text-sm text-[#0A3D45]/75">
@@ -98,29 +135,67 @@ export function ProfileAvatarPanel({
             Status: <strong>{statusLabel}</strong>
           </p>
           <p className="text-xs text-[#0A3D45]/55">
-            Shape: {shape === "rounded" ? "Rounded box" : "Circle"}
+            Shape: {localShape === "rounded" ? "Rounded box" : "Circle"}
           </p>
         </div>
       </div>
+
+      {hasPhoto ? (
+        <div className="flex gap-2">
+          <button
+            type="button"
+            className={`tide-btn-secondary flex-1 text-sm ${
+              localShape === "circle" ? "ring-2 ring-[#0A3D45]/40" : ""
+            }`}
+            disabled={pending}
+            onClick={() => onShape("circle")}
+          >
+            Circle
+          </button>
+          <button
+            type="button"
+            className={`tide-btn-secondary flex-1 text-sm ${
+              localShape === "rounded" ? "ring-2 ring-[#0A3D45]/40" : ""
+            }`}
+            disabled={pending}
+            onClick={() => onShape("rounded")}
+          >
+            Rounded box
+          </button>
+        </div>
+      ) : null}
 
       <input
         ref={inputRef}
         type="file"
         accept="image/png"
         className="hidden"
-        onChange={(e) => onPick(e.target.files?.[0])}
+        onChange={(e) => {
+          onPick(e.target.files?.[0]);
+          e.target.value = "";
+        }}
       />
 
       <div className="flex flex-wrap gap-2">
+        {hasPhoto ? (
+          <button
+            type="button"
+            className="tide-btn-secondary text-sm disabled:opacity-60"
+            disabled={pending}
+            onClick={onEdit}
+          >
+            {pending ? "Working…" : "Edit"}
+          </button>
+        ) : null}
         <button
           type="button"
           className="tide-btn-secondary text-sm disabled:opacity-60"
           disabled={pending}
           onClick={() => inputRef.current?.click()}
         >
-          {pending ? "Working…" : "Upload PNG"}
+          {pending ? "Working…" : "Change"}
         </button>
-        {status !== "none" ? (
+        {hasPhoto ? (
           <button
             type="button"
             className="tide-btn-secondary text-sm disabled:opacity-60"
@@ -133,14 +208,12 @@ export function ProfileAvatarPanel({
       </div>
 
       {error ? <p className="text-sm text-[#9b2f22]">{error}</p> : null}
-      {message ? (
-        <p className="text-sm text-[#0A3D45]/75">{message}</p>
-      ) : null}
+      {message ? <p className="text-sm text-[#0A3D45]/75">{message}</p> : null}
 
       {cropFile ? (
         <AvatarCropper
           file={cropFile}
-          initialShape={shape === "rounded" ? "rounded" : "circle"}
+          initialShape={localShape}
           onCancel={() => setCropFile(null)}
           onConfirm={onConfirm}
         />

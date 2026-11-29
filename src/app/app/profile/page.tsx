@@ -3,20 +3,26 @@ import { redirect } from "next/navigation";
 import { BirthdaySettingsForm } from "@/app/components/birthday-settings-form";
 import { DeleteAccountPanel } from "@/app/components/delete-account-panel";
 import { ProfileSettingsForm } from "@/app/components/profile-settings-form";
+import { SettingsChrome } from "@/app/components/settings-chrome";
 import { getCurrentUser } from "@/lib/auth";
 import { isPlatformAdmin } from "@/lib/platform-admin";
+import { parseQuickSettings } from "@/lib/quick-settings";
 import { personLabel } from "@/lib/utils";
 
 export default async function ProfilePage() {
   const user = await getCurrentUser();
   if (!user) redirect("/login");
 
+  const quick = parseQuickSettings(user.quickSettingsJson);
+
   return (
-    <main className="mx-auto max-w-lg px-4 py-10">
-      <h1 className="font-[family-name:var(--font-display)] text-4xl text-[#0A3D45]">
-        Profile
-      </h1>
-      <p className="mt-2 text-sm text-[#0A3D45]/70">
+    <SettingsChrome
+      title="Profile Info"
+      info="When photos are removed or changed, all data of old photos are fully removed from our database."
+      showBack
+      quickSetting={{ id: "profileInfo", checked: quick.profileInfo }}
+    >
+      <p className="text-sm text-[#0A3D45]/70">
         Shown as {personLabel(user)} across Rowgon. Nickname is preferred once
         set.
       </p>
@@ -56,6 +62,6 @@ export default async function ProfilePage() {
       <div className="mt-8">
         <DeleteAccountPanel />
       </div>
-    </main>
+    </SettingsChrome>
   );
 }

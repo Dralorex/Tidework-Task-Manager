@@ -31,6 +31,7 @@ import {
 import { RoleActivityNotices } from "@/app/components/role-activity-notices";
 import { MarkRoleActivitySeen } from "@/app/components/mark-role-activity-seen";
 import { getCurrentUser } from "@/lib/auth";
+import { noteWorkspaceVisit } from "@/lib/workspace-activity";
 import { prisma } from "@/lib/db";
 import {
   parsePersonalInterfacePrefs,
@@ -79,6 +80,9 @@ const taskInclude = {
       tag: { select: { name: true, isPublic: true, creatorId: true } },
     },
   },
+};
+
+const taskDetailInclude = {
   checklistItems: { orderBy: { sortOrder: "asc" as const } },
   activities: {
     orderBy: { createdAt: "desc" as const },
@@ -103,6 +107,7 @@ export default async function WorkspacePage({
     tag?: string;
     setup?: string;
     inbox?: string;
+    task?: string;
   }>;
 }) {
   const user = await getCurrentUser();
@@ -110,6 +115,9 @@ export default async function WorkspacePage({
 
   const { workspaceId } = await params;
   const sp = await searchParams;
+  after(() => {
+    void noteWorkspaceVisit(user.id, workspaceId);
+  });
   const showSetup = sp.setup === "1";
   const inbox =
     sp.inbox === "mine" ? "mine" : sp.inbox === "review" ? "review" : null;
@@ -384,6 +392,32 @@ export default async function WorkspacePage({
       })
       .sort((a, b) => b.relevance - a.relevance || compareTasksByUrgency(a.task, b.task))
       .map(({ task }) => task);
+  }
+
+  const focusTaskId = sp.task?.trim() || "";
+  let taskMissing = false;
+  if (focusTaskId && !tasks.some((task) => task.id === focusTaskId)) {
+    const found = await prisma.task.findFirst({
+      where: { id: focusTaskId, workspaceId },
+      select: { folderId: true },
+    });
+    if (found && found.folderId && sp.folder !== found.folderId && !inbox) {
+      redirect(
+        `/app/w/${workspaceId}?folder=${found.folderId}&task=${focusTaskId}`,
+      );
+    }
+    taskMissing = true;
+  }
+
+  let focusedDetail: {
+    checklistItems: { id: string; label: string; done: boolean; sortOrder: number }[];
+    activities: { id: string; message: string; createdAt: Date; type: string }[];
+  } | null = null;
+  if (focusTaskId && !taskMissing) {
+    focusedDetail = await prisma.task.findFirst({
+      where: { id: focusTaskId, workspaceId },
+      select: taskDetailInclude,
+    });
   }
 
   const canEditBase = canEditContent(membership.role);
@@ -988,12 +1022,32 @@ export default async function WorkspacePage({
               />
             ) : null}
 
+            {taskMissing ? (
+              <p className="mb-3 rounded-lg bg-[#9b2f22]/10 px-3 py-2 text-sm text-[#9b2f22]">
+                Task no longer available.
+              </p>
+            ) : null}
             <WorkspaceTaskList
               workspaceId={workspaceId}
               userId={user.id}
               canEdit={canEdit}
               isRoot={listIsRoot}
-              tasks={tasks}
+              tasks={tasks.map((task) => ({
+                ...task,
+                checklistItems:
+                  task.id === focusTaskId
+                    ? (focusedDetail?.checklistItems ?? []).map((item) => ({
+                        id: item.id,
+                        label: item.label,
+                        done: item.done,
+                      }))
+                    : [],
+                activities:
+                  task.id === focusTaskId ? (focusedDetail?.activities ?? []) : [],
+                detailsLoaded: task.id === focusTaskId && Boolean(focusedDetail),
+              }))}
+              focusTaskId={taskMissing ? undefined : focusTaskId || undefined}
+              listVersion={Date.now()}
               publicTagOptions={publicTagOptions}
               privateTagOptions={privateTagOptions}
               urgencyChips={urgencyChips}

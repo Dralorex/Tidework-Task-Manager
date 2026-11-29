@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, useTransition } from "react";
+import { useEffect, useRef, useState, useTransition } from "react";
 import { format } from "date-fns";
 import { useRouter } from "next/navigation";
 import { SoftNavLink } from "@/app/components/soft-nav";
@@ -31,6 +31,7 @@ import {
 } from "@/app/actions/tasks";
 import { personLabel } from "@/lib/utils";
 import { confirmDelete } from "@/lib/confirm";
+import { loadTaskDetailAction } from "@/app/actions/task-detail";
 import type { FolderMoveOption } from "@/lib/folder-tree";
 import type { TaskPriority, TaskStatus } from "@/generated/prisma/client";
 import { PRIORITY_LABELS, TASK_PRIORITIES } from "@/lib/urgency";
@@ -73,7 +74,9 @@ export type WorkspaceTaskData = {
   folder: { id: string; name: string } | null;
   tags: TagLink[];
   checklistItems: { id: string; label: string; done: boolean }[];
-  activities: { id: string; message: string; createdAt: Date; type: string }[];
+  activities: { id: string; message: string; createdAt: Date | string; type: string }[];
+  /** False until checklist and history are loaded for an expanded row. */
+  detailsLoaded?: boolean;
 };
 
 function dueInputValue(due: Date | null) {
@@ -504,6 +507,8 @@ export function WorkspaceTaskRow({
   moveOptions = [],
   showRecurrenceChip = true,
   showTaskHistory = true,
+  autoOpen = false,
+  listVersion = 0,
 }: {
   workspaceId: string;
   task: WorkspaceTaskData;
@@ -517,6 +522,8 @@ export function WorkspaceTaskRow({
   moveOptions?: FolderMoveOption[];
   showRecurrenceChip?: boolean;
   showTaskHistory?: boolean;
+  autoOpen?: boolean;
+  listVersion?: number;
 }) {
   const isClaimed = Boolean(task.assigneeId);
   const isOpenAssigned = task.status === "OPEN" && Boolean(task.assigneeId);
@@ -533,10 +540,19 @@ export function WorkspaceTaskRow({
     isOpenAssigned && task.assigneeId === userId
       ? "Claim assignment"
       : "Claim Task";
-  const [expanded, setExpanded] = useState(false);
+  const [expanded, setExpanded] = useState(autoOpen);
   const [historyOpen, setHistoryOpen] = useState(false);
-  const checklist = task.checklistItems ?? [];
-  const activities = task.activities ?? [];
+  const [detail, setDetail] = useState<{
+    checklistItems: WorkspaceTaskData["checklistItems"];
+    activities: WorkspaceTaskData["activities"];
+  } | null>(
+    task.detailsLoaded
+      ? { checklistItems: task.checklistItems, activities: task.activities }
+      : null,
+  );
+  const rowRef = useRef<HTMLLIElement>(null);
+  const checklist = detail?.checklistItems ?? task.checklistItems ?? [];
+  const activities = detail?.activities ?? task.activities ?? [];
   const isDone = task.status === "DONE";
   const completedLabel = task.completedAt
     ? `Completed ${format(task.completedAt, "MMM d, yyyy")}`
@@ -558,8 +574,36 @@ export function WorkspaceTaskRow({
   );
 
   useEffect(() => {
-    setExpanded(false);
-  }, [task.id, isClaimed]);
+    setExpanded(autoOpen);
+  }, [task.id, isClaimed, autoOpen]);
+
+  useEffect(() => {
+    if (!autoOpen) return;
+    const node = rowRef.current;
+    if (!node) return;
+    node.style.scrollMarginTop = "28vh";
+    node.scrollIntoView({ behavior: "smooth", block: "start" });
+    const url = new URL(window.location.href);
+    if (url.searchParams.has("task")) {
+      url.searchParams.delete("task");
+      window.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
+    }
+  }, [autoOpen, task.id]);
+
+  useEffect(() => {
+    if (!expanded) return;
+    let cancel = false;
+    void loadTaskDetailAction(task.id).then((result) => {
+      if (cancel || !result.ok) return;
+      setDetail({
+        checklistItems: result.checklistItems,
+        activities: result.activities,
+      });
+    });
+    return () => {
+      cancel = true;
+    };
+  }, [expanded, task.id, listVersion]);
 
   function expandFromEmptySpace(e: React.MouseEvent) {
     if (expanded) return;
@@ -581,6 +625,7 @@ export function WorkspaceTaskRow({
 
   return (
     <li
+      ref={rowRef}
       className={`tide-panel relative overflow-hidden p-4 pl-5 transition ${
         expanded ? "pb-20 sm:pb-4" : "cursor-pointer"
       }`}
@@ -686,6 +731,9 @@ export function WorkspaceTaskRow({
 
           {expanded ? (
             <>
+              {!detail ? (
+                <p className="text-sm text-[#0A3D45]/55">Loading details…</p>
+              ) : null}
               {isDone ? (
                 <div className="mt-2">
                   <UrgencyChips

@@ -22,11 +22,9 @@ const MODE_OPTIONS: { value: InterfacePrefMode; label: string }[] = [
 export function InterfaceSettings({
   prefs,
   showTogglesInWorkspace,
-  defaultOpen = true,
 }: {
   prefs: PersonalInterfacePrefs;
   showTogglesInWorkspace: boolean;
-  defaultOpen?: boolean;
 }) {
   const [local, setLocal] = useState(prefs);
   const [showInWorkspace, setShowInWorkspace] = useState(showTogglesInWorkspace);
@@ -70,11 +68,8 @@ export function InterfaceSettings({
   }
 
   return (
-    <details className="tide-panel p-5" open={defaultOpen}>
-      <summary className="cursor-pointer font-semibold text-[color:var(--tide-deep)]">
-        Interface
-      </summary>
-      <p className="mt-2 text-xs text-[color:var(--tide-deep)]/60">
+    <div>
+      <p className="text-xs text-[color:var(--tide-deep)]/60">
         Choose what you see in workspaces. Follow workspace uses Admin+ defaults
         when they apply them to members; otherwise the app default (on).
       </p>
@@ -134,6 +129,6 @@ export function InterfaceSettings({
       {error ? (
         <p className="mt-3 text-sm text-[#9b2f22]">{error}</p>
       ) : null}
-    </details>
+    </div>
   );
 }

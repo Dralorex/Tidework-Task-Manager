@@ -5,8 +5,15 @@ import type { ActionResult } from "@/app/actions/auth";
 import { requireUser } from "@/lib/auth";
 import { markRoleActivitySeen } from "@/lib/folder-access";
 import { prisma } from "@/lib/db";
+import { markWorkspaceActivity } from "@/lib/workspace-activity";
+
 import { canManagePeople, requireMembership } from "@/lib/permissions";
 import { assertCanCreateCustomRole } from "@/lib/entitlements";
+
+function touched(workspaceId: string) {
+  revalidatePath(`/app/w/${workspaceId}`);
+  void markWorkspaceActivity(workspaceId);
+}
 
 export async function createWorkspaceRoleAction(
   _prev: ActionResult | null,
@@ -40,7 +47,7 @@ export async function createWorkspaceRoleAction(
     data: { workspaceId, name },
   });
 
-  revalidatePath(`/app/w/${workspaceId}`);
+  touched(workspaceId);
   return { ok: true };
 }
 
@@ -62,7 +69,7 @@ export async function deleteWorkspaceRoleAction(
   if (!role) return { ok: false, error: "Role not found." };
 
   await prisma.workspaceRole.delete({ where: { id: roleId } });
-  revalidatePath(`/app/w/${workspaceId}`);
+  touched(workspaceId);
   return { ok: true };
 }
 
@@ -110,7 +117,7 @@ export async function setMemberCustomRolesAction(
       : []),
   ]);
 
-  revalidatePath(`/app/w/${workspaceId}`);
+  touched(workspaceId);
   return { ok: true };
 }
 
@@ -170,7 +177,7 @@ export async function setFolderRolesAction(
     }),
   ]);
 
-  revalidatePath(`/app/w/${workspaceId}`);
+  touched(workspaceId);
   return { ok: true };
 }
 
@@ -198,7 +205,7 @@ export async function setWorkspaceRoleHideFoldersAction(
     },
   });
 
-  revalidatePath(`/app/w/${workspaceId}`);
+  touched(workspaceId);
   return { ok: true };
 }
 
@@ -227,7 +234,7 @@ export async function markRoleActivitySeenAction(
     roleIds: owned.map((r) => r.id),
   });
 
-  revalidatePath(`/app/w/${workspaceId}`);
+  touched(workspaceId);
   revalidatePath("/app/notifications");
   revalidatePath("/app");
   return { ok: true };
