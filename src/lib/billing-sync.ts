@@ -5,6 +5,7 @@ import { getStripe } from "@/lib/stripe";
 import {
   baseFeeCents,
   parsePlanId,
+  PLANS,
   seatPortionCents,
   type BillingInterval,
   type PlanId,
@@ -14,8 +15,8 @@ import { sendEmail } from "@/lib/mail";
 
 const GRACE_MS = 3 * 24 * 60 * 60 * 1000;
 
-/** Software as a service (SaaS), business use. Eligible for Stripe Managed Payments. */
-const SAAS_TAX_CODE = "txcd_10103000";
+/** Software as a service (SaaS), business use. Eligible for Stripe Tax. */
+export const SAAS_TAX_CODE = "txcd_10103000";
 
 function productTaxCode(product: Stripe.Product): string | null {
   const code = product.tax_code;
@@ -64,6 +65,7 @@ export async function createCheckoutSubscription(opts: {
   seats: number;
   successUrl: string;
   cancelUrl: string;
+  skipTax?: boolean;
 }) {
   const stripe = getStripe();
   if (!stripe) throw new Error("Stripe is not configured.");
@@ -121,6 +123,13 @@ export async function createCheckoutSubscription(opts: {
     // This account enables Managed Payments by default, which rejects products
     // that have no tax code. Rowgon is not using Stripe as merchant of record.
     managed_payments: { enabled: false },
+    ...(opts.skipTax
+      ? {}
+      : {
+          automatic_tax: { enabled: true },
+          billing_address_collection: "required" as const,
+          customer_update: { address: "auto" as const },
+        }),
     success_url: opts.successUrl,
     cancel_url: opts.cancelUrl,
     client_reference_id: opts.workspaceId,
@@ -202,6 +211,29 @@ export async function syncSubscriptionToWorkspace(
   const effectivePlan: PlanId =
     status === "CANCELED" || status === "UNPAID" ? "FREE" : (plan as PlanId) ?? "FREE";
 
+  const existing = await prisma.workspaceBilling.findUnique({
+    where: { workspaceId },
+    select: { compAllPlans: true },
+  });
+  if (existing?.compAllPlans) {
+    await prisma.workspaceBilling.update({
+      where: { workspaceId },
+      data: {
+        status: "ACTIVE",
+        paymentGraceUntil: null,
+        cancelAtPeriodEnd: false,
+        ...(subscription.status === "canceled"
+          ? {
+              stripeSubscriptionId: null,
+              stripeBaseItemId: null,
+              stripeSeatItemId: null,
+            }
+          : {}),
+      },
+    });
+    return;
+  }
+
   await prisma.workspaceBilling.upsert({
     where: { workspaceId },
     create: {
@@ -244,12 +276,25 @@ export async function bumpSubscriptionSeats(
   workspaceId: string,
   newSeats: number,
 ) {
-  const stripe = getStripe();
-  if (!stripe) throw new Error("Stripe is not configured.");
-
   const billing = await prisma.workspaceBilling.findUnique({
     where: { workspaceId },
   });
+  if (billing?.compAllPlans) {
+    const seats = Math.max(newSeats, billing.seatQuantity, 5);
+    const max = PLANS[billing.plan].maxSeats;
+    if (max != null && seats > max) {
+      throw new Error(`${PLANS[billing.plan].name} allows up to ${max} seats.`);
+    }
+    await prisma.workspaceBilling.update({
+      where: { workspaceId },
+      data: { seatQuantity: seats },
+    });
+    return;
+  }
+
+  const stripe = getStripe();
+  if (!stripe) throw new Error("Stripe is not configured.");
+
   if (!billing?.stripeSubscriptionId || billing.plan === "FREE") {
     throw new Error("Workspace has no paid subscription.");
   }
@@ -349,9 +394,17 @@ export async function handleCheckoutCompleted(session: Stripe.Checkout.Session) 
     });
     const refreshed = await stripe.subscriptions.retrieve(subId);
     await syncSubscriptionToWorkspace(refreshed);
+    const workspaceId = refreshed.metadata?.workspaceId;
+    if (workspaceId) {
+      await cancelOtherWorkspaceSubscriptions(stripe, workspaceId, subId);
+    }
     return;
   }
   await syncSubscriptionToWorkspace(subscription);
+  const workspaceId = subscription.metadata?.workspaceId;
+  if (workspaceId) {
+    await cancelOtherWorkspaceSubscriptions(stripe, workspaceId, subId);
+  }
 }
 
 export async function handleInvoicePaymentFailed(invoice: Stripe.Invoice) {
@@ -417,4 +470,299 @@ export async function handleInvoicePaid(invoice: Stripe.Invoice) {
       paymentGraceUntil: null,
     },
   });
+}
+
+const PLAN_RANK: Record<PlanId, number> = {
+  FREE: 0,
+  TEAM: 1,
+  BUSINESS: 2,
+  ENTERPRISE: 3,
+};
+
+async function cancelOtherWorkspaceSubscriptions(
+  stripe: Stripe,
+  workspaceId: string,
+  keepSubscriptionId: string,
+) {
+  const billing = await prisma.workspaceBilling.findUnique({
+    where: { workspaceId },
+    select: { workspace: { select: { owner: { select: { stripeCustomerId: true } } } } },
+  });
+  const customerId = billing?.workspace.owner.stripeCustomerId;
+  if (!customerId) return;
+  const list = await stripe.subscriptions.list({
+    customer: customerId,
+    status: "all",
+    limit: 100,
+  });
+  for (const sub of list.data) {
+    if (sub.id === keepSubscriptionId) continue;
+    if (sub.metadata?.workspaceId !== workspaceId) continue;
+    if (sub.status === "canceled" || sub.status === "incomplete_expired") continue;
+    await stripe.subscriptions.cancel(sub.id);
+  }
+}
+
+async function priceForAmount(
+  stripe: Stripe,
+  productId: string,
+  cents: number,
+  interval: BillingInterval,
+  metadata: Record<string, string>,
+) {
+  return stripe.prices.create({
+    currency: "usd",
+    unit_amount: Math.max(cents, 0),
+    recurring: { interval: stripeInterval(interval) },
+    product: productId,
+    tax_behavior: "exclusive",
+    metadata,
+  });
+}
+
+/** Edit the workspace's one subscription. Decreases wait until period end. */
+export async function applySubscriptionChange(opts: {
+  workspaceId: string;
+  nextPlan: Exclude<PlanId, "FREE">;
+  nextSeats: number;
+}) {
+  const stripe = getStripe();
+  if (!stripe) throw new Error("Stripe is not configured.");
+
+  const billing = await prisma.workspaceBilling.findUnique({
+    where: { workspaceId: opts.workspaceId },
+  });
+  if (!billing?.stripeSubscriptionId || billing.plan === "FREE") {
+    return { mode: "checkout" as const };
+  }
+
+  const interval = billing.interval ?? "MONTHLY";
+  const currentSeats = billing.seatQuantity;
+  const planUp = PLAN_RANK[opts.nextPlan] > PLAN_RANK[billing.plan];
+  const planDown = PLAN_RANK[opts.nextPlan] < PLAN_RANK[billing.plan];
+  const seatsUp = opts.nextSeats > currentSeats;
+  const seatsDown = opts.nextSeats < currentSeats;
+  const periodEnd = billing.currentPeriodEnd ?? new Date();
+
+  const activePlan = planUp ? opts.nextPlan : billing.plan;
+  const activeSeats = seatsUp ? opts.nextSeats : currentSeats;
+
+  if (planUp || seatsUp) {
+    const baseProductId = await ensureProduct(stripe, `Rowgon ${activePlan}`, {
+      rowgonKey: `base_${activePlan}`,
+    });
+    const basePrice = await priceForAmount(
+      stripe,
+      baseProductId,
+      baseFeeCents(activePlan, interval),
+      interval,
+      { workspaceId: opts.workspaceId, plan: activePlan },
+    );
+    if (billing.stripeBaseItemId) {
+      await stripe.subscriptionItems.update(billing.stripeBaseItemId, {
+        price: basePrice.id,
+        proration_behavior: "create_prorations",
+      });
+    }
+
+    const seatCents =
+      interval === "YEARLY"
+        ? seatPortionCents(activeSeats) * 10
+        : seatPortionCents(activeSeats);
+    let seatItemId = billing.stripeSeatItemId;
+    if (seatCents > 0) {
+      const seatProductId = await ensureProduct(stripe, "Rowgon seats", {
+        rowgonKey: "seats",
+      });
+      const seatPrice = await priceForAmount(
+        stripe,
+        seatProductId,
+        seatCents,
+        interval,
+        { workspaceId: opts.workspaceId, seats: String(activeSeats) },
+      );
+      if (seatItemId) {
+        await stripe.subscriptionItems.update(seatItemId, {
+          price: seatPrice.id,
+          proration_behavior: "create_prorations",
+        });
+      } else {
+        const item = await stripe.subscriptionItems.create({
+          subscription: billing.stripeSubscriptionId,
+          price: seatPrice.id,
+          quantity: 1,
+          proration_behavior: "create_prorations",
+        });
+        seatItemId = item.id;
+      }
+    }
+
+    await stripe.subscriptions.update(billing.stripeSubscriptionId, {
+      metadata: {
+        workspaceId: opts.workspaceId,
+        plan: activePlan,
+        seats: String(activeSeats),
+        interval,
+      },
+    });
+
+    await prisma.workspaceBilling.update({
+      where: { workspaceId: opts.workspaceId },
+      data: {
+        plan: activePlan,
+        seatQuantity: activeSeats,
+        stripeSeatItemId: seatItemId,
+      },
+    });
+  }
+
+  const pending =
+    planDown || seatsDown
+      ? {
+          pendingPlan: planDown ? opts.nextPlan : null,
+          pendingSeatQuantity: seatsDown ? opts.nextSeats : null,
+          pendingEffectiveAt: periodEnd,
+        }
+      : {
+          pendingPlan: null,
+          pendingSeatQuantity: null,
+          pendingEffectiveAt: null,
+        };
+
+  await prisma.workspaceBilling.update({
+    where: { workspaceId: opts.workspaceId },
+    data: pending,
+  });
+
+  await cancelOtherWorkspaceSubscriptions(
+    stripe,
+    opts.workspaceId,
+    billing.stripeSubscriptionId,
+  );
+
+  return { mode: "updated" as const };
+}
+
+/** Apply decreases that have reached the next payment date. */
+export async function applyDueBillingChanges() {
+  const now = new Date();
+  const due = await prisma.workspaceBilling.findMany({
+    where: {
+      pendingEffectiveAt: { lte: now },
+      OR: [
+        { pendingPlan: { not: null } },
+        { pendingSeatQuantity: { not: null } },
+      ],
+    },
+  });
+
+  let processed = 0;
+  for (const billing of due) {
+    const nextPlan =
+      billing.pendingPlan && billing.pendingPlan !== "FREE"
+        ? billing.pendingPlan
+        : billing.plan;
+    const nextSeats = billing.pendingSeatQuantity ?? billing.seatQuantity;
+    const stripe = getStripe();
+    if (stripe && billing.stripeSubscriptionId && nextPlan !== "FREE") {
+      const interval = billing.interval ?? "MONTHLY";
+      const baseProductId = await ensureProduct(stripe, `Rowgon ${nextPlan}`, {
+        rowgonKey: `base_${nextPlan}`,
+      });
+      const basePrice = await priceForAmount(
+        stripe,
+        baseProductId,
+        baseFeeCents(nextPlan, interval),
+        interval,
+        { workspaceId: billing.workspaceId, plan: nextPlan },
+      );
+      if (billing.stripeBaseItemId) {
+        await stripe.subscriptionItems.update(billing.stripeBaseItemId, {
+          price: basePrice.id,
+          proration_behavior: "none",
+        });
+      }
+      const seatCents =
+        interval === "YEARLY"
+          ? seatPortionCents(nextSeats) * 10
+          : seatPortionCents(nextSeats);
+      if (billing.stripeSeatItemId) {
+        if (seatCents <= 0) {
+          await stripe.subscriptionItems.del(billing.stripeSeatItemId, {
+            proration_behavior: "none",
+          });
+        } else {
+          const seatProductId = await ensureProduct(stripe, "Rowgon seats", {
+            rowgonKey: "seats",
+          });
+          const seatPrice = await priceForAmount(
+            stripe,
+            seatProductId,
+            seatCents,
+            interval,
+            { workspaceId: billing.workspaceId, seats: String(nextSeats) },
+          );
+          await stripe.subscriptionItems.update(billing.stripeSeatItemId, {
+            price: seatPrice.id,
+            proration_behavior: "none",
+          });
+        }
+      }
+      await stripe.subscriptions.update(billing.stripeSubscriptionId, {
+        metadata: {
+          workspaceId: billing.workspaceId,
+          plan: nextPlan,
+          seats: String(nextSeats),
+          interval,
+        },
+      });
+    }
+
+    await prisma.workspaceBilling.update({
+      where: { id: billing.id },
+      data: {
+        plan: nextPlan === "FREE" ? billing.plan : nextPlan,
+        seatQuantity: nextSeats,
+        pendingPlan: null,
+        pendingSeatQuantity: null,
+        pendingEffectiveAt: null,
+        stripeSeatItemId: nextSeats <= 5 ? null : billing.stripeSeatItemId,
+      },
+    });
+    processed += 1;
+  }
+  return processed;
+}
+
+/** Schedule unused seats to leave the next bill when auto-close is on. */
+export async function scheduleAutoCloseSeats() {
+  const rows = await prisma.workspaceBilling.findMany({
+    where: {
+      autoCloseEmptySeats: true,
+      plan: { not: "FREE" },
+      pendingSeatQuantity: null,
+      currentPeriodEnd: { not: null },
+    },
+    select: {
+      workspaceId: true,
+      seatQuantity: true,
+      currentPeriodEnd: true,
+      workspace: { select: { _count: { select: { memberships: true } } } },
+    },
+  });
+  let scheduled = 0;
+  for (const row of rows) {
+    const target = Math.max(row.workspace._count.memberships, 5);
+    if (target < row.seatQuantity && row.currentPeriodEnd) {
+      await prisma.workspaceBilling.update({
+        where: { workspaceId: row.workspaceId },
+        data: {
+          pendingSeatQuantity: target,
+          pendingEffectiveAt: row.currentPeriodEnd,
+        },
+      });
+      scheduled += 1;
+    }
+  }
+  return scheduled;
 }

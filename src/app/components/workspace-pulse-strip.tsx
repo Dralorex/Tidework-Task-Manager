@@ -1,5 +1,6 @@
 "use client";
 
+import type { ReactNode } from "react";
 import { SoftNavLink } from "@/app/components/soft-nav";
 
 export function WorkspacePulseStrip({
@@ -11,6 +12,7 @@ export function WorkspacePulseStrip({
   needsReviewCount,
   showPulse = true,
   showInbox = true,
+  trailing,
 }: {
   workspaceId: string;
   counts: {
@@ -26,6 +28,7 @@ export function WorkspacePulseStrip({
   needsReviewCount: number;
   showPulse?: boolean;
   showInbox?: boolean;
+  trailing?: ReactNode;
 }) {
   const base = `/app/w/${workspaceId}`;
   const tab = (
@@ -97,23 +100,28 @@ export function WorkspacePulseStrip({
       ) : null}
 
       {showInbox ? (
-        <div className="flex flex-wrap gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap gap-2">
           {tab(base, inbox === null, "Folders")}
           {tab(
             `${base}?inbox=mine`,
             inbox === "mine",
-            "My claimed",
+            "My Claimed",
             myClaimedCount,
           )}
           {canReview
             ? tab(
                 `${base}?inbox=review`,
                 inbox === "review",
-                "Needs review",
+                "Needs Review",
                 needsReviewCount,
               )
             : null}
+          </div>
+          {trailing}
         </div>
+      ) : trailing ? (
+        <div className="flex justify-end">{trailing}</div>
       ) : null}
     </div>
   );

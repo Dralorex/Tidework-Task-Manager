@@ -1,7 +1,28 @@
 import { getAppBaseUrl } from "@/lib/mail";
 
-function shell(title: string, bodyHtml: string, bodyText: string) {
+export function contactFooter(unsubscribeUrl?: string) {
+  const unsubHtml = unsubscribeUrl
+    ? `<p style="margin:8px 0 0;font-size:12px;"><a href="${unsubscribeUrl}" style="color:rgba(10,61,69,0.7);">Email preferences</a></p>`
+    : "";
+  const unsubText = unsubscribeUrl ? `\nEmail preferences: ${unsubscribeUrl}` : "";
+  return {
+    html: `<p style="margin:24px 0 0;font-size:12px;line-height:1.5;color:rgba(10,61,69,0.55);">
+      Contact us at Rowgon<br />
+      Phone Number: (801) 901-0006<br />
+      Email: <a href="mailto:support@rowgon.com" style="color:rgba(10,61,69,0.7);">support@rowgon.com</a>
+    </p>${unsubHtml}`,
+    text: `\nContact us at Rowgon\nPhone Number: (801) 901-0006\nEmail: support@rowgon.com${unsubText}\n`,
+  };
+}
+
+function shell(
+  title: string,
+  bodyHtml: string,
+  bodyText: string,
+  unsubscribeUrl?: string,
+) {
   const brand = "Rowgon";
+  const footer = contactFooter(unsubscribeUrl);
   return {
     html: `<!DOCTYPE html>
 <html>
@@ -15,9 +36,7 @@ function shell(title: string, bodyHtml: string, bodyText: string) {
                 <p style="margin:0 0 8px;font-size:22px;font-weight:700;">${brand}</p>
                 <h1 style="margin:0 0 16px;font-size:24px;line-height:1.3;">${title}</h1>
                 ${bodyHtml}
-                <p style="margin:24px 0 0;font-size:12px;color:rgba(10,61,69,0.55);">
-                  Sent by Rowgon regarding your account. Manage email settings in Profile.
-                </p>
+                ${footer.html}
               </td>
             </tr>
           </table>
@@ -26,7 +45,7 @@ function shell(title: string, bodyHtml: string, bodyText: string) {
     </table>
   </body>
 </html>`,
-    text: `${brand}\n\n${title}\n\n${bodyText}\n\nSent by Rowgon regarding your account. Manage email settings in Profile.\n`,
+    text: `${brand}\n\n${title}\n\n${bodyText}\n${footer.text}`,
   };
 }
 

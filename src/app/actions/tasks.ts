@@ -515,6 +515,13 @@ export async function createTaskAction(
     return { ok: false, error: "Recurring tasks need a first due date." };
   }
 
+  const { assertCanCreateTask } = await import("@/lib/storage-usage");
+  const storageError = await assertCanCreateTask(
+    workspaceId,
+    Buffer.byteLength(name) + Buffer.byteLength(description),
+  );
+  if (storageError) return { ok: false, error: storageError };
+
   const task = await prisma.task.create({
     data: {
       workspaceId,

@@ -126,6 +126,24 @@ export function totalPeriodCents(
   return baseFeeCents(plan, interval) + seatsCharge;
 }
 
+const MB = 1024 * 1024;
+
+/** Task-history pool: starting amount plus 8 MB for each seat still on the bill. */
+export function taskHistoryAllowanceBytes(plan: PlanId, seats: number): number {
+  const startMb = { FREE: 16, TEAM: 64, BUSINESS: 256, ENTERPRISE: 512 }[plan];
+  return (startMb + 8 * Math.max(0, Math.floor(seats))) * MB;
+}
+
+/** Workspace chat pool before attachments. Friend chats are not included. */
+export function chatAllowanceBytes(plan: PlanId): number {
+  return {
+    FREE: 100 * MB,
+    TEAM: 1024 * MB,
+    BUSINESS: 5 * 1024 * MB,
+    ENTERPRISE: 10 * 1024 * MB,
+  }[plan];
+}
+
 export function formatUsdFromCents(cents: number): string {
   return new Intl.NumberFormat("en-US", {
     style: "currency",

@@ -22,7 +22,6 @@ import { PendingInvitesDropdown } from "@/app/components/pending-invites-dropdow
 import { ChatSidebarSection } from "@/app/components/chat-sidebar-section";
 import { WorkspaceMembersPanel } from "@/app/components/workspace-members-panel";
 import { WorkspaceRolesPanel } from "@/app/components/workspace-roles-panel";
-import { WorkspaceBillingPanel } from "@/app/components/workspace-billing-panel";
 import { UrgencyChipSettings } from "@/app/components/urgency-chip-settings";
 import {
   PersonalWorkspaceInterfacePanel,
@@ -52,6 +51,11 @@ import { personLabel, searchRelevance } from "@/lib/utils";
 import { parseTagNames } from "@/lib/tags";
 import { TagFilterField } from "@/app/components/tag-filter-field";
 import { WorkspacePulseStrip } from "@/app/components/workspace-pulse-strip";
+import {
+  EditWorkspaceButton,
+  WorkspaceEditPanels,
+  WorkspaceEditProvider,
+} from "@/app/components/workspace-edit-bar";
 import {
   ArchiveFolderControls,
   ArchiveWorkspacePanel,
@@ -464,7 +468,6 @@ export default async function WorkspacePage({
 
   const [
     entitlements,
-    billingRow,
     roleActivity,
     pendingInvites,
     workspaceMembers,
@@ -478,7 +481,6 @@ export default async function WorkspacePage({
     savedTemplates,
   ] = await Promise.all([
     getWorkspaceEntitlements(workspaceId),
-    prisma.workspaceBilling.findUnique({ where: { workspaceId } }),
     getRoleActivityUnread(user.id, workspaceId, userRoleIds),
     canInvite
       ? prisma.invite.findMany({
@@ -663,10 +665,38 @@ export default async function WorkspacePage({
     showTotal: workspace.showUrgencyTotal,
   };
 
+  const atSeatCap =
+    entitlements.definition.maxSeats != null &&
+    entitlements.memberCount >= entitlements.definition.maxSeats;
+
+  const editButtons = [
+    canEditBase && !workspaceArchived
+      ? { id: "folders", label: "Add Folders" }
+      : null,
+    canInvite && ui.sidebarInvite ? { id: "invite", label: "Invite" } : null,
+    canManageRoles && ui.sidebarRoles ? { id: "roles", label: "Roles" } : null,
+    canManageRoles ? { id: "urgency", label: "Urgency Chips" } : null,
+    canManageRoles ? { id: "defaults", label: "Interface Defaults" } : null,
+    user.showInterfaceTogglesInWorkspace
+      ? { id: "mine", label: "My Interface" }
+      : null,
+    ui.sidebarMembers ? { id: "members", label: "Members" } : null,
+    isOwner
+      ? {
+          id: "billing",
+          label: "Billing",
+          href: `/app/w/${workspaceId}/billing`,
+        }
+      : null,
+  ].filter(
+    (button): button is { id: string; label: string; href?: string } =>
+      button != null,
+  );
+
   const sectionTitle = inbox
     ? inbox === "mine"
-      ? "My claimed"
-      : "Needs review"
+      ? "My Claimed"
+      : "Needs Review"
     : currentFolder
       ? currentFolder.name
       : "All Tasks";
@@ -723,8 +753,14 @@ export default async function WorkspacePage({
               ) : null}
             </h1>
             <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1">
-              <p className="text-sm capitalize text-[#0A3D45]/60">
-                You’re {membership.role.toLowerCase()}
+              <p className="text-sm text-[color:var(--tide-deep)]/60">
+                {membership.role === "OWNER"
+                  ? "You’re the Owner"
+                  : membership.role === "ADMIN"
+                    ? "You’re an Admin"
+                    : membership.role === "EDITOR"
+                      ? "You’re an Editor"
+                      : "You’re a Member"}
               </p>
               {canArchive && !workspaceArchived ? (
                 <ArchiveWorkspacePanel
@@ -785,6 +821,99 @@ export default async function WorkspacePage({
           </>
         ) : null}
 
+        <WorkspaceEditProvider
+          buttons={editButtons}
+          startOpen={ui.onboarding}
+          capBillingHref={
+            atSeatCap && isOwner ? `/app/w/${workspaceId}/billing` : null
+          }
+          panels={{
+            folders: (
+              <WorkspaceFoldersSidebar
+                workspaceId={workspaceId}
+                parentId={currentFolder?.id ?? null}
+                parentName={currentFolder?.name ?? null}
+                roleNames={roleOptions.map((r) => r.name)}
+                canSetAccess={canManageRoles}
+                canEdit={canEdit}
+                templateParentId={templateParentFolder?.id ?? null}
+                templateParentName={templateParentFolder?.name ?? null}
+                currentFolderId={currentFolder?.id ?? null}
+                canSaveTemplates={canArchive}
+                savedTemplates={savedTemplates}
+              />
+            ),
+            invite: (
+              <ChatSidebarSection
+                title="Invite"
+                description="Invite a friend by username, or type an email. They’ll get a link to join this workspace."
+              >
+                <InlineActionForm
+                  className="flex flex-col gap-2"
+                  action={inviteMemberAction}
+                  submitLabel="Send invite"
+                >
+                  <input type="hidden" name="workspaceId" value={workspaceId} />
+                  <FriendInvitePicker
+                    friends={inviteFriends}
+                    targetName="target"
+                    excludeIds={workspaceMembers.map((m) => m.userId)}
+                  />
+                  <select name="role" className="tide-input text-sm" defaultValue="MEMBER">
+                    <option value="ADMIN">Admin</option>
+                    <option value="EDITOR">Editor</option>
+                    <option value="MEMBER">Member</option>
+                  </select>
+                </InlineActionForm>
+                <PendingInvitesDropdown
+                  invites={pendingInvites.map((inv) => ({
+                    id: inv.id,
+                    label: inv.targetUsername ?? inv.targetEmail ?? "invite",
+                    role: inv.role,
+                    token: inv.token,
+                  }))}
+                />
+              </ChatSidebarSection>
+            ),
+            roles: (
+              <WorkspaceRolesPanel
+                workspaceId={workspaceId}
+                roles={workspaceRoles.map((r) => ({
+                  id: r.id,
+                  name: r.name,
+                  memberCount: r._count.members,
+                  hideFolders: r.hideFolders,
+                }))}
+                canManage={canManageRoles}
+              />
+            ),
+            urgency: (
+              <UrgencyChipSettings
+                workspaceId={workspaceId}
+                showBase={workspace.showUrgencyBase}
+                showDate={workspace.showUrgencyDate}
+                showTotal={workspace.showUrgencyTotal}
+                canManage={canManageRoles}
+              />
+            ),
+            defaults: (
+              <WorkspaceInterfaceDefaultsPanel
+                workspaceId={workspaceId}
+                applyToMembers={workspace.interfaceApplyToMembers}
+                defaults={workspaceInterfaceDefaults}
+              />
+            ),
+            mine: <PersonalWorkspaceInterfacePanel prefs={personalInterface} />,
+            members: (
+              <WorkspaceMembersPanel
+                workspaceId={workspaceId}
+                members={memberRows}
+                viewerRole={membership.role}
+                workspaceRoles={roleOptions}
+              />
+            ),
+          }}
+        >
         <WorkspacePulseStrip
           workspaceId={workspaceId}
           counts={counts}
@@ -794,7 +923,11 @@ export default async function WorkspacePage({
           needsReviewCount={needsReviewCount}
           showPulse={showPulse}
           showInbox={showInboxTabs}
+          trailing={
+            editButtons.length > 0 ? <EditWorkspaceButton /> : null
+          }
         />
+        <WorkspaceEditPanels />
 
         {roleActivity.length > 0 ? (
           <div className="mt-6">
@@ -809,116 +942,7 @@ export default async function WorkspacePage({
           />
         ) : null}
 
-        <div className="mt-8 grid gap-6 lg:grid-cols-[240px_1fr]">
-          <aside className={`space-y-4 ${inbox ? "hidden lg:block" : ""}`}>
-            <div className="tide-panel p-4">
-              <WorkspaceFoldersSidebar
-                workspaceId={workspaceId}
-                parentId={currentFolder?.id ?? null}
-                parentName={currentFolder?.name ?? null}
-                roleNames={roleOptions.map((r) => r.name)}
-                canSetAccess={canManageRoles}
-                canEdit={canEdit}
-                templateParentId={templateParentFolder?.id ?? null}
-                templateParentName={templateParentFolder?.name ?? null}
-                currentFolderId={currentFolder?.id ?? null}
-                canSaveTemplates={canArchive}
-                savedTemplates={savedTemplates}
-              />
-            </div>
-
-            {canInvite && ui.sidebarInvite ? (
-              <div className="tide-panel p-4">
-                <ChatSidebarSection
-                  title="Invite"
-                  description="Invite a friend by username, or type an email. They’ll get a link to join this workspace."
-                >
-                  <InlineActionForm
-                    className="flex flex-col gap-2"
-                    action={inviteMemberAction}
-                    submitLabel="Send invite"
-                  >
-                    <input type="hidden" name="workspaceId" value={workspaceId} />
-                    <FriendInvitePicker
-                      friends={inviteFriends}
-                      targetName="target"
-                      excludeIds={workspaceMembers.map((m) => m.userId)}
-                    />
-                    <select name="role" className="tide-input text-sm" defaultValue="MEMBER">
-                      <option value="ADMIN">Admin</option>
-                      <option value="EDITOR">Editor</option>
-                      <option value="MEMBER">Member</option>
-                    </select>
-                  </InlineActionForm>
-                  <PendingInvitesDropdown
-                    invites={pendingInvites.map((inv) => ({
-                      id: inv.id,
-                      label: inv.targetUsername ?? inv.targetEmail ?? "invite",
-                      role: inv.role,
-                      token: inv.token,
-                    }))}
-                  />
-                </ChatSidebarSection>
-              </div>
-            ) : null}
-
-            {ui.sidebarRoles ? (
-              <WorkspaceRolesPanel
-                workspaceId={workspaceId}
-                roles={workspaceRoles.map((r) => ({
-                  id: r.id,
-                  name: r.name,
-                  memberCount: r._count.members,
-                  hideFolders: r.hideFolders,
-                }))}
-                canManage={canManageRoles}
-              />
-            ) : null}
-
-            <UrgencyChipSettings
-              workspaceId={workspaceId}
-              showBase={workspace.showUrgencyBase}
-              showDate={workspace.showUrgencyDate}
-              showTotal={workspace.showUrgencyTotal}
-              canManage={canManageRoles}
-            />
-
-            {canManageRoles ? (
-              <WorkspaceInterfaceDefaultsPanel
-                workspaceId={workspaceId}
-                applyToMembers={workspace.interfaceApplyToMembers}
-                defaults={workspaceInterfaceDefaults}
-              />
-            ) : null}
-
-            {user.showInterfaceTogglesInWorkspace ? (
-              <PersonalWorkspaceInterfacePanel prefs={personalInterface} />
-            ) : null}
-
-            {ui.sidebarMembers ? (
-              <WorkspaceMembersPanel
-                workspaceId={workspaceId}
-                members={memberRows}
-                viewerRole={membership.role}
-                workspaceRoles={roleOptions}
-              />
-            ) : null}
-
-            <WorkspaceBillingPanel
-              workspaceId={workspaceId}
-              planName={entitlements.definition.name}
-              plan={entitlements.plan}
-              status={entitlements.status}
-              memberCount={entitlements.memberCount}
-              seatQuantity={entitlements.seatQuantity}
-              interval={billingRow?.interval ?? null}
-              periodEnd={billingRow?.currentPeriodEnd?.toISOString() ?? null}
-              inPaymentGrace={entitlements.inPaymentGrace}
-              billingOk={entitlements.billingOk}
-              isOwner={isOwner}
-            />
-          </aside>
-
+        <div className="mt-8">
           <WorkspaceSoftNavPanel>
           <section className="space-y-6">
             <div className="tide-panel p-5">
@@ -1054,12 +1078,15 @@ export default async function WorkspacePage({
               assignableMembers={assignableMembers}
               moveOptions={taskMoveOptions}
               emptyMessage={emptyMessage}
+              reviewOnly={inbox === "review"}
+              reviewEmptyHref={`/app/w/${workspaceId}`}
               showRecurrenceChip={ui.recurrenceChip}
               showTaskHistory={ui.taskHistory}
             />
           </section>
           </WorkspaceSoftNavPanel>
         </div>
+        </WorkspaceEditProvider>
       </WorkspaceOnboardingProvider>
       </WorkspaceSoftNavShell>
     </main>

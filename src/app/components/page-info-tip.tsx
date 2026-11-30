@@ -40,7 +40,7 @@ export function PageInfoTip({ text }: { text: string }) {
         <span
           id={tipId}
           role="tooltip"
-          className="absolute left-0 top-7 z-30 w-72 max-w-[70vw] rounded-xl border border-[#0A3D45]/10 bg-white/95 p-3 text-left text-sm font-normal normal-case tracking-normal text-[#0A3D45]/80 shadow-lg"
+          className="absolute left-0 top-7 z-30 w-72 max-w-[min(18rem,calc(100vw-2rem))] rounded-xl border border-[color:var(--tide-deep)]/15 bg-[color:var(--tide-foam)] p-3 text-left text-sm font-normal normal-case tracking-normal text-[color:var(--tide-ink)]/80 shadow-lg"
         >
           {text}
         </span>
