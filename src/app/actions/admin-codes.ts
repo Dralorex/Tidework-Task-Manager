@@ -33,6 +33,7 @@ export async function createAdminCodeAction(
     code: String(formData.get("code") ?? ""),
     discountPercent: Number(formData.get("discountPercent") ?? 0),
     maxRedemptions: Number(formData.get("maxUses") ?? 0),
+    maxPerUser: Number(formData.get("maxPerUser") ?? 0),
     durationMonths: Number(formData.get("durationMonths") ?? 0),
     expiresAt,
     note: String(formData.get("note") ?? ""),
