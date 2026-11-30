@@ -282,6 +282,41 @@ export async function previewBillingChangeAction(input: {
   };
 }
 
+/** Country and state for a device position. Used when the request has no region. */
+export async function lookupDeviceRegionAction(
+  latitude: number,
+  longitude: number,
+): Promise<{ country: string; region: string } | null> {
+  await requireUser();
+  if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) return null;
+  if (Math.abs(latitude) > 90 || Math.abs(longitude) > 180) return null;
+  try {
+    const url = new URL(
+      "https://api.bigdatacloud.net/data/reverse-geocode-client",
+    );
+    url.searchParams.set("latitude", String(latitude));
+    url.searchParams.set("longitude", String(longitude));
+    url.searchParams.set("localityLanguage", "en");
+    const response = await fetch(url, { cache: "no-store" });
+    if (!response.ok) return null;
+    const data = (await response.json()) as {
+      countryCode?: string;
+      principalSubdivisionCode?: string;
+    };
+    const country = (data.countryCode ?? "").trim().toUpperCase();
+    if (!/^[A-Z]{2}$/.test(country)) return null;
+    const raw = (data.principalSubdivisionCode ?? "").trim().toUpperCase();
+    const region = raw.includes("-") ? (raw.split("-").pop() ?? "") : raw;
+    return {
+      country,
+      region: /^[A-Z0-9]{1,3}$/.test(region) ? region : "",
+    };
+  } catch (err) {
+    console.error("[billing:region]", err);
+    return null;
+  }
+}
+
 export async function saveBillingLocationAction(
   _prev: BillingActionResult | null,
   formData: FormData,

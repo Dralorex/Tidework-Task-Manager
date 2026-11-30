@@ -1,10 +1,11 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useState, useTransition } from "react";
+import { useEffect, useState, useTransition } from "react";
 import {
   applyWorkspaceBillingAction,
   createCompCodeAction,
+  lookupDeviceRegionAction,
   previewBillingChangeAction,
   redeemPlanCodeAction,
   saveBillingLocationAction,
@@ -24,6 +25,7 @@ type Props = {
   pendingNote: string | null;
   comped: boolean;
   canMintCodes: boolean;
+  locationDetected: boolean;
 };
 
 export function WorkspaceBillingEditor({
@@ -37,6 +39,7 @@ export function WorkspaceBillingEditor({
   pendingNote,
   comped,
   canMintCodes,
+  locationDetected,
 }: Props) {
   const [plan, setPlan] = useState<PlanId>(
     currentPlan === "FREE" ? "TEAM" : currentPlan,
@@ -44,6 +47,7 @@ export function WorkspaceBillingEditor({
   const [seats, setSeats] = useState(Math.max(currentSeats, memberCount, 5));
   const [locCountry, setLocCountry] = useState(country);
   const [locRegion, setLocRegion] = useState(region);
+  const [fromDevice, setFromDevice] = useState(locationDetected);
   const [autoClose, setAutoClose] = useState(false);
   const [code, setCode] = useState("");
   const [applyCodeHere, setApplyCodeHere] = useState(true);
@@ -56,40 +60,86 @@ export function WorkspaceBillingEditor({
     taxNextCents: number | null;
     deferredNote: string | null;
   } | null>(null);
+  const [quoting, setQuoting] = useState(false);
+  const [quoteError, setQuoteError] = useState<string | null>(null);
   const [pending, startTransition] = useTransition();
   const router = useRouter();
 
-  function preview() {
-    setError(null);
-    startTransition(async () => {
-      const result = await previewBillingChangeAction({
+  useEffect(() => {
+    if (locCountry.trim()) return;
+    if (typeof navigator === "undefined" || !navigator.geolocation) return;
+    let cancel = false;
+    navigator.geolocation.getCurrentPosition(
+      (position) => {
+        void lookupDeviceRegionAction(
+          position.coords.latitude,
+          position.coords.longitude,
+        ).then((found) => {
+          if (cancel || !found) return;
+          setLocCountry((current) => current.trim() || found.country);
+          setLocRegion((current) => current.trim() || found.region);
+          setFromDevice(true);
+        });
+      },
+      () => undefined,
+      { enableHighAccuracy: false, maximumAge: 30 * 60 * 1000, timeout: 8000 },
+    );
+    return () => {
+      cancel = true;
+    };
+  }, [locCountry]);
+
+  useEffect(() => {
+    const country = locCountry.trim().toUpperCase();
+    if (!/^[A-Z]{2}$/.test(country)) return;
+    const timer = window.setTimeout(() => {
+      const fd = new FormData();
+      fd.set("workspaceId", workspaceId);
+      fd.set("country", country);
+      fd.set("region", locRegion.trim());
+      void saveBillingLocationAction(null, fd);
+    }, 600);
+    return () => window.clearTimeout(timer);
+  }, [workspaceId, locCountry, locRegion]);
+
+  useEffect(() => {
+    if (!Number.isFinite(seats) || seats < 5) {
+      setQuoting(false);
+      return;
+    }
+    const cap = PLANS[plan].maxSeats;
+    if (cap != null && seats > cap) {
+      setQuote(null);
+      setQuoting(false);
+      setQuoteError(`${PLANS[plan].name} allows up to ${cap} seats.`);
+      return;
+    }
+    let cancel = false;
+    setQuoting(true);
+    const timer = window.setTimeout(() => {
+      void previewBillingChangeAction({
         workspaceId,
         plan,
         seats,
         country: locCountry,
         region: locRegion,
+      }).then((result) => {
+        if (cancel) return;
+        setQuoting(false);
+        if (!result.ok) {
+          setQuote(null);
+          setQuoteError(result.error);
+          return;
+        }
+        setQuoteError(null);
+        setQuote(result);
       });
-      if (!result.ok) {
-        setQuote(null);
-        setError(result.error);
-        return;
-      }
-      setQuote(result);
-    });
-  }
-
-  function saveLocation() {
-    setError(null);
-    startTransition(async () => {
-      const fd = new FormData();
-      fd.set("workspaceId", workspaceId);
-      fd.set("country", locCountry);
-      fd.set("region", locRegion);
-      const result = await saveBillingLocationAction(null, fd);
-      if (!result.ok) setError(result.error);
-      else setNote(result.message ?? "Saved.");
-    });
-  }
+    }, 300);
+    return () => {
+      cancel = true;
+      window.clearTimeout(timer);
+    };
+  }, [workspaceId, plan, seats, locCountry, locRegion]);
 
   function apply() {
     setError(null);
@@ -110,7 +160,6 @@ export function WorkspaceBillingEditor({
       }
       setNote(result.message ?? "Updated.");
       router.refresh();
-      preview();
     });
   }
 
@@ -169,8 +218,8 @@ export function WorkspaceBillingEditor({
           Plan code
         </h2>
         <p className="text-sm text-[#0A3D45]/70">
-          A one-time code unlocks every plan on this workspace at no charge.
-          Each code works once.
+          A one-time code is a single-use pass for one workspace. Redeeming
+          it turns on Team, Business, and Enterprise at no charge.
         </p>
         {comped ? null : (
           <div className="flex flex-wrap gap-2">
@@ -225,13 +274,15 @@ export function WorkspaceBillingEditor({
           Billing location
         </h2>
         <p className="text-sm text-[#0A3D45]/70">
-          Country and state are used for the tax estimate. Checkout uses the
-          same calculation.
+          {fromDevice
+            ? "Filled in from this device. Change the country or state if the tax should use a different place."
+            : "Type a country and state if this device’s location is not filled in."}
+          {" "}Due today and the next renewal update as you change the plan, seats, or location.
         </p>
         <div className="flex flex-wrap gap-2">
           <input
             value={locCountry}
-            onChange={(event) => setLocCountry(event.target.value)}
+            onChange={(event) => setLocCountry(event.target.value.toUpperCase())}
             placeholder="US"
             maxLength={2}
             className="tide-input w-24"
@@ -239,14 +290,11 @@ export function WorkspaceBillingEditor({
           />
           <input
             value={locRegion}
-            onChange={(event) => setLocRegion(event.target.value)}
+            onChange={(event) => setLocRegion(event.target.value.toUpperCase())}
             placeholder="UT"
             className="tide-input w-28"
             aria-label="State or region"
           />
-          <button type="button" className="tide-btn-secondary text-sm" onClick={saveLocation} disabled={pending}>
-            Save location
-          </button>
         </div>
       </section>
 
@@ -294,12 +342,12 @@ export function WorkspaceBillingEditor({
           </label>
         ) : null}
         <div className="flex flex-wrap gap-2">
-          <button type="button" className="tide-btn-secondary text-sm" onClick={preview} disabled={pending}>
-            Estimate
-          </button>
           <button type="button" className="tide-btn-primary text-sm" onClick={apply} disabled={pending}>
             Confirm
           </button>
+          {quoting ? (
+            <span className="self-center text-xs text-[#0A3D45]/60">Updating total…</span>
+          ) : null}
         </div>
         {quote ? (
           <dl className="space-y-1 text-sm text-[#0A3D45]">
@@ -330,6 +378,11 @@ export function WorkspaceBillingEditor({
         ) : null}
         {quote?.deferredNote ? (
           <p className="text-sm text-[#0A3D45]/80">{quote.deferredNote}</p>
+        ) : null}
+        {quoteError ? (
+          <p className="text-sm text-[#E85D4C]" role="alert">
+            {quoteError}
+          </p>
         ) : null}
         {!locCountry.trim() ? (
           <p className="text-xs text-[#0A3D45]/60">

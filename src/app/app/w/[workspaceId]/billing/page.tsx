@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { headers } from "next/headers";
 import { notFound, redirect } from "next/navigation";
 import { WorkspaceBillingEditor } from "@/app/components/workspace-billing-editor";
 import { WorkspaceBillingPanel } from "@/app/components/workspace-billing-panel";
@@ -9,6 +10,7 @@ import { isOwnerOnlyAction, requireMembership } from "@/lib/permissions";
 import { PLANS, type PlanId } from "@/lib/plans";
 import { getStorageSnapshot } from "@/lib/storage-usage";
 import { isPlatformAdmin } from "@/lib/platform-admin";
+import { regionFromRequestHeaders } from "@/lib/request-region";
 
 export default async function WorkspaceBillingPage({
   params,
@@ -27,6 +29,14 @@ export default async function WorkspaceBillingPage({
   const billing = await prisma.workspaceBilling.findUnique({
     where: { workspaceId },
   });
+  const headerList = await headers();
+  const detected = regionFromRequestHeaders(headerList);
+  const savedCountry = billing?.billingCountry?.trim() ?? "";
+  const country = savedCountry || detected.country;
+  const region = savedCountry
+    ? (billing?.billingRegion ?? "")
+    : detected.region;
+
   const pendingBits = [
     billing?.pendingPlan ? PLANS[billing.pendingPlan].name : null,
     billing?.pendingSeatQuantity != null
@@ -84,8 +94,9 @@ export default async function WorkspaceBillingPage({
           currentPlan={ent.plan as PlanId}
           currentSeats={ent.seatQuantity}
           memberCount={ent.memberCount}
-          country={billing?.billingCountry ?? ""}
-          region={billing?.billingRegion ?? ""}
+          country={country}
+          region={region}
+          locationDetected={!savedCountry && Boolean(detected.country)}
           periodEnd={billing?.currentPeriodEnd?.toISOString() ?? null}
           pendingNote={
             pendingBits.length > 0
