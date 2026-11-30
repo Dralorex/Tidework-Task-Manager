@@ -869,6 +869,8 @@ model WorkspaceBilling {
   billingRegion        String?
   /** When true, unused seats drop off the next bill. */
   autoCloseEmptySeats  Boolean          @default(false)
+  /** A one-time plan code unlocked every paid plan at no charge. */
+  compAllPlans         Boolean          @default(false)
   createdAt            DateTime         @default(now())
   updatedAt            DateTime         @updatedAt
 
@@ -877,6 +879,23 @@ model WorkspaceBilling {
   @@index([plan])
   @@index([status])
   @@index([stripeSubscriptionId])
+}
+
+/** One-time plan code. all_plans lets one workspace use every paid plan free. */
+model PromoCode {
+  id                  String    @id @default(cuid())
+  code                String    @unique
+  kind                String    @default("all_plans")
+  maxRedemptions      Int       @default(1)
+  redemptionCount     Int       @default(0)
+  note                String?
+  createdById         String?
+  redeemedWorkspaceId String?
+  redeemedAt          DateTime?
+  createdAt           DateTime  @default(now())
+
+  @@index([createdById])
+  @@index([redeemedWorkspaceId])
 }
 
 /** Stripe webhook idempotency — store processed event ids. */

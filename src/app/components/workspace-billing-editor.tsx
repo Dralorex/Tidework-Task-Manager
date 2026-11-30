@@ -1,9 +1,12 @@
 "use client";
 
+import { useRouter } from "next/navigation";
 import { useState, useTransition } from "react";
 import {
   applyWorkspaceBillingAction,
+  createCompCodeAction,
   previewBillingChangeAction,
+  redeemPlanCodeAction,
   saveBillingLocationAction,
 } from "@/app/actions/billing";
 import { formatUsdFromCents, PLANS, type PlanId } from "@/lib/plans";
@@ -19,6 +22,8 @@ type Props = {
   region: string;
   periodEnd: string | null;
   pendingNote: string | null;
+  comped: boolean;
+  canMintCodes: boolean;
 };
 
 export function WorkspaceBillingEditor({
@@ -30,6 +35,8 @@ export function WorkspaceBillingEditor({
   region,
   periodEnd,
   pendingNote,
+  comped,
+  canMintCodes,
 }: Props) {
   const [plan, setPlan] = useState<PlanId>(
     currentPlan === "FREE" ? "TEAM" : currentPlan,
@@ -38,6 +45,8 @@ export function WorkspaceBillingEditor({
   const [locCountry, setLocCountry] = useState(country);
   const [locRegion, setLocRegion] = useState(region);
   const [autoClose, setAutoClose] = useState(false);
+  const [code, setCode] = useState("");
+  const [applyCodeHere, setApplyCodeHere] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const [quote, setQuote] = useState<{
@@ -48,6 +57,7 @@ export function WorkspaceBillingEditor({
     deferredNote: string | null;
   } | null>(null);
   const [pending, startTransition] = useTransition();
+  const router = useRouter();
 
   function preview() {
     setError(null);
@@ -99,14 +109,52 @@ export function WorkspaceBillingEditor({
         return;
       }
       setNote(result.message ?? "Updated.");
+      router.refresh();
       preview();
     });
   }
 
   const max = PLANS[plan].maxSeats;
 
+  function redeem() {
+    setError(null);
+    startTransition(async () => {
+      const fd = new FormData();
+      fd.set("workspaceId", workspaceId);
+      fd.set("code", code);
+      const result = await redeemPlanCodeAction(null, fd);
+      if (!result.ok) setError(result.error);
+      else {
+        setNote(result.message ?? "Code applied.");
+        setCode("");
+        router.refresh();
+      }
+    });
+  }
+
+  function mint() {
+    setError(null);
+    startTransition(async () => {
+      const fd = new FormData();
+      fd.set("workspaceId", workspaceId);
+      if (applyCodeHere) fd.set("applyHere", "on");
+      const result = await createCompCodeAction(null, fd);
+      if (!result.ok) setError(result.error);
+      else {
+        setNote(result.message ?? "Code created.");
+        router.refresh();
+      }
+    });
+  }
+
   return (
     <div className="space-y-6">
+      {comped ? (
+        <p className="rounded-md bg-[#0A3D45]/8 px-3 py-2 text-sm text-[#0A3D45]">
+          A plan code covers this workspace. Team, Business, and Enterprise
+          stay free. Confirm a plan below to switch. Nothing is charged.
+        </p>
+      ) : null}
       {pendingNote ? (
         <p className="rounded-md bg-[#0A3D45]/8 px-3 py-2 text-sm text-[#0A3D45]">
           {pendingNote}
@@ -115,6 +163,62 @@ export function WorkspaceBillingEditor({
             : ""}
         </p>
       ) : null}
+
+      <section className="tide-panel space-y-3 p-4">
+        <h2 className="font-[family-name:var(--font-display)] text-xl text-[#0A3D45]">
+          Plan code
+        </h2>
+        <p className="text-sm text-[#0A3D45]/70">
+          A one-time code unlocks every plan on this workspace at no charge.
+          Each code works once.
+        </p>
+        {comped ? null : (
+          <div className="flex flex-wrap gap-2">
+            <input
+              value={code}
+              onChange={(event) => setCode(event.target.value)}
+              placeholder="ROWGON-••••••••"
+              autoCapitalize="characters"
+              spellCheck={false}
+              className="tide-input min-w-[14rem] font-mono uppercase"
+              aria-label="Plan code"
+            />
+            <button
+              type="button"
+              className="tide-btn-primary text-sm"
+              onClick={redeem}
+              disabled={pending || code.trim().length === 0}
+            >
+              Redeem
+            </button>
+          </div>
+        )}
+        {canMintCodes ? (
+          <div className="space-y-2 border-t border-[#0A3D45]/10 pt-3">
+            <p className="text-sm text-[#0A3D45]/70">
+              Create a one-time code. It is shown once on this page.
+            </p>
+            {comped ? null : (
+              <label className="flex items-center gap-2 text-sm text-[#0A3D45]">
+                <input
+                  type="checkbox"
+                  checked={applyCodeHere}
+                  onChange={(event) => setApplyCodeHere(event.target.checked)}
+                />
+                Use it on this workspace
+              </label>
+            )}
+            <button
+              type="button"
+              className="tide-btn-secondary text-sm"
+              onClick={mint}
+              disabled={pending}
+            >
+              Create one-time code
+            </button>
+          </div>
+        ) : null}
+      </section>
 
       <section className="tide-panel space-y-3 p-4">
         <h2 className="font-[family-name:var(--font-display)] text-xl text-[#0A3D45]">

@@ -8,6 +8,7 @@ import { getWorkspaceEntitlements } from "@/lib/entitlements";
 import { isOwnerOnlyAction, requireMembership } from "@/lib/permissions";
 import { PLANS, type PlanId } from "@/lib/plans";
 import { getStorageSnapshot } from "@/lib/storage-usage";
+import { isPlatformAdmin } from "@/lib/platform-admin";
 
 export default async function WorkspaceBillingPage({
   params,
@@ -91,6 +92,8 @@ export default async function WorkspaceBillingPage({
               ? `Scheduled: ${pendingBits.join(", ")}.`
               : null
           }
+          comped={Boolean(billing?.compAllPlans)}
+          canMintCodes={isPlatformAdmin(user)}
         />
       </div>
     </main>

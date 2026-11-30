@@ -5,6 +5,7 @@ import { getStripe } from "@/lib/stripe";
 import {
   baseFeeCents,
   parsePlanId,
+  PLANS,
   seatPortionCents,
   type BillingInterval,
   type PlanId,
@@ -210,6 +211,29 @@ export async function syncSubscriptionToWorkspace(
   const effectivePlan: PlanId =
     status === "CANCELED" || status === "UNPAID" ? "FREE" : (plan as PlanId) ?? "FREE";
 
+  const existing = await prisma.workspaceBilling.findUnique({
+    where: { workspaceId },
+    select: { compAllPlans: true },
+  });
+  if (existing?.compAllPlans) {
+    await prisma.workspaceBilling.update({
+      where: { workspaceId },
+      data: {
+        status: "ACTIVE",
+        paymentGraceUntil: null,
+        cancelAtPeriodEnd: false,
+        ...(subscription.status === "canceled"
+          ? {
+              stripeSubscriptionId: null,
+              stripeBaseItemId: null,
+              stripeSeatItemId: null,
+            }
+          : {}),
+      },
+    });
+    return;
+  }
+
   await prisma.workspaceBilling.upsert({
     where: { workspaceId },
     create: {
@@ -252,12 +276,25 @@ export async function bumpSubscriptionSeats(
   workspaceId: string,
   newSeats: number,
 ) {
-  const stripe = getStripe();
-  if (!stripe) throw new Error("Stripe is not configured.");
-
   const billing = await prisma.workspaceBilling.findUnique({
     where: { workspaceId },
   });
+  if (billing?.compAllPlans) {
+    const seats = Math.max(newSeats, billing.seatQuantity, 5);
+    const max = PLANS[billing.plan].maxSeats;
+    if (max != null && seats > max) {
+      throw new Error(`${PLANS[billing.plan].name} allows up to ${max} seats.`);
+    }
+    await prisma.workspaceBilling.update({
+      where: { workspaceId },
+      data: { seatQuantity: seats },
+    });
+    return;
+  }
+
+  const stripe = getStripe();
+  if (!stripe) throw new Error("Stripe is not configured.");
+
   if (!billing?.stripeSubscriptionId || billing.plan === "FREE") {
     throw new Error("Workspace has no paid subscription.");
   }
