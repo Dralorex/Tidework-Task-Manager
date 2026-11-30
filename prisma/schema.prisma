@@ -141,6 +141,7 @@ model User {
   messageMentions       MessageMention[]     @relation("MentionedUser")
   storedObjects         StoredObject[]
   avatarModerationEvents AvatarModerationEvent[]
+  promoRedemptions      PromoRedemption[]
 
   @@index([deletedAt])
   @@index([platformRole])
@@ -901,6 +902,8 @@ model PromoCode {
   expiresAt           DateTime?
   active              Boolean   @default(true)
   maxRedemptions      Int       @default(1)
+  /** How many of one person's workspaces can redeem this code. */
+  maxPerUser          Int       @default(1)
   redemptionCount     Int       @default(0)
   stripeCouponId      String?
   note                String?
@@ -917,17 +920,25 @@ model PromoCode {
 }
 
 model PromoRedemption {
-  id              String   @id @default(cuid())
-  promoCodeId     String
-  workspaceId     String
-  discountPercent Int
-  durationMonths  Int
-  redeemedAt      DateTime @default(now())
+  id                String   @id @default(cuid())
+  promoCodeId       String
+  workspaceId       String
+  /** Account that redeemed the code. Null if that account was later removed. */
+  userId            String?
+  /** Login name at the time of redeem, kept if the account is renamed. */
+  redeemedUsername  String   @default("")
+  workspaceName     String   @default("")
+  discountPercent   Int
+  durationMonths    Int
+  redeemedAt        DateTime @default(now())
 
   promoCode PromoCode @relation(fields: [promoCodeId], references: [id], onDelete: Cascade)
+  user      User?     @relation(fields: [userId], references: [id], onDelete: SetNull)
 
   @@unique([promoCodeId, workspaceId])
   @@index([workspaceId])
+  @@index([userId])
+  @@index([promoCodeId, userId])
 }
 
 /** Stripe webhook idempotency — store processed event ids. */

@@ -374,13 +374,19 @@ export async function redeemPlanCodeAction(
 ): Promise<BillingActionResult> {
   const workspaceId = String(formData.get("workspaceId") ?? "").trim();
   const code = String(formData.get("code") ?? "");
+  let user;
   try {
-    await requireOwner(workspaceId);
+    user = await requireOwner(workspaceId);
   } catch {
     return { ok: false, error: "Only the workspace owner can use a plan code." };
   }
   await getWorkspaceEntitlements(workspaceId);
-  const result = await redeemAllPlansCode({ code, workspaceId });
+  const result = await redeemAllPlansCode({
+    code,
+    workspaceId,
+    userId: user.id,
+    username: user.username,
+  });
   if (!result.ok) return result;
   revalidatePath(`/app/w/${workspaceId}`);
   revalidatePath(`/app/w/${workspaceId}/billing`);

@@ -13,7 +13,9 @@ export type AdminCodeRow = {
   discountPercent: number;
   durationMonths: number;
   maxRedemptions: number;
+  maxPerUser: number;
   redemptionCount: number;
+  accounts: { key: string; account: string; count: number; workspaces: string[] }[];
   active: boolean;
   expiresAt: string | null;
   note: string | null;
@@ -60,7 +62,7 @@ export function AdminCodesPanel({ codes }: { codes: AdminCodeRow[] }) {
             className="tide-input mt-1 w-full font-mono uppercase"
           />
         </label>
-        <div className="grid gap-3 sm:grid-cols-3">
+        <div className="grid gap-3 sm:grid-cols-2">
           <label className="block text-sm text-[#0A3D45]">
             Discount %
             <input
@@ -83,6 +85,23 @@ export function AdminCodesPanel({ codes }: { codes: AdminCodeRow[] }) {
               required
               className="tide-input mt-1 w-full"
             />
+            <span className="mt-1 block text-xs text-[#0A3D45]/60">
+              Workspaces that can redeem it, in total.
+            </span>
+          </label>
+          <label className="block text-sm text-[#0A3D45]">
+            Uses per person
+            <input
+              name="maxPerUser"
+              type="number"
+              min={1}
+              defaultValue={1}
+              required
+              className="tide-input mt-1 w-full"
+            />
+            <span className="mt-1 block text-xs text-[#0A3D45]/60">
+              How many times one account can redeem it.
+            </span>
           </label>
           <label className="block text-sm text-[#0A3D45]">
             Months on the bill
@@ -141,7 +160,24 @@ export function AdminCodesPanel({ codes }: { codes: AdminCodeRow[] }) {
                           : `${code.discountPercent}% off for ${code.durationMonths} ${code.durationMonths === 1 ? "month" : "months"}`}
                         {" · "}
                         {code.redemptionCount} / {code.maxRedemptions} uses
+                        {" · "}
+                        {code.maxPerUser} per person
                       </p>
+                      {code.accounts.length === 0 ? (
+                        <p className="text-[#0A3D45]/60">No account has used this yet.</p>
+                      ) : (
+                        <ul className="mt-2 space-y-1 text-[#0A3D45]/75">
+                          {code.accounts.map((account) => (
+                            <li key={account.key}>
+                              {account.account} has used it {account.count}{" "}
+                              {account.count === 1 ? "time" : "times"}
+                              {account.workspaces.length > 0
+                                ? ` · ${account.workspaces.join(", ")}`
+                                : ""}
+                            </li>
+                          ))}
+                        </ul>
+                      )}
                       <p className="text-[#0A3D45]/60">
                         {code.expiresAt
                           ? `Redeem through ${new Date(code.expiresAt).toLocaleDateString("en-US", { timeZone: "America/Denver" })}`

@@ -4,6 +4,40 @@ import { AdminCodesPanel } from "@/app/components/admin-codes-panel";
 import { getCurrentUser } from "@/lib/auth";
 import { prisma } from "@/lib/db";
 import { isPlatformAdmin } from "@/lib/platform-admin";
+import { personLabel } from "@/lib/utils";
+
+function accountsForCode(
+  redemptions: {
+    userId: string | null;
+    redeemedUsername: string;
+    workspaceName: string;
+    user: {
+      username: string;
+      nickname: string | null;
+      deletedAt: Date | null;
+      deletedUsername: string | null;
+    } | null;
+  }[],
+) {
+  const grouped = new Map<
+    string,
+    { key: string; account: string; count: number; workspaces: string[] }
+  >();
+  for (const row of redemptions) {
+    const key = row.userId ?? `name:${row.redeemedUsername}`;
+    const account = row.user
+      ? personLabel(row.user)
+      : row.redeemedUsername || "Unknown account";
+    const current = grouped.get(key) ?? { key, account, count: 0, workspaces: [] };
+    current.account = account;
+    current.count += 1;
+    if (row.workspaceName && !current.workspaces.includes(row.workspaceName)) {
+      current.workspaces.push(row.workspaceName);
+    }
+    grouped.set(key, current);
+  }
+  return [...grouped.values()];
+}
 
 export default async function AdminCodesPage() {
   const user = await getCurrentUser();
@@ -13,6 +47,21 @@ export default async function AdminCodesPage() {
   const codes = await prisma.promoCode.findMany({
     orderBy: { createdAt: "desc" },
     take: 100,
+    include: {
+      redemptions: {
+        orderBy: { redeemedAt: "desc" },
+        include: {
+          user: {
+            select: {
+              username: true,
+              nickname: true,
+              deletedAt: true,
+              deletedUsername: true,
+            },
+          },
+        },
+      },
+    },
   });
 
   return (
@@ -27,7 +76,9 @@ export default async function AdminCodesPage() {
         Create a code, then the workspace owner redeems it on that workspace’s
         billing page. Discount is a percent off the plan and seats. Months is
         how many bills stay discounted. Max uses is how many workspaces can
-        redeem it. The end date is how long the code itself stays available.
+        redeem it in total. Uses per person is how many times one account can
+        redeem it. The list under each code shows which accounts already have.
+        The end date is how long the code itself stays available.
       </p>
       <div className="mt-4 text-sm">
         <Link href="/app/moderation/avatars" className="text-[#0A3D45]/70 underline underline-offset-2">
@@ -43,7 +94,9 @@ export default async function AdminCodesPage() {
             discountPercent: code.discountPercent,
             durationMonths: code.durationMonths,
             maxRedemptions: code.maxRedemptions,
+            maxPerUser: code.maxPerUser,
             redemptionCount: code.redemptionCount,
+            accounts: accountsForCode(code.redemptions),
             active: code.active,
             expiresAt: code.expiresAt?.toISOString() ?? null,
             note: code.note,
