@@ -12,8 +12,8 @@ import {
 } from "@/lib/billing-sync";
 import { quoteBillingChange } from "@/lib/billing-quote";
 import { estimateTaxCents } from "@/lib/billing-tax";
-import { isPlatformAdmin } from "@/lib/platform-admin";
-import { createAllPlansCode, redeemAllPlansCode } from "@/lib/promo-codes";
+import { discountedCents, discountMonthsLeft } from "@/lib/promo-code";
+import { redeemAllPlansCode } from "@/lib/promo-codes";
 import { getWorkspaceEntitlements } from "@/lib/entitlements";
 import {
   formatUsdFromCents,
@@ -175,6 +175,15 @@ export async function startWorkspaceCheckoutAction(
     };
   }
 
+  const couponBilling = await prisma.workspaceBilling.findUnique({
+    where: { workspaceId },
+    select: { stripeCouponId: true, discountEndsAt: true },
+  });
+  const couponId =
+    couponBilling?.stripeCouponId &&
+    (!couponBilling.discountEndsAt || couponBilling.discountEndsAt.getTime() > Date.now())
+      ? couponBilling.stripeCouponId
+      : undefined;
   const base = getAppBaseUrl();
   try {
     const session = await createCheckoutSubscription({
@@ -182,6 +191,7 @@ export async function startWorkspaceCheckoutAction(
       workspaceId,
       plan,
       interval,
+      couponId,
       seats,
       successUrl: `${base}/app/w/${workspaceId}?billing=success`,
       cancelUrl: `${base}/app/w/${workspaceId}?billing=cancel`,
@@ -249,14 +259,16 @@ export async function previewBillingChangeAction(input: {
     return { ok: false as const, error: `${PLANS[input.plan].name} allows up to ${max} seats.` };
   }
   if (billing?.compAllPlans) {
+    const until = billing.discountEndsAt
+      ? ` Free through ${billing.discountEndsAt.toLocaleDateString("en-US", { timeZone: "America/Denver" })}.`
+      : "";
     return {
       ok: true as const,
       dueTodayCents: 0,
       nextRenewalCents: 0,
       taxDueCents: 0,
       taxNextCents: 0,
-      deferredNote:
-        "This workspace has a plan code. Team, Business, and Enterprise stay free.",
+      deferredNote: `This workspace is covered by a plan code.${until}`,
     };
   }
   const quote = quoteBillingChange({
@@ -267,18 +279,34 @@ export async function previewBillingChangeAction(input: {
     periodStart: billing?.currentPeriodStart ?? null,
     periodEnd: billing?.currentPeriodEnd ?? null,
   });
+  let dueTodayCents = quote.dueTodayCents;
+  let nextRenewalCents = quote.nextRenewalCents;
+  let deferredNote = quote.deferredNote;
+  if (
+    billing?.discountPercent &&
+    billing.discountEndsAt &&
+    billing.discountEndsAt.getTime() > Date.now()
+  ) {
+    const months = discountMonthsLeft(billing.discountEndsAt);
+    dueTodayCents = discountedCents(dueTodayCents, billing.discountPercent);
+    if (months > 1) {
+      nextRenewalCents = discountedCents(nextRenewalCents, billing.discountPercent);
+    }
+    const discountNote = `${billing.discountPercent}% off for ${months} more ${months === 1 ? "month" : "months"}. After that, the plan is full price.`;
+    deferredNote = [deferredNote, discountNote].filter(Boolean).join(" ");
+  }
   const address = { country: input.country, region: input.region };
   const [taxDue, taxNext] = await Promise.all([
-    estimateTaxCents(quote.dueTodayCents, address),
-    estimateTaxCents(quote.nextRenewalCents, address),
+    estimateTaxCents(dueTodayCents, address),
+    estimateTaxCents(nextRenewalCents, address),
   ]);
   return {
     ok: true as const,
-    dueTodayCents: quote.dueTodayCents,
-    nextRenewalCents: quote.nextRenewalCents,
+    dueTodayCents,
+    nextRenewalCents,
     taxDueCents: taxDue,
     taxNextCents: taxNext,
-    deferredNote: quote.deferredNote,
+    deferredNote,
   };
 }
 
@@ -322,48 +350,6 @@ export async function redeemPlanCodeAction(
   revalidatePath(`/app/w/${workspaceId}`);
   revalidatePath(`/app/w/${workspaceId}/billing`);
   return { ok: true, message: result.message };
-}
-
-export async function createCompCodeAction(
-  _prev: BillingActionResult | null,
-  formData: FormData,
-): Promise<BillingActionResult> {
-  const user = await requireUser();
-  if (!isPlatformAdmin(user)) {
-    return { ok: false, error: "Only a site admin can create plan codes." };
-  }
-  const workspaceId = String(formData.get("workspaceId") ?? "").trim();
-  const applyHere = String(formData.get("applyHere") ?? "") === "on";
-  if (applyHere) {
-    try {
-      await requireOwner(workspaceId);
-    } catch {
-      return { ok: false, error: "Only the workspace owner can apply a code here." };
-    }
-  }
-  const created = await createAllPlansCode(user.id);
-  if (!applyHere) {
-    return {
-      ok: true,
-      message: `One-time code: ${created.code}. It unlocks every plan on a single workspace.`,
-    };
-  }
-  const redeemed = await redeemAllPlansCode({
-    code: created.code,
-    workspaceId,
-  });
-  revalidatePath(`/app/w/${workspaceId}`);
-  revalidatePath(`/app/w/${workspaceId}/billing`);
-  if (!redeemed.ok) {
-    return {
-      ok: true,
-      message: `One-time code: ${created.code}. It was not applied here. ${redeemed.error}`,
-    };
-  }
-  return {
-    ok: true,
-    message: `One-time code ${created.code} is used on this workspace. ${redeemed.message}`,
-  };
 }
 
 export async function applyWorkspaceBillingAction(
@@ -456,6 +442,7 @@ export async function applyWorkspaceBillingAction(
       seats,
       successUrl: `${base}/app/w/${workspaceId}/billing?billing=success`,
       cancelUrl: `${base}/app/w/${workspaceId}/billing?billing=cancel`,
+      couponId: billing?.stripeCouponId,
     });
     if (!session.url) {
       return { ok: false, error: "Stripe did not return a checkout URL." };
@@ -475,6 +462,7 @@ export async function applyWorkspaceBillingAction(
           successUrl: `${base}/app/w/${workspaceId}/billing?billing=success`,
           cancelUrl: `${base}/app/w/${workspaceId}/billing?billing=cancel`,
           skipTax: true,
+          couponId: billing?.stripeCouponId,
         });
         if (session.url) return { ok: true, url: session.url };
       } catch {

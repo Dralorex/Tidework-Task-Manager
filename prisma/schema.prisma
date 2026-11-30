@@ -869,8 +869,14 @@ model WorkspaceBilling {
   billingRegion        String?
   /** When true, unused seats drop off the next bill. */
   autoCloseEmptySeats  Boolean          @default(false)
-  /** A one-time plan code unlocked every paid plan at no charge. */
+  /** A plan code is covering this workspace at no charge. */
   compAllPlans         Boolean          @default(false)
+  /** Percent off the plan and seats while the code is in effect. */
+  discountPercent      Int?
+  /** When the current discount stops. Null means it is not time-limited. */
+  discountEndsAt       DateTime?
+  /** Stripe coupon applied for this discount, when one exists. */
+  stripeCouponId       String?
   createdAt            DateTime         @default(now())
   updatedAt            DateTime         @updatedAt
 
@@ -881,21 +887,47 @@ model WorkspaceBilling {
   @@index([stripeSubscriptionId])
 }
 
-/** One-time plan code. all_plans lets one workspace use every paid plan free. */
+/** Plan code created in the admin panel. */
 model PromoCode {
   id                  String    @id @default(cuid())
   code                String    @unique
-  kind                String    @default("all_plans")
+  /** all_plans is the older free-enterprise pass. discount is a percent off. */
+  kind                String    @default("discount")
+  /** 1–100. Ignored by the older all_plans codes. */
+  discountPercent     Int       @default(100)
+  /** How many monthly bills the discount covers after it is redeemed. */
+  durationMonths      Int       @default(1)
+  /** Last moment a workspace can redeem this code. Null means until it is turned off. */
+  expiresAt           DateTime?
+  active              Boolean   @default(true)
   maxRedemptions      Int       @default(1)
   redemptionCount     Int       @default(0)
+  stripeCouponId      String?
   note                String?
   createdById         String?
   redeemedWorkspaceId String?
   redeemedAt          DateTime?
   createdAt           DateTime  @default(now())
 
+  redemptions PromoRedemption[]
+
   @@index([createdById])
   @@index([redeemedWorkspaceId])
+  @@index([active, expiresAt])
+}
+
+model PromoRedemption {
+  id              String   @id @default(cuid())
+  promoCodeId     String
+  workspaceId     String
+  discountPercent Int
+  durationMonths  Int
+  redeemedAt      DateTime @default(now())
+
+  promoCode PromoCode @relation(fields: [promoCodeId], references: [id], onDelete: Cascade)
+
+  @@unique([promoCodeId, workspaceId])
+  @@index([workspaceId])
 }
 
 /** Stripe webhook idempotency — store processed event ids. */

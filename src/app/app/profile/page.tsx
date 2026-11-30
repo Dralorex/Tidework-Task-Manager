@@ -49,14 +49,22 @@ export default async function ProfilePage() {
       </div>
 
       {isPlatformAdmin(user) ? (
-        <p className="mt-4 text-sm text-[#0A3D45]/70">
-          <Link
-            href="/app/moderation/avatars"
-            className="underline underline-offset-2"
-          >
-            Review pending avatars
-          </Link>
-        </p>
+        <div className="mt-4 space-y-1 text-sm text-[#0A3D45]/70">
+          <p className="font-semibold text-[#0A3D45]">Admin</p>
+          <p>
+            <Link href="/app/admin/codes" className="underline underline-offset-2">
+              Plan codes
+            </Link>
+          </p>
+          <p>
+            <Link
+              href="/app/moderation/avatars"
+              className="underline underline-offset-2"
+            >
+              Review pending avatars
+            </Link>
+          </p>
+        </div>
       ) : null}
 
       <div className="mt-8">

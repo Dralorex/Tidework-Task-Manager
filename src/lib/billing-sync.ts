@@ -66,6 +66,7 @@ export async function createCheckoutSubscription(opts: {
   successUrl: string;
   cancelUrl: string;
   skipTax?: boolean;
+  couponId?: string | null;
 }) {
   const stripe = getStripe();
   if (!stripe) throw new Error("Stripe is not configured.");
@@ -148,6 +149,7 @@ export async function createCheckoutSubscription(opts: {
       },
     },
     line_items,
+    ...(opts.couponId ? { discounts: [{ coupon: opts.couponId }] } : {}),
   });
 }
 

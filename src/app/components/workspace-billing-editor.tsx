@@ -4,7 +4,6 @@ import { useRouter } from "next/navigation";
 import { useState, useTransition } from "react";
 import {
   applyWorkspaceBillingAction,
-  createCompCodeAction,
   previewBillingChangeAction,
   redeemPlanCodeAction,
   saveBillingLocationAction,
@@ -23,7 +22,6 @@ type Props = {
   periodEnd: string | null;
   pendingNote: string | null;
   comped: boolean;
-  canMintCodes: boolean;
 };
 
 export function WorkspaceBillingEditor({
@@ -36,7 +34,6 @@ export function WorkspaceBillingEditor({
   periodEnd,
   pendingNote,
   comped,
-  canMintCodes,
 }: Props) {
   const [plan, setPlan] = useState<PlanId>(
     currentPlan === "FREE" ? "TEAM" : currentPlan,
@@ -46,7 +43,6 @@ export function WorkspaceBillingEditor({
   const [locRegion, setLocRegion] = useState(region);
   const [autoClose, setAutoClose] = useState(false);
   const [code, setCode] = useState("");
-  const [applyCodeHere, setApplyCodeHere] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const [quote, setQuote] = useState<{
@@ -132,21 +128,6 @@ export function WorkspaceBillingEditor({
     });
   }
 
-  function mint() {
-    setError(null);
-    startTransition(async () => {
-      const fd = new FormData();
-      fd.set("workspaceId", workspaceId);
-      if (applyCodeHere) fd.set("applyHere", "on");
-      const result = await createCompCodeAction(null, fd);
-      if (!result.ok) setError(result.error);
-      else {
-        setNote(result.message ?? "Code created.");
-        router.refresh();
-      }
-    });
-  }
-
   return (
     <div className="space-y-6">
       {comped ? (
@@ -169,8 +150,8 @@ export function WorkspaceBillingEditor({
           Plan code
         </h2>
         <p className="text-sm text-[#0A3D45]/70">
-          A one-time code unlocks every plan on this workspace at no charge.
-          Each code works once.
+          Enter a plan code. The discount, how many months it lasts, and how
+          many times it can be used are set on the code.
         </p>
         {comped ? null : (
           <div className="flex flex-wrap gap-2">
@@ -193,31 +174,6 @@ export function WorkspaceBillingEditor({
             </button>
           </div>
         )}
-        {canMintCodes ? (
-          <div className="space-y-2 border-t border-[#0A3D45]/10 pt-3">
-            <p className="text-sm text-[#0A3D45]/70">
-              Create a one-time code. It is shown once on this page.
-            </p>
-            {comped ? null : (
-              <label className="flex items-center gap-2 text-sm text-[#0A3D45]">
-                <input
-                  type="checkbox"
-                  checked={applyCodeHere}
-                  onChange={(event) => setApplyCodeHere(event.target.checked)}
-                />
-                Use it on this workspace
-              </label>
-            )}
-            <button
-              type="button"
-              className="tide-btn-secondary text-sm"
-              onClick={mint}
-              disabled={pending}
-            >
-              Create one-time code
-            </button>
-          </div>
-        ) : null}
       </section>
 
       <section className="tide-panel space-y-3 p-4">
