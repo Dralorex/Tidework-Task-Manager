@@ -2,9 +2,11 @@ import "server-only";
 import { prisma } from "@/lib/db";
 import { getStripe } from "@/lib/stripe";
 import {
+  addMonths,
   generatePromoCode,
   normalizePromoCode,
   PROMO_KIND_ALL_PLANS,
+  PROMO_KIND_DISCOUNT,
 } from "@/lib/promo-code";
 
 export async function createAllPlansCode(createdById: string, note?: string) {
@@ -13,6 +15,8 @@ export async function createAllPlansCode(createdById: string, note?: string) {
     data: {
       code,
       kind: PROMO_KIND_ALL_PLANS,
+      discountPercent: 100,
+      durationMonths: 120,
       maxRedemptions: 1,
       createdById,
       note: note?.trim() || null,
@@ -21,23 +25,94 @@ export async function createAllPlansCode(createdById: string, note?: string) {
   return { code };
 }
 
+export async function createDiscountCode(input: {
+  createdById: string;
+  code?: string;
+  discountPercent: number;
+  maxRedemptions: number;
+  durationMonths: number;
+  expiresAt: Date | null;
+  note?: string;
+}) {
+  const custom = input.code?.trim()
+    ? normalizePromoCode(input.code)
+    : generatePromoCode();
+  if (!/^[A-Z0-9-]{4,32}$/.test(custom)) {
+    return {
+      ok: false as const,
+      error: "Use 4–32 letters, numbers, or dashes.",
+    };
+  }
+  const percent = Math.round(input.discountPercent);
+  const uses = Math.round(input.maxRedemptions);
+  const months = Math.round(input.durationMonths);
+  if (percent < 1 || percent > 100) {
+    return { ok: false as const, error: "Discount must be from 1% to 100%." };
+  }
+  if (uses < 1 || uses > 100000) {
+    return { ok: false as const, error: "Max uses must be at least 1." };
+  }
+  if (months < 1 || months > 36) {
+    return { ok: false as const, error: "The discount can last 1–36 months." };
+  }
+  if (input.expiresAt && input.expiresAt.getTime() <= Date.now()) {
+    return { ok: false as const, error: "The end date must be in the future." };
+  }
+  try {
+    await prisma.promoCode.create({
+      data: {
+        code: custom,
+        kind: PROMO_KIND_DISCOUNT,
+        discountPercent: percent,
+        durationMonths: months,
+        maxRedemptions: uses,
+        expiresAt: input.expiresAt,
+        createdById: input.createdById,
+        note: input.note?.trim() || null,
+      },
+    });
+  } catch {
+    return { ok: false as const, error: "That code already exists." };
+  }
+  return { ok: true as const, code: custom };
+}
+
+export async function deactivatePromoCode(id: string) {
+  await prisma.promoCode.update({
+    where: { id },
+    data: { active: false },
+  });
+}
+
 export async function redeemAllPlansCode(opts: {
   code: string;
   workspaceId: string;
 }) {
   const code = normalizePromoCode(opts.code);
-  if (code.length < 8) {
+  if (code.length < 4) {
     return { ok: false as const, error: "Enter a code." };
   }
+  const promo = await prisma.promoCode.findUnique({ where: { code } });
+  if (!promo || !promo.active) {
+    return { ok: false as const, error: "That code can't be used." };
+  }
+  if (promo.expiresAt && promo.expiresAt.getTime() <= Date.now()) {
+    return { ok: false as const, error: "That code is no longer available." };
+  }
+  if (promo.kind === PROMO_KIND_DISCOUNT) {
+    return redeemDiscountCode(promo, opts.workspaceId);
+  }
+  if (promo.kind !== PROMO_KIND_ALL_PLANS) {
+    return { ok: false as const, error: "That code can't be used." };
+  }
+  return redeemLegacyFreeCode(promo.id, opts.workspaceId);
+}
 
+async function redeemLegacyFreeCode(promoId: string, workspaceId: string) {
   const result = await prisma.$transaction(async (tx) => {
-    const promo = await tx.promoCode.findUnique({ where: { code } });
-    if (!promo || promo.kind !== PROMO_KIND_ALL_PLANS) {
-      return { ok: false as const, error: "That code can't be used." };
-    }
-    const billing = await tx.workspaceBilling.findUnique({
-      where: { workspaceId: opts.workspaceId },
-    });
+    const promo = await tx.promoCode.findUnique({ where: { id: promoId } });
+    if (!promo) return { ok: false as const, error: "That code can't be used." };
+    const billing = await tx.workspaceBilling.findUnique({ where: { workspaceId } });
     if (billing?.compAllPlans) {
       return {
         ok: false as const,
@@ -45,32 +120,28 @@ export async function redeemAllPlansCode(opts: {
       };
     }
     const claimed = await tx.promoCode.updateMany({
-      where: {
-        id: promo.id,
-        redemptionCount: { lt: promo.maxRedemptions },
-      },
+      where: { id: promo.id, redemptionCount: { lt: promo.maxRedemptions } },
       data: {
         redemptionCount: { increment: 1 },
         redeemedAt: new Date(),
-        redeemedWorkspaceId: opts.workspaceId,
+        redeemedWorkspaceId: workspaceId,
       },
     });
     if (claimed.count !== 1) {
       return { ok: false as const, error: "That code has already been used." };
     }
-    const members = await tx.membership.count({
-      where: { workspaceId: opts.workspaceId },
-    });
+    const members = await tx.membership.count({ where: { workspaceId } });
     const seats = Math.max(billing?.seatQuantity ?? 5, members, 100);
     await tx.workspaceBilling.upsert({
-      where: { workspaceId: opts.workspaceId },
+      where: { workspaceId },
       create: {
-        workspaceId: opts.workspaceId,
+        workspaceId,
         plan: "ENTERPRISE",
         status: "ACTIVE",
         interval: "MONTHLY",
         seatQuantity: seats,
         compAllPlans: true,
+        discountPercent: 100,
       },
       update: {
         plan: "ENTERPRISE",
@@ -78,6 +149,7 @@ export async function redeemAllPlansCode(opts: {
         interval: "MONTHLY",
         seatQuantity: seats,
         compAllPlans: true,
+        discountPercent: 100,
         pendingPlan: null,
         pendingSeatQuantity: null,
         pendingEffectiveAt: null,
@@ -89,35 +161,225 @@ export async function redeemAllPlansCode(opts: {
       ok: true as const,
       seats,
       stripeSubscriptionId: billing?.stripeSubscriptionId ?? null,
+      legacy: true as const,
     };
   });
-
   if (!result.ok) return result;
-
-  let cancelNote = "";
-  if (result.stripeSubscriptionId) {
-    const stripe = getStripe();
-    if (stripe) {
-      try {
-        await stripe.subscriptions.cancel(result.stripeSubscriptionId);
-        await prisma.workspaceBilling.update({
-          where: { workspaceId: opts.workspaceId },
-          data: {
-            stripeSubscriptionId: null,
-            stripeBaseItemId: null,
-            stripeSeatItemId: null,
-          },
-        });
-      } catch (err) {
-        console.error("[billing:comp-cancel]", err);
-        cancelNote =
-          " The previous card subscription is still in Stripe. Cancel it there so the card is not charged again.";
-      }
-    }
-  }
-
+  const cancelNote = await cancelStripeSubscription(
+    result.stripeSubscriptionId,
+    workspaceId,
+  );
   return {
     ok: true as const,
     message: `Every plan is free on this workspace. It is on Enterprise with ${result.seats} seats.${cancelNote}`,
   };
+}
+
+async function redeemDiscountCode(
+  promo: {
+    id: string;
+    discountPercent: number;
+    durationMonths: number;
+    maxRedemptions: number;
+  },
+  workspaceId: string,
+) {
+  const endsAt = addMonths(new Date(), promo.durationMonths);
+  const result = await prisma.$transaction(async (tx) => {
+    const billing = await tx.workspaceBilling.findUnique({ where: { workspaceId } });
+    const discountStillOn =
+      billing?.compAllPlans ||
+      (billing?.discountEndsAt != null && billing.discountEndsAt.getTime() > Date.now());
+    if (discountStillOn) {
+      return {
+        ok: false as const,
+        error: "This workspace already has a discount.",
+      };
+    }
+    const claimed = await tx.promoCode.updateMany({
+      where: {
+        id: promo.id,
+        active: true,
+        redemptionCount: { lt: promo.maxRedemptions },
+      },
+      data: {
+        redemptionCount: { increment: 1 },
+        redeemedAt: new Date(),
+        redeemedWorkspaceId: workspaceId,
+      },
+    });
+    if (claimed.count !== 1) {
+      return { ok: false as const, error: "That code has reached its use limit." };
+    }
+    await tx.promoRedemption.create({
+      data: {
+        promoCodeId: promo.id,
+        workspaceId,
+        discountPercent: promo.discountPercent,
+        durationMonths: promo.durationMonths,
+      },
+    });
+    const freeWithoutCard = promo.discountPercent >= 100 && !billing?.stripeSubscriptionId;
+    await tx.workspaceBilling.upsert({
+      where: { workspaceId },
+      create: {
+        workspaceId,
+        plan: "FREE",
+        status: "ACTIVE",
+        seatQuantity: 5,
+        compAllPlans: freeWithoutCard,
+        discountPercent: promo.discountPercent,
+        discountEndsAt: endsAt,
+      },
+      update: {
+        compAllPlans: freeWithoutCard,
+        discountPercent: promo.discountPercent,
+        discountEndsAt: endsAt,
+      },
+    });
+    return {
+      ok: true as const,
+      stripeSubscriptionId: billing?.stripeSubscriptionId ?? null,
+      freeWithoutCard,
+    };
+  });
+  if (!result.ok) return result;
+
+  let extra = "";
+  const couponId = await ensureStripeCoupon(promo.id);
+  if (couponId) {
+    await prisma.workspaceBilling.update({
+      where: { workspaceId },
+      data: { stripeCouponId: couponId },
+    });
+    if (result.stripeSubscriptionId) {
+      const applied = await applyCouponToSubscription(
+        result.stripeSubscriptionId,
+        couponId,
+      );
+      if (!applied && promo.discountPercent >= 100) {
+        await prisma.workspaceBilling.update({
+          where: { workspaceId },
+          data: { compAllPlans: true },
+        });
+        extra = await cancelStripeSubscription(result.stripeSubscriptionId, workspaceId);
+      } else if (!applied) {
+        extra = " The card subscription could not take the discount. Redeem it again after the next billing change, or apply the coupon in Stripe.";
+      }
+    }
+  }
+
+  const months = promo.durationMonths === 1 ? "1 month" : `${promo.durationMonths} months`;
+  const lead = result.freeWithoutCard
+    ? `${promo.discountPercent}% off for ${months}. Choose a plan below. Nothing is charged until the discount ends.`
+    : `${promo.discountPercent}% off for ${months} is on this workspace.`;
+  return { ok: true as const, message: `${lead}${extra}` };
+}
+
+async function ensureStripeCoupon(promoId: string) {
+  const promo = await prisma.promoCode.findUnique({ where: { id: promoId } });
+  if (!promo) return null;
+  if (promo.stripeCouponId) return promo.stripeCouponId;
+  const stripe = getStripe();
+  if (!stripe) return null;
+  try {
+    const coupon = await stripe.coupons.create({
+      percent_off: promo.discountPercent,
+      duration: "repeating",
+      duration_in_months: promo.durationMonths,
+      name: `${promo.discountPercent}% ${promo.code}`.slice(0, 40),
+      max_redemptions: promo.maxRedemptions,
+      redeem_by: promo.expiresAt
+        ? Math.floor(promo.expiresAt.getTime() / 1000)
+        : undefined,
+      metadata: { promoCodeId: promo.id, code: promo.code },
+    });
+    await prisma.promoCode.update({
+      where: { id: promo.id },
+      data: { stripeCouponId: coupon.id },
+    });
+    return coupon.id;
+  } catch (err) {
+    console.error("[billing:coupon]", err);
+    return null;
+  }
+}
+
+async function applyCouponToSubscription(subscriptionId: string, couponId: string) {
+  const stripe = getStripe();
+  if (!stripe) return false;
+  try {
+    await stripe.subscriptions.update(subscriptionId, {
+      discounts: [{ coupon: couponId }],
+    });
+    return true;
+  } catch (err) {
+    console.error("[billing:coupon-apply]", err);
+    return false;
+  }
+}
+
+async function cancelStripeSubscription(
+  subscriptionId: string | null,
+  workspaceId: string,
+) {
+  if (!subscriptionId) return "";
+  const stripe = getStripe();
+  if (!stripe) return "";
+  try {
+    await stripe.subscriptions.cancel(subscriptionId);
+    await prisma.workspaceBilling.update({
+      where: { workspaceId },
+      data: {
+        stripeSubscriptionId: null,
+        stripeBaseItemId: null,
+        stripeSeatItemId: null,
+      },
+    });
+    return "";
+  } catch (err) {
+    console.error("[billing:comp-cancel]", err);
+    return " The previous card subscription is still in Stripe. Cancel it there so the card is not charged again.";
+  }
+}
+
+/** End free periods whose months have run out and that have no card on file. */
+export async function expireEndedDiscounts() {
+  const now = new Date();
+  const due = await prisma.workspaceBilling.findMany({
+    where: { compAllPlans: true, discountEndsAt: { lte: now } },
+  });
+  let processed = 0;
+  for (const billing of due) {
+    if (billing.stripeSubscriptionId) {
+      await prisma.workspaceBilling.update({
+        where: { id: billing.id },
+        data: {
+          compAllPlans: false,
+          discountPercent: null,
+          discountEndsAt: null,
+          stripeCouponId: null,
+        },
+      });
+    } else {
+      await prisma.workspaceBilling.update({
+        where: { id: billing.id },
+        data: {
+          plan: "FREE",
+          status: "ACTIVE",
+          seatQuantity: 5,
+          interval: null,
+          compAllPlans: false,
+          discountPercent: null,
+          discountEndsAt: null,
+          stripeCouponId: null,
+          pendingPlan: null,
+          pendingSeatQuantity: null,
+          pendingEffectiveAt: null,
+        },
+      });
+    }
+    processed += 1;
+  }
+  return processed;
 }

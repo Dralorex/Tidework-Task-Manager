@@ -21,11 +21,13 @@ export async function runSeatRenewalStub() {
   const { applyDueBillingChanges, scheduleAutoCloseSeats } = await import(
     "@/lib/billing-sync"
   );
+  const { expireEndedDiscounts } = await import("@/lib/promo-codes");
   const scheduled = await scheduleAutoCloseSeats();
   const processed = await applyDueBillingChanges();
+  const discountsEnded = await expireEndedDiscounts();
   return {
     processed,
-    detail: `applied=${processed}; autoCloseScheduled=${scheduled}`,
+    detail: `applied=${processed}; autoCloseScheduled=${scheduled}; discountsEnded=${discountsEnded}`,
   };
 }
 
