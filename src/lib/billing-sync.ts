@@ -14,6 +14,15 @@ import { sendEmail } from "@/lib/mail";
 
 const GRACE_MS = 3 * 24 * 60 * 60 * 1000;
 
+/** Software as a service (SaaS), business use. Eligible for Stripe Managed Payments. */
+const SAAS_TAX_CODE = "txcd_10103000";
+
+function productTaxCode(product: Stripe.Product): string | null {
+  const code = product.tax_code;
+  if (!code) return null;
+  return typeof code === "string" ? code : code.id;
+}
+
 function intervalFromStripe(
   value: string | null | undefined,
 ): BillingInterval {
@@ -33,8 +42,17 @@ async function ensureProduct(
   const found = existing.data.find(
     (p) => p.metadata?.rowgonKey === metadata.rowgonKey && p.active,
   );
-  if (found) return found.id;
-  const created = await stripe.products.create({ name, metadata });
+  if (found) {
+    if (productTaxCode(found) !== SAAS_TAX_CODE) {
+      await stripe.products.update(found.id, { tax_code: SAAS_TAX_CODE });
+    }
+    return found.id;
+  }
+  const created = await stripe.products.create({
+    name,
+    metadata,
+    tax_code: SAAS_TAX_CODE,
+  });
   return created.id;
 }
 
@@ -100,6 +118,9 @@ export async function createCheckoutSubscription(opts: {
   return stripe.checkout.sessions.create({
     mode: "subscription",
     customer: opts.customerId,
+    // This account enables Managed Payments by default, which rejects products
+    // that have no tax code. Rowgon is not using Stripe as merchant of record.
+    managed_payments: { enabled: false },
     success_url: opts.successUrl,
     cancel_url: opts.cancelUrl,
     client_reference_id: opts.workspaceId,
