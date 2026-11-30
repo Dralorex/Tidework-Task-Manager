@@ -179,6 +179,24 @@ export function passwordResetEmail(opts: { username: string; code: string }) {
   };
 }
 
+export function taskStorageFullEmail(opts: { workspaceName: string }) {
+  const name = opts.workspaceName.trim() || "your workspace";
+  return {
+    subject: "Task Storage Full",
+    ...shell(
+      "Task Storage Full",
+      `<p style="margin:0 0 12px;font-size:16px;line-height:1.5;color:rgba(10,61,69,0.85);">
+        Task storage for <strong>${escapeHtml(name)}</strong> is full. New tasks can’t be created until some completed history or tasks are removed.
+      </p>
+      <p style="margin:0 0 12px;font-size:16px;line-height:1.5;color:rgba(10,61,69,0.85);">
+        Open the workspace and use the menu on Completed to delete history or whole tasks.
+      </p>
+      <p style="margin:0;font-size:16px;line-height:1.5;color:#0A3D45;">-Rowgon</p>`,
+      `Task storage for ${name} is full. New tasks can’t be created until some completed history or tasks are removed.\n\nOpen the workspace and use the menu on Completed to delete history or whole tasks.\n\n-Rowgon`,
+    ),
+  };
+}
+
 function escapeHtml(value: string) {
   return value
     .replace(/&/g, "&amp;")

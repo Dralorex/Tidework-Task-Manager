@@ -88,6 +88,7 @@ export async function buildWeeklyDigest(
       workspaceId: { in: workspaceIds },
       assigneeId: userId,
       status: { in: ["OPEN", "CLAIMED", "IN_REVIEW"] },
+      deletedAt: null,
       folder: { archivedAt: null },
       workspace: { archivedAt: null },
     },
@@ -101,6 +102,7 @@ export async function buildWeeklyDigest(
           where: {
             workspaceId: { in: [...canReviewIds] },
             status: "IN_REVIEW",
+            deletedAt: null,
             folder: { archivedAt: null },
             workspace: { archivedAt: null },
           },

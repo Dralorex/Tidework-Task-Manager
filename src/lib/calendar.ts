@@ -6,6 +6,7 @@ export async function syncCalendarForTask(taskId: string) {
   if (!task) return;
 
   const shouldHaveEvent =
+    !task.deletedAt &&
     Boolean(task.assigneeId) &&
     Boolean(task.dueDate) &&
     (task.status === "CLAIMED" || task.status === "IN_REVIEW" || task.status === "DONE");

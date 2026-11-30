@@ -46,12 +46,17 @@ async function ensureBillingRow(workspaceId: string) {
 export async function getWorkspaceEntitlements(
   workspaceId: string,
 ): Promise<WorkspaceEntitlements> {
-  const billing = await ensureBillingRow(workspaceId);
+  const workspace = await prisma.workspace.findUnique({
+    where: { id: workspaceId },
+    select: { organization: { select: { masterWorkspaceId: true } } },
+  });
+  const billingWorkspaceId = workspace?.organization?.masterWorkspaceId ?? workspaceId;
+  const billing = await ensureBillingRow(billingWorkspaceId);
   const [memberCount, customRoleCount, groupChatCount] = await Promise.all([
     prisma.membership.count({ where: { workspaceId } }),
     prisma.workspaceRole.count({ where: { workspaceId } }),
     prisma.chatGroup.count({
-      where: { workspaceId, isDirect: false },
+      where: { workspaceId, isDirect: false, isSideChat: false },
     }),
   ]);
 

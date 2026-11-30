@@ -10,11 +10,13 @@ import { MarkChatSeen } from "@/app/components/mark-chat-seen";
 import { StartDmForm } from "@/app/components/start-dm-form";
 import { CreateFriendGroupForm } from "@/app/components/create-friend-group-form";
 import { CreateWorkspaceGroupForm } from "@/app/components/create-workspace-group-form";
+import { SideChatBar } from "@/app/components/side-chat-bar";
 import { respondDmRequestAction } from "@/app/actions/social";
 import { requireUser } from "@/lib/auth";
 import { prisma } from "@/lib/db";
 import { canManagePeople } from "@/lib/permissions";
 import { parseTaskLinkIds, toTaskOption } from "@/lib/task-links";
+import { userCanSeeSideChat } from "@/lib/side-chats";
 import { personLabel, type UserLabel } from "@/lib/utils";
 
 type Tab = "hub" | "dms" | "groups" | "workspace-groups";
@@ -107,7 +109,7 @@ export default async function ChatPage({
     .sort((a, b) => latestMessageAt(b) - latestMessageAt(a));
 
   const workspaceGroups = groups
-    .filter((g) => !g.isDirect && Boolean(g.workspaceId))
+    .filter((g) => !g.isDirect && Boolean(g.workspaceId) && !g.isSideChat)
     .sort((a, b) => latestMessageAt(b) - latestMessageAt(a));
 
   if (groupId && !tabParam) {
@@ -233,7 +235,10 @@ export default async function ChatPage({
   const tasksForPicker =
     workspaceIdsForTasks.length > 0
       ? await prisma.task.findMany({
-          where: { workspaceId: { in: [...new Set(workspaceIdsForTasks)] } },
+          where: {
+            workspaceId: { in: [...new Set(workspaceIdsForTasks)] },
+            deletedAt: null,
+          },
           include: { workspace: { select: { name: true } }, folder: true },
           orderBy: { updatedAt: "desc" },
           take: 80,
@@ -434,6 +439,24 @@ export default async function ChatPage({
       : tab === "groups"
         ? "No friend groups yet. Create one from the sidebar."
         : "No workspace groups yet.";
+
+  const sideChatBlocked = active?.isSideChat
+    ? !(await userCanSeeSideChat({ groupId: active.id, userId }))
+    : false;
+  const sideChats =
+    active && !active.isSideChat
+      ? groups
+          .filter((group) => group.parentGroupId === active.id)
+          .map((group) => ({ id: group.id, name: group.name }))
+      : [];
+  const sideChatFolders =
+    active && active.workspaceId && !active.isDirect && !active.isSideChat
+      ? await prisma.folder.findMany({
+          where: { workspaceId: active.workspaceId, archivedAt: null },
+          select: { id: true, parentId: true, name: true },
+          orderBy: { name: "asc" },
+        })
+      : [];
 
   return (
     <main
@@ -679,6 +702,25 @@ export default async function ChatPage({
                     : `${active.members.length} member${active.members.length === 1 ? "" : "s"}`}
                   {active.closedAt ? " · closed" : ""}
                 </p>
+                {active.workspaceId && !active.isDirect && !active.isSideChat ? (
+                  <SideChatBar
+                    parentGroupId={active.id}
+                    sideChats={sideChats}
+                    canCreate={adminWorkspaceIds.has(active.workspaceId)}
+                    folders={sideChatFolders.map((folder) => ({
+                      id: folder.id,
+                      name: folder.parentId ? folder.name : folder.name,
+                    }))}
+                  />
+                ) : null}
+                {active.isSideChat && active.parentGroupId ? (
+                  <AppLink
+                    href={`/app/chat?tab=workspace-groups&group=${active.parentGroupId}`}
+                    className="mt-1 inline-flex text-xs text-[#0A3D45]/60 hover:underline"
+                  >
+                    ← Group chat
+                  </AppLink>
+                ) : null}
               </div>
               <ChatRowMenu
                 groupId={active.id}
@@ -710,7 +752,11 @@ export default async function ChatPage({
                 addItemNoun={active.workspaceId ? "member" : "friend"}
               />
             </div>
-            {active.closedAt ? (
+            {sideChatBlocked ? (
+              <p className="mt-4 text-sm text-[#0A3D45]/70">
+                This side chat follows a folder you can’t open.
+              </p>
+            ) : active.closedAt ? (
               <div className="mt-4 flex min-h-0 flex-1 flex-col">
                 <div className="min-h-0 flex-1 space-y-3 overflow-y-auto">
                   {threadMessages.map((msg) => (

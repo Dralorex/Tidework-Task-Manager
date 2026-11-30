@@ -1,0 +1,226 @@
+"use server";
+
+import { revalidatePath } from "next/cache";
+import { redirect } from "next/navigation";
+import {
+  deleteCompletedHistory,
+  deleteCompletedTasks,
+  undoCompletedHistory,
+  undoCompletedTasks,
+} from "@/lib/completed-delete";
+import {
+  countRetentionMessages,
+  parseChatRetention,
+} from "@/lib/chat-retention";
+import {
+  nestWorkspaceIntoShell,
+  scheduleWorkspaceDelete,
+  splitTopLevelFolders,
+  undoWorkspaceDelete,
+  undoWorkspaceNest,
+} from "@/lib/enterprise-workspaces";
+import { requireUser } from "@/lib/auth";
+import { prisma } from "@/lib/db";
+import { canEditContent, canManagePeople, requireMembership } from "@/lib/permissions";
+import { createSideChat } from "@/lib/side-chats";
+
+export type RemainderResult =
+  | { ok: true; message?: string }
+  | { ok: false; error: string };
+
+async function editor(workspaceId: string) {
+  const user = await requireUser();
+  const membership = await requireMembership(workspaceId, user.id);
+  if (!canEditContent(membership.role)) {
+    return { user, membership, error: "Only editors and above can do that." as const };
+  }
+  return { user, membership, error: null };
+}
+
+export async function deleteCompletedHistoryAction(
+  _prev: RemainderResult | null,
+  formData: FormData,
+): Promise<RemainderResult> {
+  const workspaceId = String(formData.get("workspaceId") ?? "");
+  const gate = await editor(workspaceId);
+  if (gate.error) return { ok: false, error: gate.error };
+  const result = await deleteCompletedHistory({ workspaceId, actorId: gate.user.id });
+  revalidatePath(`/app/w/${workspaceId}`);
+  return result;
+}
+
+export async function deleteCompletedTasksAction(
+  _prev: RemainderResult | null,
+  formData: FormData,
+): Promise<RemainderResult> {
+  const workspaceId = String(formData.get("workspaceId") ?? "");
+  const gate = await editor(workspaceId);
+  if (gate.error) return { ok: false, error: gate.error };
+  const result = await deleteCompletedTasks({ workspaceId, actorId: gate.user.id });
+  revalidatePath(`/app/w/${workspaceId}`);
+  revalidatePath("/app/calendar");
+  return result;
+}
+
+export async function undoBatchAction(
+  _prev: RemainderResult | null,
+  formData: FormData,
+): Promise<RemainderResult> {
+  const id = String(formData.get("undoId") ?? "");
+  const user = await requireUser();
+  const batch = await prisma.undoBatch.findUnique({ where: { id } });
+  if (!batch || batch.undoneAt || batch.expiresAt.getTime() <= Date.now()) {
+    return { ok: false, error: "That undo is no longer available." };
+  }
+  const membership = await requireMembership(batch.workspaceId, user.id);
+  if (!canEditContent(membership.role)) {
+    return { ok: false, error: "Only editors and above can undo this." };
+  }
+  if (batch.kind === "completed_history") await undoCompletedHistory(batch.payload);
+  else if (batch.kind === "completed_tasks") await undoCompletedTasks(batch.payload);
+  else if (batch.kind === "workspace_nest") await undoWorkspaceNest(batch.payload);
+  else if (batch.kind === "workspace_delete") {
+    if (!canManagePeople(membership.role)) {
+      return { ok: false, error: "Only an owner or admin can undo a workspace delete." };
+    }
+    await undoWorkspaceDelete(batch.payload);
+  } else {
+    return { ok: false, error: "That undo isn’t supported." };
+  }
+  await prisma.undoBatch.update({
+    where: { id: batch.id },
+    data: { undoneAt: new Date() },
+  });
+  revalidatePath(`/app/w/${batch.workspaceId}`);
+  revalidatePath("/app");
+  return { ok: true, message: `Undid “${batch.label}”.` };
+}
+
+export async function splitFoldersAction(
+  _prev: RemainderResult | null,
+  formData: FormData,
+): Promise<RemainderResult> {
+  const workspaceId = String(formData.get("workspaceId") ?? "");
+  const user = await requireUser();
+  const membership = await requireMembership(workspaceId, user.id);
+  if (membership.role !== "OWNER") {
+    return { ok: false, error: "Only the owner can split folders into workspaces." };
+  }
+  const billing = await prisma.workspaceBilling.findUnique({ where: { workspaceId } });
+  if (billing?.plan !== "ENTERPRISE") {
+    return { ok: false, error: "Folder split is part of Enterprise." };
+  }
+  const folderIds = formData.getAll("folderId").map(String);
+  const result = await splitTopLevelFolders({ workspaceId, folderIds, actorId: user.id });
+  revalidatePath("/app");
+  revalidatePath(`/app/w/${workspaceId}`);
+  return result.ok ? { ok: true, message: result.message } : result;
+}
+
+export async function nestWorkspaceAction(
+  _prev: RemainderResult | null,
+  formData: FormData,
+): Promise<RemainderResult> {
+  const shellId = String(formData.get("shellId") ?? "");
+  const sourceId = String(formData.get("sourceId") ?? "");
+  const user = await requireUser();
+  const membership = await requireMembership(shellId, user.id);
+  if (membership.role !== "OWNER") {
+    return { ok: false, error: "Only the owner can combine workspaces." };
+  }
+  const result = await nestWorkspaceIntoShell({ shellId, sourceId, actorId: user.id });
+  revalidatePath("/app");
+  return result;
+}
+
+export async function deleteWorkspaceByNameAction(
+  _prev: RemainderResult | null,
+  formData: FormData,
+): Promise<RemainderResult> {
+  const workspaceId = String(formData.get("workspaceId") ?? "");
+  const typedName = String(formData.get("typedName") ?? "");
+  const user = await requireUser();
+  const membership = await requireMembership(workspaceId, user.id);
+  if (membership.role !== "OWNER") {
+    return { ok: false, error: "Only the owner can delete a workspace." };
+  }
+  const result = await scheduleWorkspaceDelete({
+    workspaceId,
+    typedName,
+    actorId: user.id,
+  });
+  revalidatePath("/app");
+  return result;
+}
+
+export async function createSideChatAction(
+  _prev: RemainderResult | null,
+  formData: FormData,
+): Promise<RemainderResult> {
+  const parentGroupId = String(formData.get("parentGroupId") ?? "");
+  const name = String(formData.get("name") ?? "");
+  const folderId = String(formData.get("folderId") ?? "").trim() || null;
+  const user = await requireUser();
+  const parent = await prisma.chatGroup.findUnique({
+    where: { id: parentGroupId },
+    select: { workspaceId: true },
+  });
+  if (!parent?.workspaceId) {
+    return { ok: false, error: "Side chats belong inside a workspace group chat." };
+  }
+  const membership = await requireMembership(parent.workspaceId, user.id);
+  if (!canManagePeople(membership.role)) {
+    return { ok: false, error: "Only admins and owners can add a side chat." };
+  }
+  const result = await createSideChat({
+    parentGroupId,
+    actorId: user.id,
+    name,
+    folderId,
+  });
+  if (!result.ok) return result;
+  revalidatePath("/app/chat");
+  redirect(`/app/chat?tab=workspace-groups&group=${result.groupId}`);
+}
+
+export async function previewRetentionAction(input: {
+  workspaceId: string;
+  retention: string;
+}) {
+  const user = await requireUser();
+  const membership = await requireMembership(input.workspaceId, user.id);
+  if (!canManagePeople(membership.role)) {
+    return { ok: false as const, error: "Only admins and owners can change chat retention." };
+  }
+  const retention = parseChatRetention(input.retention);
+  if (!retention) return { ok: false as const, error: "Pick a retention time." };
+  const count = await countRetentionMessages(input.workspaceId, retention);
+  return { ok: true as const, count };
+}
+
+export async function saveRetentionAction(
+  _prev: RemainderResult | null,
+  formData: FormData,
+): Promise<RemainderResult> {
+  const workspaceId = String(formData.get("workspaceId") ?? "");
+  const retention = parseChatRetention(String(formData.get("retention") ?? ""));
+  const user = await requireUser();
+  const membership = await requireMembership(workspaceId, user.id);
+  if (!canManagePeople(membership.role)) {
+    return { ok: false, error: "Only admins and owners can change chat retention." };
+  }
+  if (!retention) return { ok: false, error: "Pick a retention time." };
+  await prisma.workspace.update({
+    where: { id: workspaceId },
+    data: { chatRetention: retention },
+  });
+  revalidatePath(`/app/w/${workspaceId}`);
+  const count = await countRetentionMessages(workspaceId, retention);
+  return {
+    ok: true,
+    message:
+      retention === "manual"
+        ? "Chat is kept until someone deletes it."
+        : `Retention saved. ${count} messages, including side chats, are already older than that and will be removed on the next daily sweep. This cannot be undone.`,
+  };
+}

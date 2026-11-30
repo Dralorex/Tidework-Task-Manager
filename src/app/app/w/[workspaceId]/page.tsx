@@ -202,17 +202,18 @@ export default async function WorkspacePage({
         workspaceId,
         status: "OPEN",
         assigneeId: null,
+        deletedAt: null,
       },
       _count: { _all: true },
     }),
     prisma.task.groupBy({
       by: ["folderId"],
-      where: { workspaceId, status: "DONE" },
+      where: { workspaceId, status: "DONE", deletedAt: null },
       _count: { _all: true },
     }),
     prisma.task.groupBy({
       by: ["folderId"],
-      where: { workspaceId },
+      where: { workspaceId, deletedAt: null },
       _count: { _all: true },
     }),
   ]);
@@ -314,6 +315,7 @@ export default async function WorkspacePage({
             workspaceId,
             assigneeId: user.id,
             status: { in: ["OPEN", "CLAIMED", "IN_REVIEW"] },
+            deletedAt: null,
             ...inboxFolderFilter,
           },
           include: taskInclude,
@@ -323,6 +325,7 @@ export default async function WorkspacePage({
             where: {
               workspaceId,
               status: "IN_REVIEW",
+              deletedAt: null,
               ...inboxFolderFilter,
             },
             include: taskInclude,
@@ -333,6 +336,7 @@ export default async function WorkspacePage({
               where: {
                 workspaceId,
                 folderId: { in: taskFolderIds },
+                deletedAt: null,
               },
               include: taskInclude,
             });
@@ -516,7 +520,7 @@ export default async function WorkspacePage({
     showPulse
       ? prisma.task.groupBy({
           by: ["status"],
-          where: { workspaceId, ...pulseFolderFilter },
+          where: { workspaceId, deletedAt: null, ...pulseFolderFilter },
           _count: { _all: true },
         })
       : Promise.resolve([] as { status: string; _count: { _all: number } }[]),
@@ -524,6 +528,7 @@ export default async function WorkspacePage({
       ? prisma.task.count({
           where: {
             workspaceId,
+            deletedAt: null,
             ...pulseFolderFilter,
             dueDate: { lt: now },
             status: { not: "DONE" },
@@ -533,6 +538,7 @@ export default async function WorkspacePage({
     prisma.task.count({
       where: {
         workspaceId,
+        deletedAt: null,
         ...pulseFolderFilter,
         assigneeId: user.id,
         status: { in: ["CLAIMED", "OPEN"] },
@@ -541,12 +547,13 @@ export default async function WorkspacePage({
     prisma.task.count({
       where: {
         workspaceId,
+        deletedAt: null,
         ...pulseFolderFilter,
         status: "IN_REVIEW",
       },
     }),
     prisma.task.count({
-      where: { workspaceId, ...pulseFolderFilter },
+      where: { workspaceId, deletedAt: null, ...pulseFolderFilter },
     }),
     prisma.folderTemplate.findMany({
       where: { workspaceId },
@@ -768,6 +775,22 @@ export default async function WorkspacePage({
                   isArchived={false}
                   members={archiveMembers}
                 />
+              ) : null}
+              {canArchive && !workspaceArchived ? (
+                <AppLink
+                  href={`/app/w/${workspaceId}/chat-retention`}
+                  className="text-sm text-[#0A3D45]/70 underline underline-offset-2"
+                >
+                  Chat retention
+                </AppLink>
+              ) : null}
+              {membership.role === "OWNER" && !workspaceArchived ? (
+                <AppLink
+                  href={`/app/w/${workspaceId}/enterprise`}
+                  className="text-sm text-[#0A3D45]/70 underline underline-offset-2"
+                >
+                  Enterprise folders
+                </AppLink>
               ) : null}
             </div>
           </div>

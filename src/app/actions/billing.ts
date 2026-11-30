@@ -12,6 +12,7 @@ import {
 } from "@/lib/billing-sync";
 import { quoteBillingChange } from "@/lib/billing-quote";
 import { estimateTaxCents } from "@/lib/billing-tax";
+import { siblingWorkspaces } from "@/lib/enterprise-workspaces";
 import { discountedCents, discountMonthsLeft } from "@/lib/promo-code";
 import { redeemAllPlansCode } from "@/lib/promo-codes";
 import { getWorkspaceEntitlements } from "@/lib/entitlements";
@@ -418,6 +419,21 @@ export async function applyWorkspaceBillingAction(
   const billing = await prisma.workspaceBilling.findUnique({
     where: { workspaceId },
   });
+  const combineDone = String(formData.get("combineDone") ?? "") === "1";
+  if (
+    !combineDone &&
+    billing?.plan === "ENTERPRISE" &&
+    (plan === "TEAM" || plan === "BUSINESS")
+  ) {
+    const siblings = await siblingWorkspaces(workspaceId);
+    if (siblings.length > 1) {
+      return {
+        ok: true,
+        url: `/app/w/${workspaceId}/enterprise/combine?plan=${plan}&seats=${seats}`,
+        message: "Combine the Enterprise workspaces before this plan change.",
+      };
+    }
+  }
   if (billing?.compAllPlans) {
     await prisma.workspaceBilling.update({
       where: { workspaceId },

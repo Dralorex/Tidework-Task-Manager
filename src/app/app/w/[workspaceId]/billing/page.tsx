@@ -87,6 +87,16 @@ export default async function WorkspaceBillingPage({
           allowance={storage.chatAllowance}
         />
       </div>
+      {ent.plan === "ENTERPRISE" ? (
+        <p className="mt-4 text-sm">
+          <Link
+            href={`/app/w/${workspaceId}/enterprise`}
+            className="text-[#0A3D45]/70 underline underline-offset-2"
+          >
+            Split top-level folders into workspaces
+          </Link>
+        </p>
+      ) : null}
       <div className="mt-6">
         <WorkspaceBillingEditor
           workspaceId={workspaceId}

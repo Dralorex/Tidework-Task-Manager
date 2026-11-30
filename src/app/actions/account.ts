@@ -101,6 +101,7 @@ export async function confirmAccountDeletionAction(
     where: {
       assigneeId: user.id,
       status: { in: ["CLAIMED", "OPEN", "IN_REVIEW"] },
+      deletedAt: null,
     },
     select: { id: true },
   });
