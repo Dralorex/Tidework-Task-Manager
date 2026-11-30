@@ -1,0 +1,135 @@
+import Link from "next/link";
+import { notFound, redirect } from "next/navigation";
+import { WorkspaceBillingEditor } from "@/app/components/workspace-billing-editor";
+import { WorkspaceBillingPanel } from "@/app/components/workspace-billing-panel";
+import { getCurrentUser } from "@/lib/auth";
+import { prisma } from "@/lib/db";
+import { getWorkspaceEntitlements } from "@/lib/entitlements";
+import { isOwnerOnlyAction, requireMembership } from "@/lib/permissions";
+import { PLANS, type PlanId } from "@/lib/plans";
+import { getStorageSnapshot } from "@/lib/storage-usage";
+
+export default async function WorkspaceBillingPage({
+  params,
+}: {
+  params: Promise<{ workspaceId: string }>;
+}) {
+  const { workspaceId } = await params;
+  const user = await getCurrentUser();
+  if (!user) redirect("/login");
+  const membership = await requireMembership(workspaceId, user.id).catch(() => null);
+  if (!membership) notFound();
+  if (!isOwnerOnlyAction(membership.role)) redirect(`/app/w/${workspaceId}`);
+
+  const ent = await getWorkspaceEntitlements(workspaceId);
+  const storage = await getStorageSnapshot(workspaceId);
+  const billing = await prisma.workspaceBilling.findUnique({
+    where: { workspaceId },
+  });
+  const pendingBits = [
+    billing?.pendingPlan ? PLANS[billing.pendingPlan].name : null,
+    billing?.pendingSeatQuantity != null
+      ? `${billing.pendingSeatQuantity} seats`
+      : null,
+  ].filter(Boolean);
+
+  return (
+    <main className="mx-auto max-w-2xl px-4 py-8">
+      <Link href={`/app/w/${workspaceId}`} className="text-sm text-[#0A3D45]/60 hover:underline">
+        ← Workspace
+      </Link>
+      <h1 className="mt-2 font-[family-name:var(--font-display)] text-4xl text-[#0A3D45]">
+        Billing
+      </h1>
+      <p className="mt-2 text-sm text-[#0A3D45]/70">
+        {ent.definition.name} · {ent.memberCount} members / {ent.seatQuantity} seats
+        {ent.status ? ` · ${ent.status}` : ""}
+      </p>
+      <div className="mt-6">
+        <WorkspaceBillingPanel
+          workspaceId={workspaceId}
+          planName={ent.definition.name}
+          plan={ent.plan}
+          status={ent.status}
+          memberCount={ent.memberCount}
+          seatQuantity={ent.seatQuantity}
+          interval={billing?.interval ?? null}
+          periodEnd={billing?.currentPeriodEnd?.toISOString() ?? null}
+          inPaymentGrace={ent.inPaymentGrace}
+          billingOk={ent.billingOk}
+          isOwner
+          showLink={false}
+          atCap={
+            ent.definition.maxSeats != null &&
+            ent.memberCount >= ent.definition.maxSeats
+          }
+        />
+      </div>
+      <div className="mt-6 space-y-3">
+        <StorageBar
+          label="Task history"
+          used={storage.taskBytes}
+          allowance={storage.taskAllowance}
+        />
+        <StorageBar
+          label="Workspace chat"
+          used={storage.chatBytes}
+          allowance={storage.chatAllowance}
+        />
+      </div>
+      <div className="mt-6">
+        <WorkspaceBillingEditor
+          workspaceId={workspaceId}
+          currentPlan={ent.plan as PlanId}
+          currentSeats={ent.seatQuantity}
+          memberCount={ent.memberCount}
+          country={billing?.billingCountry ?? ""}
+          region={billing?.billingRegion ?? ""}
+          periodEnd={billing?.currentPeriodEnd?.toISOString() ?? null}
+          pendingNote={
+            pendingBits.length > 0
+              ? `Scheduled: ${pendingBits.join(", ")}.`
+              : null
+          }
+        />
+      </div>
+    </main>
+  );
+}
+
+function formatBytes(bytes: number) {
+  if (bytes >= 1024 * 1024 * 1024) {
+    return `${(bytes / (1024 * 1024 * 1024)).toFixed(1)} GB`;
+  }
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  if (bytes >= 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${bytes} B`;
+}
+
+function StorageBar({
+  label,
+  used,
+  allowance,
+}: {
+  label: string;
+  used: number;
+  allowance: number;
+}) {
+  const pct = allowance <= 0 ? 0 : Math.min(100, Math.round((used / allowance) * 100));
+  return (
+    <div>
+      <div className="mb-1 flex justify-between text-sm text-[#0A3D45]">
+        <span>{label}</span>
+        <span>
+          {formatBytes(used)} / {formatBytes(allowance)}
+        </span>
+      </div>
+      <div className="h-2 overflow-hidden rounded-full bg-[#0A3D45]/10">
+        <div
+          className="h-full rounded-full bg-[#1a7a82]"
+          style={{ width: `${pct}%` }}
+        />
+      </div>
+    </div>
+  );
+}

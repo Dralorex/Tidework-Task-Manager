@@ -1,5 +1,6 @@
 import { addDays, endOfDay, format, startOfDay } from "date-fns";
 import { prisma } from "@/lib/db";
+import { contactFooter } from "@/lib/email-templates";
 import { getAppBaseUrl } from "@/lib/mail";
 import { canEditContent } from "@/lib/permissions";
 import { isArchived } from "@/lib/archive";
@@ -198,6 +199,7 @@ export function weeklyDigestEmail(payload: WeeklyDigestPayload) {
       listText("Still on your plate", payload.claimedOpen, base) +
       `\nOpen: ${base}/app\n`;
 
+  const footer = contactFooter(`${base}/app/notifications`);
   return {
     subject: empty
       ? `Rowgon weekly · clear seas`
@@ -211,13 +213,11 @@ export function weeklyDigestEmail(payload: WeeklyDigestPayload) {
 <p style="margin:0 0 8px;font-size:22px;font-weight:700;">Rowgon</p>
 <h1 style="margin:0 0 16px;font-size:24px;line-height:1.3;">Weekly digest</h1>
 ${bodyHtml}
-<p style="margin:24px 0 0;font-size:12px;color:rgba(10,61,69,0.55);">
-  Manage this email from Alerts in Rowgon.
-</p>
+${footer.html}
 </td></tr></table>
 </td></tr></table>
 </body></html>`,
-    text: `Rowgon\n\nWeekly digest\n\n${bodyText}\nManage from Alerts in Rowgon.\n`,
+    text: `Rowgon\n\nWeekly digest\n\n${bodyText}${footer.text}`,
   };
 }
 

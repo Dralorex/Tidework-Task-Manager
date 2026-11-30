@@ -625,6 +625,14 @@ export async function sendMessageAction(
   if (!member) return { ok: false, error: "You’re not in this chat." };
 
   const group = member.group;
+  if (group.workspaceId) {
+    const { assertCanSendWorkspaceMessage } = await import("@/lib/storage-usage");
+    const storageError = await assertCanSendWorkspaceMessage(
+      group.workspaceId,
+      Buffer.byteLength(body),
+    );
+    if (storageError) return { ok: false, error: storageError };
+  }
   if (group.closedAt) {
     return {
       ok: false,

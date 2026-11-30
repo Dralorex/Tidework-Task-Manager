@@ -7,8 +7,11 @@ import { getAppBaseUrl } from "@/lib/mail";
 import { getStripe, isStripeConfigured } from "@/lib/stripe";
 import { isOwnerOnlyAction, requireMembership } from "@/lib/permissions";
 import {
+  applySubscriptionChange,
   createCheckoutSubscription,
 } from "@/lib/billing-sync";
+import { quoteBillingChange } from "@/lib/billing-quote";
+import { estimateTaxCents } from "@/lib/billing-tax";
 import { getWorkspaceEntitlements } from "@/lib/entitlements";
 import {
   formatUsdFromCents,
@@ -223,6 +226,162 @@ export async function getWorkspaceBillingSummaryAction(workspaceId: string) {
       ),
     },
   };
+}
+
+export async function previewBillingChangeAction(input: {
+  workspaceId: string;
+  plan: PlanId;
+  seats: number;
+  country: string;
+  region: string;
+}) {
+  const user = await requireUser();
+  await requireMembership(input.workspaceId, user.id);
+  const ent = await getWorkspaceEntitlements(input.workspaceId);
+  const billing = await prisma.workspaceBilling.findUnique({
+    where: { workspaceId: input.workspaceId },
+  });
+  const seats = Math.max(5, Math.floor(input.seats));
+  const max = PLANS[input.plan].maxSeats;
+  if (max != null && seats > max) {
+    return { ok: false as const, error: `${PLANS[input.plan].name} allows up to ${max} seats.` };
+  }
+  const quote = quoteBillingChange({
+    currentPlan: ent.plan,
+    currentSeats: ent.seatQuantity,
+    nextPlan: input.plan,
+    nextSeats: seats,
+    periodStart: billing?.currentPeriodStart ?? null,
+    periodEnd: billing?.currentPeriodEnd ?? null,
+  });
+  const address = { country: input.country, region: input.region };
+  const [taxDue, taxNext] = await Promise.all([
+    estimateTaxCents(quote.dueTodayCents, address),
+    estimateTaxCents(quote.nextRenewalCents, address),
+  ]);
+  return {
+    ok: true as const,
+    dueTodayCents: quote.dueTodayCents,
+    nextRenewalCents: quote.nextRenewalCents,
+    taxDueCents: taxDue,
+    taxNextCents: taxNext,
+    deferredNote: quote.deferredNote,
+  };
+}
+
+export async function saveBillingLocationAction(
+  _prev: BillingActionResult | null,
+  formData: FormData,
+): Promise<BillingActionResult> {
+  const workspaceId = String(formData.get("workspaceId") ?? "").trim();
+  const country = String(formData.get("country") ?? "").trim().toUpperCase();
+  const region = String(formData.get("region") ?? "").trim();
+  try {
+    await requireOwner(workspaceId);
+  } catch {
+    return { ok: false, error: "Only the workspace owner can manage billing." };
+  }
+  if (!/^[A-Z]{2}$/.test(country)) {
+    return { ok: false, error: "Use a 2-letter country code, such as US." };
+  }
+  await prisma.workspaceBilling.update({
+    where: { workspaceId },
+    data: { billingCountry: country, billingRegion: region },
+  });
+  revalidatePath(`/app/w/${workspaceId}/billing`);
+  return { ok: true, message: "Billing location saved." };
+}
+
+export async function applyWorkspaceBillingAction(
+  _prev: BillingActionResult | null,
+  formData: FormData,
+): Promise<BillingActionResult> {
+  if (!isStripeConfigured()) {
+    return { ok: false, error: "Stripe is not configured." };
+  }
+  const workspaceId = String(formData.get("workspaceId") ?? "").trim();
+  const plan = parsePlanId(String(formData.get("plan") ?? ""));
+  const seats = Math.max(5, Math.floor(Number(formData.get("seats") ?? 5)));
+  const autoClose = String(formData.get("autoClose") ?? "") === "on";
+  if (!workspaceId || !plan || plan === "FREE") {
+    return { ok: false, error: "Pick a paid plan." };
+  }
+  const max = PLANS[plan].maxSeats;
+  if (max != null && seats > max) {
+    return { ok: false, error: `${PLANS[plan].name} allows up to ${max} seats.` };
+  }
+  try {
+    await requireOwner(workspaceId);
+  } catch {
+    return { ok: false, error: "Only the workspace owner can change billing." };
+  }
+  await getWorkspaceEntitlements(workspaceId);
+
+  await prisma.workspaceBilling.update({
+    where: { workspaceId },
+    data: { autoCloseEmptySeats: plan === "ENTERPRISE" ? autoClose : false },
+  }).catch(() => undefined);
+
+  const applied = await applySubscriptionChange({
+    workspaceId,
+    nextPlan: plan,
+    nextSeats: seats,
+  });
+  if (applied.mode === "updated") {
+    revalidatePath(`/app/w/${workspaceId}`);
+    revalidatePath(`/app/w/${workspaceId}/billing`);
+    return {
+      ok: true,
+      message: "Billing updated on the current subscription.",
+    };
+  }
+
+  const customerResult = await ensureStripeCustomerAction(null, formData);
+  if (!customerResult.ok || !customerResult.customerId) {
+    return {
+      ok: false,
+      error: customerResult.ok
+        ? "Could not create Stripe customer."
+        : customerResult.error,
+    };
+  }
+  const base = getAppBaseUrl();
+  try {
+    const session = await createCheckoutSubscription({
+      customerId: customerResult.customerId,
+      workspaceId,
+      plan,
+      interval: "MONTHLY",
+      seats,
+      successUrl: `${base}/app/w/${workspaceId}/billing?billing=success`,
+      cancelUrl: `${base}/app/w/${workspaceId}/billing?billing=cancel`,
+    });
+    if (!session.url) {
+      return { ok: false, error: "Stripe did not return a checkout URL." };
+    }
+    return { ok: true, url: session.url };
+  } catch (err) {
+    const message = err instanceof Error ? err.message : "Checkout failed.";
+    console.error("[billing:checkout]", message);
+    if (message.toLowerCase().includes("automatic tax") || message.toLowerCase().includes("tax")) {
+      try {
+        const session = await createCheckoutSubscription({
+          customerId: customerResult.customerId,
+          workspaceId,
+          plan,
+          interval: "MONTHLY",
+          seats,
+          successUrl: `${base}/app/w/${workspaceId}/billing?billing=success`,
+          cancelUrl: `${base}/app/w/${workspaceId}/billing?billing=cancel`,
+          skipTax: true,
+        });
+        if (session.url) return { ok: true, url: session.url };
+      } catch {
+        // Fall through to the original tax error.
+      }
+    }
+    return { ok: false, error: message };
+  }
 }
 
 export async function revalidateBillingPaths(workspaceId: string) {

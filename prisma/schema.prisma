@@ -863,6 +863,12 @@ model WorkspaceBilling {
   /** After invoice.payment_failed — entitlements stay until this instant. */
   paymentGraceUntil    DateTime?
   lastInvoiceStatus    String?
+  /** ISO country used to estimate tax. */
+  billingCountry       String?
+  /** State or region used to estimate tax. */
+  billingRegion        String?
+  /** When true, unused seats drop off the next bill. */
+  autoCloseEmptySeats  Boolean          @default(false)
   createdAt            DateTime         @default(now())
   updatedAt            DateTime         @updatedAt
 

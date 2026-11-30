@@ -72,7 +72,7 @@ export function ArchiveWorkspacePanel({
         <Chevron open={open} />
       </button>
       {open ? (
-        <div className="absolute right-0 z-20 mt-1 w-[min(100vw-2rem,20rem)] rounded-xl border border-[#0A3D45]/12 bg-[#E8F7F6] p-3 shadow-lg sm:w-80">
+        <div className="absolute left-0 z-20 mt-1 max-h-[70vh] w-[min(20rem,calc(100vw-2rem))] overflow-auto rounded-xl border border-[color:var(--tide-deep)]/15 bg-[color:var(--tide-foam)] p-3 text-[color:var(--tide-ink)] shadow-lg">
           <p className="mb-2 text-xs text-[#0A3D45]/55">
             Soft-delete: hide from the main list without erasing history.
           </p>
@@ -143,7 +143,7 @@ export function ArchiveFolderControls({
         <Chevron open={open} />
       </button>
       {open ? (
-        <div className="absolute right-0 z-20 mt-1 w-[min(100vw-2rem,20rem)] rounded-xl border border-[#0A3D45]/12 bg-[#E8F7F6] p-3 shadow-lg sm:w-80">
+        <div className="absolute left-0 z-20 mt-1 max-h-[70vh] w-[min(20rem,calc(100vw-2rem))] overflow-auto rounded-xl border border-[color:var(--tide-deep)]/15 bg-[color:var(--tide-foam)] p-3 text-[color:var(--tide-ink)] shadow-lg">
           <InlineActionForm
             className="flex flex-col gap-3"
             action={archiveFolderAction}

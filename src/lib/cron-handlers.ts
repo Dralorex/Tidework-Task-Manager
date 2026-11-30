@@ -16,11 +16,16 @@ export async function runRetentionPurgeStub() {
   };
 }
 
-/** Stub: seat renewal will drop billed seats at period end later. */
+/** Drop seats and plans that reached the next payment date. */
 export async function runSeatRenewalStub() {
+  const { applyDueBillingChanges, scheduleAutoCloseSeats } = await import(
+    "@/lib/billing-sync"
+  );
+  const scheduled = await scheduleAutoCloseSeats();
+  const processed = await applyDueBillingChanges();
   return {
-    processed: 0,
-    detail: "noop; seat renewal not implemented yet",
+    processed,
+    detail: `applied=${processed}; autoCloseScheduled=${scheduled}`,
   };
 }
 

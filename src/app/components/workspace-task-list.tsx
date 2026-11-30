@@ -1,12 +1,14 @@
 "use client";
 
+import Link from "next/link";
 import {
   TaskSortControls,
   useChipAwareTaskSort,
 } from "@/app/components/task-sort-controls";
-import type {
-  AssignableMember,
-  WorkspaceTaskData,
+import {
+  WorkspaceTaskRow,
+  type AssignableMember,
+  type WorkspaceTaskData,
 } from "@/app/components/workspace-task-row";
 import { TaskStatusSections } from "@/app/components/task-status-sections";
 import type { UrgencyChipPrefs } from "@/app/components/task-ui";
@@ -28,6 +30,8 @@ export function WorkspaceTaskList({
   showTaskHistory = true,
   focusTaskId,
   listVersion = 0,
+  reviewOnly = false,
+  reviewEmptyHref,
 }: {
   workspaceId: string;
   userId: string;
@@ -44,6 +48,9 @@ export function WorkspaceTaskList({
   showTaskHistory?: boolean;
   focusTaskId?: string;
   listVersion?: number;
+  /** Needs Review: one sorted list, no status sections. */
+  reviewOnly?: boolean;
+  reviewEmptyHref?: string;
 }) {
   const { sortMode, setSortMode, modes, sorted } = useChipAwareTaskSort(
     tasks,
@@ -58,6 +65,38 @@ export function WorkspaceTaskList({
         onChange={setSortMode}
       />
 
+      {reviewOnly ? (
+        sorted.length === 0 ? (
+          <Link
+            href={reviewEmptyHref ?? `/app/w/${workspaceId}`}
+            className="text-sm font-medium text-[color:var(--tide-mid)] underline-offset-2 hover:underline"
+          >
+            All tasks have been reviewed! Go back to Main Folders?
+          </Link>
+        ) : (
+          <ul className="space-y-3">
+            {sorted.map((task) => (
+              <WorkspaceTaskRow
+                key={task.id}
+                workspaceId={workspaceId}
+                userId={userId}
+                canEdit={canEdit}
+                isRoot={isRoot}
+                task={task}
+                publicTagOptions={publicTagOptions}
+                privateTagOptions={privateTagOptions}
+                urgencyChips={urgencyChips}
+                assignableMembers={assignableMembers}
+                moveOptions={moveOptions}
+                showRecurrenceChip={showRecurrenceChip}
+                showTaskHistory={showTaskHistory}
+                autoOpen={task.id === focusTaskId}
+                listVersion={listVersion}
+              />
+            ))}
+          </ul>
+        )
+      ) : (
       <TaskStatusSections
         workspaceId={workspaceId}
         userId={userId}
@@ -75,6 +114,7 @@ export function WorkspaceTaskList({
         focusTaskId={focusTaskId}
         listVersion={listVersion}
       />
+      )}
     </div>
   );
 }
