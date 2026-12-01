@@ -11,8 +11,14 @@ import {
 } from "@/app/actions/billing";
 import { PageInfoTip } from "@/app/components/page-info-tip";
 import { formatUsdFromCents, PLANS, type PlanId } from "@/lib/plans";
+import { taxLabel } from "@/lib/tax-place";
 
 const CHOICES: PlanId[] = ["TEAM", "BUSINESS", "ENTERPRISE"];
+
+function taxExtra(cents: number | null, country: string): string {
+  if (cents == null || cents <= 0) return "";
+  return ` + ${formatUsdFromCents(cents)} ${taxLabel(country)}`;
+}
 
 type Props = {
   workspaceId: string;
@@ -165,6 +171,7 @@ export function WorkspaceBillingEditor({
       fd.set("workspaceId", workspaceId);
       fd.set("plan", plan);
       fd.set("seats", String(seats));
+      fd.set("country", locCountry);
       if (autoClose) fd.set("autoClose", "on");
       let result;
       try {
@@ -264,7 +271,7 @@ export function WorkspaceBillingEditor({
         </h2>
         <p className="text-sm text-[#0A3D45]/70">
           {fromDevice
-            ? "Filled in from this device. Change the country or state if the tax should use a different place."
+            ? "Filled in from this device. Change the country or state if this place is wrong."
             : "Type a country and state if this device’s location is not filled in."}
           {" "}Due today and the next renewal update as you change the plan, seats, or location.
         </p>
@@ -344,26 +351,17 @@ export function WorkspaceBillingEditor({
               <dt>Due today</dt>
               <dd>
                 {formatUsdFromCents(quote.dueTodayCents)}
-                {quote.taxDueCents == null
-                  ? ""
-                  : ` + ${formatUsdFromCents(quote.taxDueCents)} tax`}
+                {taxExtra(quote.taxDueCents, locCountry)}
               </dd>
             </div>
             <div className="flex justify-between gap-3">
               <dt>Next renewal</dt>
               <dd>
                 {formatUsdFromCents(quote.nextRenewalCents)}
-                {quote.taxNextCents == null
-                  ? ""
-                  : ` + ${formatUsdFromCents(quote.taxNextCents)} tax`}
+                {taxExtra(quote.taxNextCents, locCountry)}
               </dd>
             </div>
           </dl>
-        ) : null}
-        {quote && quote.taxDueCents == null && locCountry.trim() ? (
-          <p className="text-xs text-[#0A3D45]/60">
-            Tax is added once Stripe Tax can calculate this location.
-          </p>
         ) : null}
         {quote?.deferredNote ? (
           <p className="text-sm text-[#0A3D45]/80">{quote.deferredNote}</p>
@@ -371,11 +369,6 @@ export function WorkspaceBillingEditor({
         {quoteError ? (
           <p className="text-sm text-[#E85D4C]" role="alert">
             {quoteError}
-          </p>
-        ) : null}
-        {!locCountry.trim() ? (
-          <p className="text-xs text-[#0A3D45]/60">
-            Tax is added once a billing location is set.
           </p>
         ) : null}
       </section>

@@ -67,6 +67,8 @@ export async function createCheckoutSubscription(opts: {
   cancelUrl: string;
   skipTax?: boolean;
   couponId?: string | null;
+  /** Ask for a VAT number. Leave this off for places that do not use VAT. */
+  collectVatId?: boolean;
 }) {
   const stripe = getStripe();
   if (!stripe) throw new Error("Stripe is not configured.");
@@ -103,6 +105,7 @@ export async function createCheckoutSubscription(opts: {
         unit_amount: baseCents,
         recurring,
         product: baseProductId,
+        tax_behavior: "exclusive",
       },
     });
   }
@@ -114,9 +117,15 @@ export async function createCheckoutSubscription(opts: {
         unit_amount: seatCents,
         recurring,
         product: seatProductId,
+        tax_behavior: "exclusive",
       },
     });
   }
+
+  const customerUpdate: Stripe.Checkout.SessionCreateParams.CustomerUpdate = {
+    address: "auto",
+  };
+  if (opts.collectVatId) customerUpdate.name = "auto";
 
   return stripe.checkout.sessions.create({
     mode: "subscription",
@@ -124,18 +133,12 @@ export async function createCheckoutSubscription(opts: {
     // This account enables Managed Payments by default, which rejects products
     // that have no tax code. Rowgon is not using Stripe as merchant of record.
     managed_payments: { enabled: false },
-    ...(opts.skipTax
-      ? {
-          // A fully discounted total plus automatic tax leaves the hosted
-          // card page unable to load. Say so explicitly so an account
-          // default cannot turn tax back on.
-          automatic_tax: { enabled: false as const },
-        }
-      : {
-          automatic_tax: { enabled: true },
-          billing_address_collection: "required" as const,
-          customer_update: { address: "auto" as const },
-        }),
+    // A fully discounted total plus automatic tax leaves the hosted card page
+    // unable to load. Tax is turned on for later invoices after checkout.
+    automatic_tax: { enabled: !opts.skipTax },
+    billing_address_collection: "required",
+    customer_update: customerUpdate,
+    ...(opts.collectVatId ? { tax_id_collection: { enabled: true } } : {}),
     success_url: opts.successUrl,
     cancel_url: opts.cancelUrl,
     client_reference_id: opts.workspaceId,
@@ -394,10 +397,10 @@ export async function handleCheckoutCompleted(session: Stripe.Checkout.Session) 
       ? session.subscription
       : session.subscription?.id;
   if (!subId) return;
-  const subscription = await stripe.subscriptions.retrieve(subId);
+  let subscription = await stripe.subscriptions.retrieve(subId);
   // Ensure metadata from session if Stripe didn't copy it.
   if (!subscription.metadata?.workspaceId && session.metadata?.workspaceId) {
-    await stripe.subscriptions.update(subId, {
+    subscription = await stripe.subscriptions.update(subId, {
       metadata: {
         workspaceId: session.metadata.workspaceId,
         plan: session.metadata.plan ?? "",
@@ -405,18 +408,24 @@ export async function handleCheckoutCompleted(session: Stripe.Checkout.Session) 
         interval: session.metadata.interval ?? "MONTHLY",
       },
     });
-    const refreshed = await stripe.subscriptions.retrieve(subId);
-    await syncSubscriptionToWorkspace(refreshed);
-    const workspaceId = refreshed.metadata?.workspaceId;
-    if (workspaceId) {
-      await cancelOtherWorkspaceSubscriptions(stripe, workspaceId, subId);
-    }
-    return;
   }
+  await turnTaxOnForLaterInvoices(stripe, subId);
+  subscription = await stripe.subscriptions.retrieve(subId);
   await syncSubscriptionToWorkspace(subscription);
   const workspaceId = subscription.metadata?.workspaceId;
   if (workspaceId) {
     await cancelOtherWorkspaceSubscriptions(stripe, workspaceId, subId);
+  }
+}
+
+/** A 100% code skips tax on the $0 card page. Later invoices still need it. */
+async function turnTaxOnForLaterInvoices(stripe: Stripe, subscriptionId: string) {
+  try {
+    await stripe.subscriptions.update(subscriptionId, {
+      automatic_tax: { enabled: true },
+    });
+  } catch (err) {
+    console.error("[billing:tax-on]", err);
   }
 }
 

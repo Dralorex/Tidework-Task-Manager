@@ -12,6 +12,7 @@ import {
 } from "@/lib/billing-sync";
 import { quoteBillingChange } from "@/lib/billing-quote";
 import { estimateTaxCents } from "@/lib/billing-tax";
+import { isVatCountry, normalizeCountry } from "@/lib/tax-place";
 import { siblingWorkspaces } from "@/lib/enterprise-workspaces";
 import { discountedCents, discountMonthsLeft } from "@/lib/promo-code";
 import { redeemAllPlansCode, stripeCouponForCheckout } from "@/lib/promo-codes";
@@ -220,7 +221,7 @@ export async function startWorkspaceCheckoutAction(
 
   const couponBilling = await prisma.workspaceBilling.findUnique({
     where: { workspaceId },
-    select: { stripeCouponId: true, discountEndsAt: true },
+    select: { stripeCouponId: true, discountEndsAt: true, billingCountry: true },
   });
   const couponId =
     couponBilling?.stripeCouponId &&
@@ -238,6 +239,7 @@ export async function startWorkspaceCheckoutAction(
       seats,
       successUrl: `${base}/app/w/${workspaceId}?billing=success`,
       cancelUrl: `${base}/app/w/${workspaceId}?billing=cancel`,
+      collectVatId: isVatCountry(couponBilling?.billingCountry ?? ""),
     });
     if (!session.url) {
       return { ok: false, error: "Stripe did not return a checkout URL." };
@@ -589,6 +591,9 @@ export async function applyWorkspaceBillingAction(
       cancelUrl,
       skipTax,
       couponId: coupon,
+      collectVatId: isVatCountry(
+        normalizeCountry(String(formData.get("country") ?? billing?.billingCountry ?? "")),
+      ),
     });
   }
 
