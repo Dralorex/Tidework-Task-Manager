@@ -15,6 +15,7 @@ type Props = {
   initialShape?: AvatarShape;
   onCancel: () => void;
   onConfirm: (blob: Blob, shape: AvatarShape) => void;
+  onLoadError?: () => void;
 };
 
 const OUTPUT_SIZE = 512;
@@ -24,6 +25,7 @@ export function AvatarCropper({
   initialShape = "circle",
   onCancel,
   onConfirm,
+  onLoadError,
 }: Props) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const imgRef = useRef<HTMLImageElement | null>(null);
@@ -43,6 +45,9 @@ export function AvatarCropper({
       setReady(true);
       setZoom(1);
       setOffset({ x: 0, y: 0 });
+    };
+    img.onerror = () => {
+      onLoadError?.();
     };
     img.src = url;
     return () => {
