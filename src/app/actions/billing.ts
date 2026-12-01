@@ -69,29 +69,67 @@ export async function ensureStripeCustomerAction(
     }
   }
 
+  return liveStripeCustomerId(user.id);
+}
+
+/**
+ * Return a customer that exists on the current Stripe account.
+ * A saved id from test mode, or a deleted customer, is replaced.
+ * Reads the row from the database so a request-cached user cannot
+ * keep handing back the missing id.
+ */
+async function liveStripeCustomerId(
+  userId: string,
+): Promise<BillingActionResult> {
+  const stripe = getStripe();
+  if (!stripe) return { ok: false, error: "Stripe is not configured." };
+
+  const user = await prisma.user.findUnique({
+    where: { id: userId },
+    select: {
+      id: true,
+      email: true,
+      nickname: true,
+      username: true,
+      stripeCustomerId: true,
+    },
+  });
+  if (!user) return { ok: false, error: "Account not found." };
+
   if (user.stripeCustomerId) {
-    return { ok: true, customerId: user.stripeCustomerId };
+    try {
+      const existing = await stripe.customers.retrieve(user.stripeCustomerId);
+      if (!("deleted" in existing && existing.deleted)) {
+        return { ok: true, customerId: existing.id };
+      }
+    } catch (err) {
+      const message = stripeErrorMessage(err);
+      if (!missingStripeResource(message, "customer")) {
+        return { ok: true, customerId: user.stripeCustomerId };
+      }
+    }
+    await prisma.user.update({
+      where: { id: user.id },
+      data: { stripeCustomerId: null },
+    });
   }
 
-  let customer;
   try {
-    customer = await stripe.customers.create({
+    const customer = await stripe.customers.create({
       email: user.email ?? undefined,
       name: user.nickname || user.username,
       metadata: { rowgonUserId: user.id },
     });
+    await prisma.user.update({
+      where: { id: user.id },
+      data: { stripeCustomerId: customer.id },
+    });
+    return { ok: true, customerId: customer.id };
   } catch (err) {
-    const message = err instanceof Error ? err.message : "Could not create the Stripe customer.";
+    const message = stripeErrorMessage(err);
     console.error("[billing:customer]", message);
     return { ok: false, error: message };
   }
-
-  await prisma.user.update({
-    where: { id: user.id },
-    data: { stripeCustomerId: customer.id },
-  });
-
-  return { ok: true, customerId: customer.id };
 }
 
 export async function createBillingPortalSessionAction(
@@ -114,17 +152,14 @@ export async function createBillingPortalSessionAction(
     return { ok: false, error: "Only the workspace owner can manage billing." };
   }
 
-  let customerId = user.stripeCustomerId;
-  if (!customerId) {
-    const created = await ensureStripeCustomerAction(null, formData);
-    if (!created.ok || !created.customerId) {
-      return {
-        ok: false,
-        error: created.ok ? "Could not create Stripe customer." : created.error,
-      };
-    }
-    customerId = created.customerId;
+  const created = await liveStripeCustomerId(user.id);
+  if (!created.ok || !created.customerId) {
+    return {
+      ok: false,
+      error: created.ok ? "Could not create Stripe customer." : created.error,
+    };
   }
+  const customerId = created.customerId;
 
   const returnPath = workspaceId ? `/app/w/${workspaceId}` : "/app";
   const session = await stripe.billingPortal.sessions.create({
@@ -486,7 +521,10 @@ export async function applyWorkspaceBillingAction(
   } catch (err) {
     const message = stripeErrorMessage(err);
     console.error("[billing:change]", message);
-    if (missingStripeResource(message, "subscription")) {
+    if (
+      missingStripeResource(message, "subscription") ||
+      missingStripeResource(message, "customer")
+    ) {
       await prisma.workspaceBilling.update({
         where: { workspaceId },
         data: {

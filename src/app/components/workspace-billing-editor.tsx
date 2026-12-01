@@ -170,7 +170,7 @@ export function WorkspaceBillingEditor({
       try {
         result = await applyWorkspaceBillingAction(null, fd);
       } catch {
-        setError("The payment page could not be opened. Try Confirm again.");
+        setError("The payment page could not be opened. Try Checkout again.");
         return;
       }
       if (!result.ok) {
@@ -332,7 +332,7 @@ export function WorkspaceBillingEditor({
         ) : null}
         <div className="flex flex-wrap gap-2">
           <button type="button" className="tide-btn-primary text-sm" onClick={apply} disabled={pending}>
-            Confirm
+            Checkout
           </button>
           {quoting ? (
             <span className="self-center text-xs text-[#0A3D45]/60">Updating total…</span>
