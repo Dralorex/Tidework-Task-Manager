@@ -29,7 +29,7 @@ import {
   assertCanCreateFreeWorkspace,
 } from "@/lib/entitlements";
 import { recountSeatsAfterMembershipChange } from "@/lib/seat-recount";
-import { isPaidPlan } from "@/lib/plans";
+import { isPaidPlan, SEAT_FREE_INCLUDED } from "@/lib/plans";
 
 function touched(workspaceId: string) {
   revalidatePath(`/app/w/${workspaceId}`);
@@ -104,7 +104,8 @@ export async function inviteMemberAction(
   // Paid at capacity: bump seats before inviting so accept won't exceed billed qty.
   if (
     seatGate.ok &&
-    isPaidPlan(seatGate.ent.plan) &&
+    (isPaidPlan(seatGate.ent.plan) ||
+      seatGate.ent.seatQuantity > SEAT_FREE_INCLUDED) &&
     seatGate.ent.memberCount >= seatGate.ent.seatQuantity
   ) {
     try {
@@ -244,7 +245,8 @@ export async function acceptInviteAction(
   }
   if (
     seatGate.ok &&
-    isPaidPlan(seatGate.ent.plan) &&
+    (isPaidPlan(seatGate.ent.plan) ||
+      seatGate.ent.seatQuantity > SEAT_FREE_INCLUDED) &&
     seatGate.ent.memberCount >= seatGate.ent.seatQuantity
   ) {
     try {

@@ -109,9 +109,11 @@ export async function getWorkspaceEntitlements(
 
 /** Effective full-access seat allowance right now. */
 export function effectiveSeatCap(ent: WorkspaceEntitlements): number {
-  if (ent.plan === "FREE") return SEAT_FREE_INCLUDED;
+  const billed =
+    ent.plan === "FREE"
+      ? Math.max(ent.seatQuantity, SEAT_FREE_INCLUDED)
+      : ent.seatQuantity;
   const planMax = ent.caps.maxSeats;
-  const billed = ent.seatQuantity;
   if (planMax == null) return billed;
   return Math.min(planMax, billed);
 }
@@ -130,22 +132,30 @@ export async function assertCanAddMember(workspaceId: string): Promise<
   }
   const cap = effectiveSeatCap(ent);
   if (ent.memberCount >= cap) {
-    if (ent.plan === "FREE") {
-      return {
-        ok: false,
-        error:
-          "Free workspaces include 5 people. Upgrade this workspace to invite more — basics stay free for personal use.",
-        upgradeHint: "TEAM",
-      };
-    }
     if (ent.caps.maxSeats != null && ent.memberCount >= ent.caps.maxSeats) {
       return {
         ok: false,
-        error: `This plan allows up to ${ent.caps.maxSeats} seats. Upgrade the plan to add more people.`,
-        upgradeHint: ent.plan === "TEAM" ? "BUSINESS" : "ENTERPRISE",
+        error:
+          ent.plan === "FREE"
+            ? "Free allows 10 people. Upgrade to Team to add more."
+            : `This plan allows up to ${ent.caps.maxSeats} seats. Upgrade the plan to add more people.`,
+        upgradeHint:
+          ent.plan === "FREE"
+            ? "TEAM"
+            : ent.plan === "TEAM"
+              ? "BUSINESS"
+              : "ENTERPRISE",
       };
     }
-    // Paid under plan max but at billed quantity — caller may bump seats.
+    if (ent.plan === "FREE" && ent.seatQuantity <= SEAT_FREE_INCLUDED) {
+      return {
+        ok: false,
+        error:
+          "Free includes 5 people. Buy up to 5 more seats on Billing for $2.50 each, or upgrade to Team.",
+        upgradeHint: "TEAM",
+      };
+    }
+    // At the billed quantity, under the plan cap — caller may bump seats.
     return { ok: true, ent };
   }
   return { ok: true, ent };

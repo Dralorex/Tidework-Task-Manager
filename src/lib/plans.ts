@@ -30,7 +30,7 @@ export const PLANS: Record<PlanId, PlanDefinition> = {
     id: "FREE",
     name: "Free",
     baseMonthlyCents: 0,
-    maxSeats: 5,
+    maxSeats: 10,
     maxCustomRoles: 2,
     maxGroupChats: 1,
     storageBytes: 0,
