@@ -5,7 +5,10 @@ import {
   previewRetentionAction,
   saveRetentionAction,
 } from "@/app/actions/plan-remainder";
-import { CHAT_RETENTION_OPTIONS, type ChatRetentionId } from "@/lib/chat-retention";
+import {
+  CHAT_RETENTION_OPTIONS,
+  type ChatRetentionId,
+} from "@/lib/chat-retention-options";
 
 export function ChatRetentionForm({
   workspaceId,
