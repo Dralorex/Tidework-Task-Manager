@@ -292,7 +292,6 @@ async function redeemDiscountCode(
       durationMonths: promo.durationMonths,
     });
     if (!claimed.ok) return claimed;
-    const freeWithoutCard = promo.discountPercent >= 100 && !billing?.stripeSubscriptionId;
     await tx.workspaceBilling.upsert({
       where: { workspaceId },
       create: {
@@ -300,12 +299,12 @@ async function redeemDiscountCode(
         plan: "FREE",
         status: "ACTIVE",
         seatQuantity: 5,
-        compAllPlans: freeWithoutCard,
+        compAllPlans: false,
         discountPercent: promo.discountPercent,
         discountEndsAt: endsAt,
       },
       update: {
-        compAllPlans: freeWithoutCard,
+        compAllPlans: false,
         discountPercent: promo.discountPercent,
         discountEndsAt: endsAt,
       },
@@ -313,14 +312,16 @@ async function redeemDiscountCode(
     return {
       ok: true as const,
       stripeSubscriptionId: billing?.stripeSubscriptionId ?? null,
-      freeWithoutCard,
     };
   });
   if (!result.ok) return result;
 
   let extra = "";
   const couponId = await ensureStripeCoupon(promo.id);
-  if (couponId) {
+  if (!couponId) {
+    extra =
+      " Stripe did not save the coupon. Choose a plan below and the checkout can be tried again.";
+  } else {
     await prisma.workspaceBilling.update({
       where: { workspaceId },
       data: { stripeCouponId: couponId },
@@ -330,23 +331,43 @@ async function redeemDiscountCode(
         result.stripeSubscriptionId,
         couponId,
       );
-      if (!applied && promo.discountPercent >= 100) {
-        await prisma.workspaceBilling.update({
-          where: { workspaceId },
-          data: { compAllPlans: true },
-        });
-        extra = await cancelStripeSubscription(result.stripeSubscriptionId, workspaceId);
-      } else if (!applied) {
-        extra = " The card subscription could not take the discount. Redeem it again after the next billing change, or apply the coupon in Stripe.";
+      if (!applied) {
+        extra =
+          " The card subscription could not take the discount. Confirm the plan below so checkout can collect the card and apply it.";
       }
     }
   }
 
   const months = promo.durationMonths === 1 ? "1 month" : `${promo.durationMonths} months`;
-  const lead = result.freeWithoutCard
-    ? `${promo.discountPercent}% off for ${months}. Choose a plan below. Nothing is charged until the discount ends.`
-    : `${promo.discountPercent}% off for ${months} is on this workspace.`;
+  const lead = result.stripeSubscriptionId
+    ? `${promo.discountPercent}% off for ${months} is on this workspace.`
+    : `${promo.discountPercent}% off for ${months}. Choose a plan below and enter a card. Nothing is charged until the discount ends.`;
   return { ok: true as const, message: `${lead}${extra}` };
+}
+
+/** Coupon for checkout. A timed discount always needs one so Stripe records the subscription. */
+export async function stripeCouponForCheckout(workspaceId: string) {
+  const billing = await prisma.workspaceBilling.findUnique({
+    where: { workspaceId },
+    select: { stripeCouponId: true, discountEndsAt: true },
+  });
+  if (!billing?.discountEndsAt || billing.discountEndsAt.getTime() <= Date.now()) {
+    return null;
+  }
+  if (billing.stripeCouponId) return billing.stripeCouponId;
+  const redemption = await prisma.promoRedemption.findFirst({
+    where: { workspaceId },
+    orderBy: { redeemedAt: "desc" },
+    select: { promoCodeId: true },
+  });
+  if (!redemption) return null;
+  const couponId = await ensureStripeCoupon(redemption.promoCodeId);
+  if (!couponId) return null;
+  await prisma.workspaceBilling.update({
+    where: { workspaceId },
+    data: { stripeCouponId: couponId },
+  });
+  return couponId;
 }
 
 async function ensureStripeCoupon(promoId: string) {

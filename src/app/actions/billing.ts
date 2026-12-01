@@ -14,7 +14,7 @@ import { quoteBillingChange } from "@/lib/billing-quote";
 import { estimateTaxCents } from "@/lib/billing-tax";
 import { siblingWorkspaces } from "@/lib/enterprise-workspaces";
 import { discountedCents, discountMonthsLeft } from "@/lib/promo-code";
-import { redeemAllPlansCode } from "@/lib/promo-codes";
+import { redeemAllPlansCode, stripeCouponForCheckout } from "@/lib/promo-codes";
 import { getWorkspaceEntitlements } from "@/lib/entitlements";
 import {
   formatUsdFromCents,
@@ -259,8 +259,9 @@ export async function previewBillingChangeAction(input: {
   if (max != null && seats > max) {
     return { ok: false as const, error: `${PLANS[input.plan].name} allows up to ${max} seats.` };
   }
-  if (billing?.compAllPlans) {
-    const until = billing.discountEndsAt
+  const foreverComp = Boolean(billing?.compAllPlans && !billing.discountEndsAt);
+  if (foreverComp) {
+    const until = billing?.discountEndsAt
       ? ` Free through ${billing.discountEndsAt.toLocaleDateString("en-US", { timeZone: "America/Denver" })}.`
       : "";
     return {
@@ -434,7 +435,8 @@ export async function applyWorkspaceBillingAction(
       };
     }
   }
-  if (billing?.compAllPlans) {
+  const foreverComp = Boolean(billing?.compAllPlans && !billing.discountEndsAt);
+  if (foreverComp) {
     await prisma.workspaceBilling.update({
       where: { workspaceId },
       data: {
@@ -490,6 +492,7 @@ export async function applyWorkspaceBillingAction(
     };
   }
   const base = getAppBaseUrl();
+  const couponId = await stripeCouponForCheckout(workspaceId);
   try {
     const session = await createCheckoutSubscription({
       customerId: customerResult.customerId,
@@ -499,7 +502,7 @@ export async function applyWorkspaceBillingAction(
       seats,
       successUrl: `${base}/app/w/${workspaceId}/billing?billing=success`,
       cancelUrl: `${base}/app/w/${workspaceId}/billing?billing=cancel`,
-      couponId: billing?.stripeCouponId,
+      couponId,
     });
     if (!session.url) {
       return { ok: false, error: "Stripe did not return a checkout URL." };
@@ -519,7 +522,7 @@ export async function applyWorkspaceBillingAction(
           successUrl: `${base}/app/w/${workspaceId}/billing?billing=success`,
           cancelUrl: `${base}/app/w/${workspaceId}/billing?billing=cancel`,
           skipTax: true,
-          couponId: billing?.stripeCouponId,
+          couponId,
         });
         if (session.url) return { ok: true, url: session.url };
       } catch {
