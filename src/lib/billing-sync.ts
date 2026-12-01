@@ -125,7 +125,12 @@ export async function createCheckoutSubscription(opts: {
     // that have no tax code. Rowgon is not using Stripe as merchant of record.
     managed_payments: { enabled: false },
     ...(opts.skipTax
-      ? {}
+      ? {
+          // A fully discounted total plus automatic tax leaves the hosted
+          // card page unable to load. Say so explicitly so an account
+          // default cannot turn tax back on.
+          automatic_tax: { enabled: false as const },
+        }
       : {
           automatic_tax: { enabled: true },
           billing_address_collection: "required" as const,

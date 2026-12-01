@@ -118,6 +118,12 @@ export default async function WorkspaceBillingPage({
               : null
           }
           comped={Boolean(billing?.compAllPlans && !billing.discountEndsAt)}
+          codeApplied={Boolean(
+            billing?.compAllPlans ||
+              (billing?.discountPercent &&
+                billing.discountEndsAt &&
+                billing.discountEndsAt.getTime() > Date.now()),
+          )}
         />
       </div>
     </main>

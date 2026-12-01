@@ -9,6 +9,7 @@ import {
   redeemPlanCodeAction,
   saveBillingLocationAction,
 } from "@/app/actions/billing";
+import { PageInfoTip } from "@/app/components/page-info-tip";
 import { formatUsdFromCents, PLANS, type PlanId } from "@/lib/plans";
 
 const CHOICES: PlanId[] = ["TEAM", "BUSINESS", "ENTERPRISE"];
@@ -23,6 +24,7 @@ type Props = {
   periodEnd: string | null;
   pendingNote: string | null;
   comped: boolean;
+  codeApplied: boolean;
   locationDetected: boolean;
 };
 
@@ -36,6 +38,7 @@ export function WorkspaceBillingEditor({
   periodEnd,
   pendingNote,
   comped,
+  codeApplied,
   locationDetected,
 }: Props) {
   const [plan, setPlan] = useState<PlanId>(
@@ -47,6 +50,8 @@ export function WorkspaceBillingEditor({
   const [fromDevice, setFromDevice] = useState(locationDetected);
   const [autoClose, setAutoClose] = useState(false);
   const [code, setCode] = useState("");
+  const [codeError, setCodeError] = useState<string | null>(null);
+  const [codeJustApplied, setCodeJustApplied] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const [quote, setQuote] = useState<{
@@ -60,6 +65,22 @@ export function WorkspaceBillingEditor({
   const [quoteError, setQuoteError] = useState<string | null>(null);
   const [pending, startTransition] = useTransition();
   const router = useRouter();
+
+  useEffect(() => {
+    function clearCode() {
+      setCode("");
+    }
+    window.addEventListener("pagehide", clearCode);
+    function onVisibility() {
+      if (document.visibilityState === "hidden") clearCode();
+    }
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      clearCode();
+      window.removeEventListener("pagehide", clearCode);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, []);
 
   useEffect(() => {
     if (locCountry.trim()) return;
@@ -145,7 +166,13 @@ export function WorkspaceBillingEditor({
       fd.set("plan", plan);
       fd.set("seats", String(seats));
       if (autoClose) fd.set("autoClose", "on");
-      const result = await applyWorkspaceBillingAction(null, fd);
+      let result;
+      try {
+        result = await applyWorkspaceBillingAction(null, fd);
+      } catch {
+        setError("The payment page could not be opened. Try Confirm again.");
+        return;
+      }
       if (!result.ok) {
         setError(result.error);
         return;
@@ -162,18 +189,19 @@ export function WorkspaceBillingEditor({
   const max = PLANS[plan].maxSeats;
 
   function redeem() {
-    setError(null);
+    setCodeError(null);
     startTransition(async () => {
       const fd = new FormData();
       fd.set("workspaceId", workspaceId);
       fd.set("code", code);
       const result = await redeemPlanCodeAction(null, fd);
-      if (!result.ok) setError(result.error);
-      else {
-        setNote(result.message ?? "Code applied.");
-        setCode("");
-        router.refresh();
+      if (!result.ok) {
+        setCodeError(result.error);
+        return;
       }
+      setCode("");
+      setCodeJustApplied(true);
+      router.refresh();
     });
   }
 
@@ -195,34 +223,39 @@ export function WorkspaceBillingEditor({
       ) : null}
 
       <section className="tide-panel space-y-3 p-4">
-        <h2 className="font-[family-name:var(--font-display)] text-xl text-[#0A3D45]">
-          Plan code
+        <h2 className="flex items-center gap-2 font-[family-name:var(--font-display)] text-xl text-[#0A3D45]">
+          Code
+          <PageInfoTip text="Enter a known code. It will show you the discount and how many months it will last." />
         </h2>
-        <p className="text-sm text-[#0A3D45]/70">
-          Enter a plan code. The discount, how many months it lasts, and how
-          many times it can be used are set on the code.
-        </p>
-        {comped ? null : (
-          <div className="flex flex-wrap gap-2">
-            <input
-              value={code}
-              onChange={(event) => setCode(event.target.value)}
-              placeholder="ROWGON-••••••••"
-              autoCapitalize="characters"
-              spellCheck={false}
-              className="tide-input min-w-[14rem] font-mono uppercase"
-              aria-label="Plan code"
-            />
-            <button
-              type="button"
-              className="tide-btn-primary text-sm"
-              onClick={redeem}
-              disabled={pending || code.trim().length === 0}
-            >
-              Redeem
-            </button>
-          </div>
-        )}
+        <div className="flex flex-wrap gap-2">
+          <input
+            value={code}
+            onChange={(event) => setCode(event.target.value)}
+            placeholder="ROWGON-••••••••"
+            autoCapitalize="characters"
+            autoComplete="off"
+            autoCorrect="off"
+            spellCheck={false}
+            className="tide-input min-w-[14rem] font-mono uppercase"
+            aria-label="Code"
+          />
+          <button
+            type="button"
+            className="tide-btn-primary text-sm"
+            onClick={redeem}
+            disabled={pending || code.trim().length === 0}
+          >
+            Redeem
+          </button>
+        </div>
+        {codeError ? (
+          <p className="text-sm text-[#E85D4C]" role="alert">
+            {codeError}
+          </p>
+        ) : null}
+        {codeApplied || codeJustApplied ? (
+          <p className="text-sm font-semibold text-[#1F7A4D]">Code Applied</p>
+        ) : null}
       </section>
 
       <section className="tide-panel space-y-3 p-4">
