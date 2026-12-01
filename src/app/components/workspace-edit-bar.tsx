@@ -7,6 +7,12 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { blinkRing } from "@/app/components/onboarding-prompt";
+import { useWorkspaceOnboarding } from "@/app/components/workspace-onboarding-context";
+import {
+  isFolderCreateStep,
+  isRoleCreateStep,
+} from "@/lib/workspace-onboarding";
 
 type EditButton = {
   id: string;
@@ -28,17 +34,31 @@ const EditContext = createContext<EditContextValue | null>(null);
 
 export function EditWorkspaceButton() {
   const ctx = useContext(EditContext);
+  const { active, step } = useWorkspaceOnboarding();
   if (!ctx) return null;
+
+  const tourPanel = !active
+    ? null
+    : isRoleCreateStep(step)
+      ? "roles"
+      : isFolderCreateStep(step)
+        ? "folders"
+        : null;
+
   return (
     <button
       type="button"
       aria-expanded={ctx.editOpen}
-      onClick={ctx.toggleEdit}
-      className={
+      onClick={() => {
+        const opening = !ctx.editOpen;
+        ctx.toggleEdit();
+        if (opening && tourPanel) ctx.setPanelId(tourPanel);
+      }}
+      className={`${
         ctx.editOpen
           ? "tide-btn-primary min-h-9 px-3 py-1.5 text-sm"
           : "tide-btn-secondary min-h-9 px-3 py-1.5 text-sm"
-      }
+      } ${blinkRing(Boolean(tourPanel) && !ctx.editOpen)}`}
     >
       Edit Workspace
     </button>
