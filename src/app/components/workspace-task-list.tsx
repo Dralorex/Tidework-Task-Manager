@@ -19,6 +19,7 @@ export function WorkspaceTaskList({
   userId,
   canEdit,
   isRoot,
+  folderId = null,
   tasks,
   publicTagOptions = [],
   privateTagOptions = [],
@@ -37,6 +38,7 @@ export function WorkspaceTaskList({
   userId: string;
   canEdit: boolean;
   isRoot: boolean;
+  folderId?: string | null;
   tasks: WorkspaceTaskData[];
   publicTagOptions?: string[];
   privateTagOptions?: string[];
@@ -102,6 +104,7 @@ export function WorkspaceTaskList({
         userId={userId}
         canEdit={canEdit}
         isRoot={isRoot}
+        folderId={isRoot ? null : folderId}
         tasks={sorted}
         publicTagOptions={publicTagOptions}
         privateTagOptions={privateTagOptions}

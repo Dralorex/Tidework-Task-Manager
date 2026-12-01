@@ -147,6 +147,7 @@ export async function syncDueRecurrences(workspaceId: string) {
       recurrenceSpawnMode: { in: ["due", "both"] },
       dueDate: { lt: now },
       status: { in: ["OPEN", "CLAIMED", "IN_REVIEW"] },
+      deletedAt: null,
       folder: { archivedAt: null },
     },
   });

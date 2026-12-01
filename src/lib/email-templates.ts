@@ -15,6 +15,10 @@ export function contactFooter(unsubscribeUrl?: string) {
   };
 }
 
+export function emailPreferencesUrl() {
+  return `${getAppBaseUrl()}/app/email-preferences`;
+}
+
 function shell(
   title: string,
   bodyHtml: string,
@@ -22,7 +26,7 @@ function shell(
   unsubscribeUrl?: string,
 ) {
   const brand = "Rowgon";
-  const footer = contactFooter(unsubscribeUrl);
+  const footer = contactFooter(unsubscribeUrl ?? emailPreferencesUrl());
   return {
     html: `<!DOCTYPE html>
 <html>
@@ -175,6 +179,64 @@ export function passwordResetEmail(opts: { username: string; code: string }) {
         If you didn’t ask for a reset, you can ignore this email.
       </p>`,
       `Reset the password for @${opts.username}.\n\nYour code: ${opts.code}\n\nEnter it on the Rowgon website within 15 minutes.\n\nIf you didn’t ask for a reset, ignore this email.`,
+    ),
+  };
+}
+
+export function renewalReminderEmail(opts: {
+  username: string;
+  workspaceName: string;
+  planName: string;
+  renewsOn: string;
+}) {
+  return {
+    subject: `${opts.workspaceName} renews on ${opts.renewsOn}`,
+    ...shell(
+      "Your plan renews soon",
+      `<p style="margin:0 0 12px;font-size:16px;line-height:1.5;color:rgba(10,61,69,0.85);">
+        Hi @${escapeHtml(opts.username)}, <strong>${escapeHtml(opts.workspaceName)}</strong> is on ${escapeHtml(opts.planName)} and renews on ${escapeHtml(opts.renewsOn)}.
+      </p>
+      <p style="margin:0;font-size:16px;line-height:1.5;color:#0A3D45;">-Rowgon</p>`,
+      `Hi @${opts.username}, ${opts.workspaceName} is on ${opts.planName} and renews on ${opts.renewsOn}.\n\n-Rowgon`,
+    ),
+  };
+}
+
+export function renewalPaidEmail(opts: {
+  username: string;
+  workspaceName: string;
+  planName: string;
+  paidThrough: string;
+  amountLabel: string;
+}) {
+  return {
+    subject: `${opts.workspaceName} renewed`,
+    ...shell(
+      "Your plan renewed",
+      `<p style="margin:0 0 12px;font-size:16px;line-height:1.5;color:rgba(10,61,69,0.85);">
+        Hi @${escapeHtml(opts.username)}, <strong>${escapeHtml(opts.workspaceName)}</strong> renewed.
+        ${escapeHtml(opts.planName)} is paid through ${escapeHtml(opts.paidThrough)}${opts.amountLabel ? ` (${escapeHtml(opts.amountLabel)})` : ""}.
+      </p>
+      <p style="margin:0;font-size:16px;line-height:1.5;color:#0A3D45;">-Rowgon</p>`,
+      `Hi @${opts.username}, ${opts.workspaceName} renewed. ${opts.planName} is paid through ${opts.paidThrough}${opts.amountLabel ? ` (${opts.amountLabel})` : ""}.\n\n-Rowgon`,
+    ),
+  };
+}
+
+export function taskStorageFullEmail(opts: { workspaceName: string }) {
+  const name = opts.workspaceName.trim() || "your workspace";
+  return {
+    subject: "Task Storage Full",
+    ...shell(
+      "Task Storage Full",
+      `<p style="margin:0 0 12px;font-size:16px;line-height:1.5;color:rgba(10,61,69,0.85);">
+        Task storage for <strong>${escapeHtml(name)}</strong> is full. New tasks can’t be created until some completed history or tasks are removed.
+      </p>
+      <p style="margin:0 0 12px;font-size:16px;line-height:1.5;color:rgba(10,61,69,0.85);">
+        Open the workspace and use the menu on Completed to delete history or whole tasks.
+      </p>
+      <p style="margin:0;font-size:16px;line-height:1.5;color:#0A3D45;">-Rowgon</p>`,
+      `Task storage for ${name} is full. New tasks can’t be created until some completed history or tasks are removed.\n\nOpen the workspace and use the menu on Completed to delete history or whole tasks.\n\n-Rowgon`,
     ),
   };
 }

@@ -74,6 +74,10 @@ model User {
   showBirthdaysOnCalendar Boolean @default(true)
   /** Opt-in weekly email of due / review / claimed work (default off — Resend cost). */
   weeklyDigestEnabled Boolean @default(false)
+  /** Plan renewal reminders and “your plan renewed” mail. */
+  emailRenewals Boolean @default(true)
+  /** Payment-failed and task-storage-full mail. */
+  emailBillingAlerts Boolean @default(true)
   weeklyDigestLastSentAt DateTime?
   /**
    * Personal Interface prefs JSON:
@@ -141,6 +145,7 @@ model User {
   messageMentions       MessageMention[]     @relation("MentionedUser")
   storedObjects         StoredObject[]
   avatarModerationEvents AvatarModerationEvent[]
+  promoRedemptions      PromoRedemption[]
 
   @@index([deletedAt])
   @@index([platformRole])
@@ -278,6 +283,15 @@ model Workspace {
   billing        WorkspaceBilling?
   organizationId String?
   organization   Organization? @relation(fields: [organizationId], references: [id], onDelete: SetNull)
+  /** This workspace is the billing and storage master for its organization. */
+  masterOf       Organization? @relation("OrgMaster")
+  /** 7d | 30d | 3m | 6m | 1y | manual. Manual never auto-deletes chat. */
+  chatRetention  String    @default("manual")
+  /** Set when an owner types the name to delete the workspace. Purged after 3 days. */
+  pendingDeleteAt DateTime?
+  /** Last time the owner was emailed that task storage is full. */
+  taskStorageFullEmailedAt DateTime?
+  undoBatches    UndoBatch[]
 
   @@index([ownerId])
   @@index([archivedAt])
@@ -405,6 +419,7 @@ model Folder {
   children      Folder[]     @relation("FolderTree")
   tasks         Task[]
   requiredRoles FolderRole[]
+  sideChats     ChatGroup[]
 
   @@index([workspaceId])
   @@index([parentId])
@@ -457,6 +472,8 @@ model Task {
   /** same | pool | clear */
   recurrenceNextAssignee String?
   recurrenceSeriesId String?
+  /** Soft-deleted completed tasks stay recoverable for 3 days. */
+  deletedAt         DateTime?
   createdAt         DateTime     @default(now())
   updatedAt         DateTime     @updatedAt
 
@@ -477,6 +494,7 @@ model Task {
   @@index([assigneeId])
   @@index([status])
   @@index([recurrenceSeriesId])
+  @@index([deletedAt])
 }
 
 model TaskActivity {
@@ -697,14 +715,24 @@ model ChatGroup {
   /** Set when either participant closes a DM — viewable but not sendable. */
   closedAt    DateTime?
   closedById  String?
+  /** Side chats live inside a workspace group chat and do not count toward the Free limit. */
+  parentGroupId String?
+  folderId      String?
+  isSideChat    Boolean  @default(false)
 
   workspace Workspace?   @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
   createdBy User         @relation("GroupCreator", fields: [createdById], references: [id])
   members   ChatMember[]
   messages  Message[]
   dmRequest DmRequest?
+  parentGroup ChatGroup? @relation("SideChats", fields: [parentGroupId], references: [id], onDelete: Cascade)
+  sideChats   ChatGroup[] @relation("SideChats")
+  folder      Folder?    @relation(fields: [folderId], references: [id], onDelete: SetNull)
 
   @@index([workspaceId])
+  @@index([parentGroupId])
+  @@index([folderId])
+  @@index([isSideChat])
 }
 
 model ChatMember {
@@ -863,14 +891,22 @@ model WorkspaceBilling {
   /** After invoice.payment_failed — entitlements stay until this instant. */
   paymentGraceUntil    DateTime?
   lastInvoiceStatus    String?
+  /** Period end we already sent a renewal reminder for. */
+  renewalReminderPeriodEnd DateTime?
   /** ISO country used to estimate tax. */
   billingCountry       String?
   /** State or region used to estimate tax. */
   billingRegion        String?
   /** When true, unused seats drop off the next bill. */
   autoCloseEmptySeats  Boolean          @default(false)
-  /** A one-time plan code unlocked every paid plan at no charge. */
+  /** A plan code is covering this workspace at no charge. */
   compAllPlans         Boolean          @default(false)
+  /** Percent off the plan and seats while the code is in effect. */
+  discountPercent      Int?
+  /** When the current discount stops. Null means it is not time-limited. */
+  discountEndsAt       DateTime?
+  /** Stripe coupon applied for this discount, when one exists. */
+  stripeCouponId       String?
   createdAt            DateTime         @default(now())
   updatedAt            DateTime         @updatedAt
 
@@ -881,21 +917,57 @@ model WorkspaceBilling {
   @@index([stripeSubscriptionId])
 }
 
-/** One-time plan code. all_plans lets one workspace use every paid plan free. */
+/** Plan code created in the admin panel. */
 model PromoCode {
   id                  String    @id @default(cuid())
   code                String    @unique
-  kind                String    @default("all_plans")
+  /** all_plans is the older free-enterprise pass. discount is a percent off. */
+  kind                String    @default("discount")
+  /** 1–100. Ignored by the older all_plans codes. */
+  discountPercent     Int       @default(100)
+  /** How many monthly bills the discount covers after it is redeemed. */
+  durationMonths      Int       @default(1)
+  /** Last moment a workspace can redeem this code. Null means until it is turned off. */
+  expiresAt           DateTime?
+  active              Boolean   @default(true)
   maxRedemptions      Int       @default(1)
+  /** How many of one person's workspaces can redeem this code. */
+  maxPerUser          Int       @default(1)
   redemptionCount     Int       @default(0)
+  stripeCouponId      String?
   note                String?
   createdById         String?
   redeemedWorkspaceId String?
   redeemedAt          DateTime?
   createdAt           DateTime  @default(now())
 
+  redemptions PromoRedemption[]
+
   @@index([createdById])
   @@index([redeemedWorkspaceId])
+  @@index([active, expiresAt])
+}
+
+model PromoRedemption {
+  id                String   @id @default(cuid())
+  promoCodeId       String
+  workspaceId       String
+  /** Account that redeemed the code. Null if that account was later removed. */
+  userId            String?
+  /** Login name at the time of redeem, kept if the account is renamed. */
+  redeemedUsername  String   @default("")
+  workspaceName     String   @default("")
+  discountPercent   Int
+  durationMonths    Int
+  redeemedAt        DateTime @default(now())
+
+  promoCode PromoCode @relation(fields: [promoCodeId], references: [id], onDelete: Cascade)
+  user      User?     @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@unique([promoCodeId, workspaceId])
+  @@index([workspaceId])
+  @@index([userId])
+  @@index([promoCodeId, userId])
 }
 
 /** Stripe webhook idempotency — store processed event ids. */
@@ -950,8 +1022,28 @@ model Organization {
   id          String   @id @default(cuid())
   name        String
   workosOrgId String?  @unique
+  masterWorkspaceId String? @unique
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
 
   workspaces Workspace[]
+  masterWorkspace Workspace? @relation("OrgMaster", fields: [masterWorkspaceId], references: [id], onDelete: SetNull)
+}
+
+/** Recoverable delete. Payload is JSON. Expires after 3 days. */
+model UndoBatch {
+  id          String    @id @default(cuid())
+  workspaceId String
+  actorId     String
+  kind        String
+  label       String
+  payload     String    @db.Text
+  expiresAt   DateTime
+  undoneAt    DateTime?
+  createdAt   DateTime  @default(now())
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId, undoneAt])
+  @@index([expiresAt])
 }

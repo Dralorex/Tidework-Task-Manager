@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { headers } from "next/headers";
 import { notFound, redirect } from "next/navigation";
 import { WorkspaceBillingEditor } from "@/app/components/workspace-billing-editor";
 import { WorkspaceBillingPanel } from "@/app/components/workspace-billing-panel";
@@ -8,7 +9,7 @@ import { getWorkspaceEntitlements } from "@/lib/entitlements";
 import { isOwnerOnlyAction, requireMembership } from "@/lib/permissions";
 import { PLANS, type PlanId } from "@/lib/plans";
 import { getStorageSnapshot } from "@/lib/storage-usage";
-import { isPlatformAdmin } from "@/lib/platform-admin";
+import { regionFromRequestHeaders } from "@/lib/request-region";
 
 export default async function WorkspaceBillingPage({
   params,
@@ -23,10 +24,22 @@ export default async function WorkspaceBillingPage({
   if (!isOwnerOnlyAction(membership.role)) redirect(`/app/w/${workspaceId}`);
 
   const ent = await getWorkspaceEntitlements(workspaceId);
+  const org = await prisma.workspace.findUnique({
+    where: { id: workspaceId },
+    select: { organizationId: true },
+  });
   const storage = await getStorageSnapshot(workspaceId);
   const billing = await prisma.workspaceBilling.findUnique({
     where: { workspaceId },
   });
+  const headerList = await headers();
+  const detected = regionFromRequestHeaders(headerList);
+  const savedCountry = billing?.billingCountry?.trim() ?? "";
+  const country = savedCountry || detected.country;
+  const region = savedCountry
+    ? (billing?.billingRegion ?? "")
+    : detected.region;
+
   const pendingBits = [
     billing?.pendingPlan ? PLANS[billing.pendingPlan].name : null,
     billing?.pendingSeatQuantity != null
@@ -44,6 +57,7 @@ export default async function WorkspaceBillingPage({
       </h1>
       <p className="mt-2 text-sm text-[#0A3D45]/70">
         {ent.definition.name} · {ent.memberCount} members / {ent.seatQuantity} seats
+        {org?.organizationId ? " · shared across this Enterprise group" : ""}
         {ent.status ? ` · ${ent.status}` : ""}
       </p>
       <div className="mt-6">
@@ -78,14 +92,25 @@ export default async function WorkspaceBillingPage({
           allowance={storage.chatAllowance}
         />
       </div>
+      {ent.plan === "ENTERPRISE" ? (
+        <p className="mt-4 text-sm">
+          <Link
+            href={`/app/w/${workspaceId}/enterprise`}
+            className="text-[#0A3D45]/70 underline underline-offset-2"
+          >
+            Split top-level folders into workspaces
+          </Link>
+        </p>
+      ) : null}
       <div className="mt-6">
         <WorkspaceBillingEditor
           workspaceId={workspaceId}
           currentPlan={ent.plan as PlanId}
           currentSeats={ent.seatQuantity}
           memberCount={ent.memberCount}
-          country={billing?.billingCountry ?? ""}
-          region={billing?.billingRegion ?? ""}
+          country={country}
+          region={region}
+          locationDetected={!savedCountry && Boolean(detected.country)}
           periodEnd={billing?.currentPeriodEnd?.toISOString() ?? null}
           pendingNote={
             pendingBits.length > 0
@@ -93,7 +118,6 @@ export default async function WorkspaceBillingPage({
               : null
           }
           comped={Boolean(billing?.compAllPlans)}
-          canMintCodes={isPlatformAdmin(user)}
         />
       </div>
     </main>

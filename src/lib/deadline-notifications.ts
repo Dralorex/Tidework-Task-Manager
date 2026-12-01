@@ -20,6 +20,7 @@ export async function syncDeadlineNotifications(userId: string) {
       assigneeId: userId,
       dueDate: { not: null },
       status: { in: ["CLAIMED", "IN_REVIEW", "OPEN"] },
+      deletedAt: null,
     },
     select: {
       id: true,
@@ -116,6 +117,7 @@ export async function syncAllDeadlineNotifications() {
       dueDate: { not: null },
       assigneeId: { not: null },
       status: { in: ["CLAIMED", "IN_REVIEW", "OPEN"] },
+      deletedAt: null,
     },
     select: { assigneeId: true, dueDate: true },
   });

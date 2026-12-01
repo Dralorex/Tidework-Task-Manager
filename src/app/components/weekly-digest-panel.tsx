@@ -20,11 +20,12 @@ export function WeeklyDigestPanel({
   preview: WeeklyDigestPayload;
 }) {
   const counts = [
-    ["Overdue", preview.overdue.length],
-    ["Due soon", preview.dueSoon.length],
-    ["Review", preview.inReview.length],
-    ["On your plate", preview.claimedOpen.length],
+    ["Overdue", preview.overdue.length, "#E85D4C"],
+    ["Due soon", preview.dueSoon.length, "#C4A35A"],
+    ["Review", preview.inReview.length, "#0A3D45"],
+    ["On your plate", preview.claimedOpen.length, "#1F7A8C"],
   ] as const;
+  const max = Math.max(1, ...counts.map(([, value]) => value));
 
   return (
     <section className="tide-panel mt-8 p-5">
@@ -52,21 +53,22 @@ export function WeeklyDigestPanel({
         </InlineActionForm>
       </div>
 
-      <dl className="mt-4 flex flex-wrap gap-2">
-        {counts.map(([label, value]) => (
-          <div
-            key={label}
-            className="inline-flex items-center gap-1.5 rounded-full bg-[#0A3D45]/6 px-2.5 py-1"
-          >
-            <dt className="text-[10px] font-semibold uppercase tracking-wide text-[#0A3D45]/55">
-              {label}
-            </dt>
-            <dd className="text-sm font-semibold tabular-nums text-[#0A3D45]">
-              {value}
-            </dd>
+      <div className="mt-4 space-y-2">
+        {counts.map(([label, value, color]) => (
+          <div key={label}>
+            <div className="mb-1 flex items-center justify-between text-xs text-[#0A3D45]/70">
+              <span>{label}</span>
+              <span className="tabular-nums font-semibold text-[#0A3D45]">{value}</span>
+            </div>
+            <div className="h-2.5 overflow-hidden rounded-full bg-[#0A3D45]/10">
+              <div
+                className="h-full rounded-full"
+                style={{ width: `${Math.round((value / max) * 100)}%`, background: color }}
+              />
+            </div>
           </div>
         ))}
-      </dl>
+      </div>
 
       {!hasEmail ? (
         <p className="mt-3 text-sm text-[#9b2f22]">

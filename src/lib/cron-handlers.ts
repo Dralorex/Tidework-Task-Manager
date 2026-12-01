@@ -7,12 +7,21 @@ import {
 } from "@/lib/weekly-digest";
 import { sendEmail } from "@/lib/mail";
 
-/** Stub: retention purge will delete expired chat messages / archives later. */
+/** Delete expired chat, finished workspace deletes, and completed tasks past the undo window. */
 export async function runRetentionPurgeStub() {
-  const pendingChats = await prisma.chatGroup.count();
+  const { purgeExpiredChatMessages } = await import("@/lib/chat-retention");
+  const { purgeExpiredWorkspaceDeletes } = await import(
+    "@/lib/enterprise-workspaces"
+  );
+  const messages = await purgeExpiredChatMessages();
+  const workspaces = await purgeExpiredWorkspaceDeletes();
+  const cutoff = new Date(Date.now() - 3 * 24 * 60 * 60 * 1000);
+  const tasks = await prisma.task.deleteMany({
+    where: { deletedAt: { lte: cutoff } },
+  });
   return {
-    processed: 0,
-    detail: `noop; chatGroups=${pendingChats}`,
+    processed: messages + workspaces + tasks.count,
+    detail: `messages=${messages}; workspaces=${workspaces}; tasks=${tasks.count}`,
   };
 }
 
@@ -21,11 +30,15 @@ export async function runSeatRenewalStub() {
   const { applyDueBillingChanges, scheduleAutoCloseSeats } = await import(
     "@/lib/billing-sync"
   );
+  const { expireEndedDiscounts } = await import("@/lib/promo-codes");
   const scheduled = await scheduleAutoCloseSeats();
   const processed = await applyDueBillingChanges();
+  const { sendRenewalReminders } = await import("@/lib/renewal-mail");
+  const discountsEnded = await expireEndedDiscounts();
+  const renewalReminders = await sendRenewalReminders();
   return {
     processed,
-    detail: `applied=${processed}; autoCloseScheduled=${scheduled}`,
+    detail: `applied=${processed}; autoCloseScheduled=${scheduled}; discountsEnded=${discountsEnded}; renewalReminders=${renewalReminders}`,
   };
 }
 
