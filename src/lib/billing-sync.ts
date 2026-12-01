@@ -12,11 +12,12 @@ import {
 } from "@/lib/plans";
 import { paymentFailedEmail } from "@/lib/email-templates";
 import { sendEmail } from "@/lib/mail";
+import { TAX_CODE, type TaxUse } from "@/lib/tax-place";
 
 const GRACE_MS = 3 * 24 * 60 * 60 * 1000;
 
 /** Software as a service (SaaS), business use. Eligible for Stripe Tax. */
-export const SAAS_TAX_CODE = "txcd_10103001";
+export const SAAS_TAX_CODE = TAX_CODE.business;
 
 function productTaxCode(product: Stripe.Product): string | null {
   const code = product.tax_code;
@@ -38,23 +39,48 @@ async function ensureProduct(
   stripe: Stripe,
   name: string,
   metadata: Record<string, string>,
+  taxCode: string,
 ) {
   const existing = await stripe.products.list({ limit: 100 });
   const found = existing.data.find(
     (p) => p.metadata?.rowgonKey === metadata.rowgonKey && p.active,
   );
   if (found) {
-    if (productTaxCode(found) !== SAAS_TAX_CODE) {
-      await stripe.products.update(found.id, { tax_code: SAAS_TAX_CODE });
+    if (productTaxCode(found) !== taxCode) {
+      await stripe.products.update(found.id, { tax_code: taxCode });
     }
     return found.id;
   }
   const created = await stripe.products.create({
     name,
     metadata,
-    tax_code: SAAS_TAX_CODE,
+    tax_code: taxCode,
   });
   return created.id;
+}
+
+function productKey(part: string, taxUse: TaxUse): string {
+  return taxUse === "personal" ? `${part}_personal` : part;
+}
+
+async function planProduct(stripe: Stripe, plan: PlanId, taxUse: TaxUse) {
+  const personal = taxUse === "personal";
+  return ensureProduct(
+    stripe,
+    personal ? `Rowgon ${plan} for personal use` : `Rowgon ${plan}`,
+    { rowgonKey: productKey(`base_${plan}`, taxUse) },
+    TAX_CODE[taxUse],
+  );
+}
+
+async function seatProduct(stripe: Stripe, taxUse: TaxUse) {
+  const personal = taxUse === "personal";
+  return ensureProduct(
+    stripe,
+    personal ? "Rowgon seats for personal use" : "Rowgon seats",
+    { rowgonKey: productKey("seats", taxUse) },
+    TAX_CODE[taxUse],
+  );
 }
 
 export async function createCheckoutSubscription(opts: {
@@ -69,6 +95,7 @@ export async function createCheckoutSubscription(opts: {
   couponId?: string | null;
   /** Ask for a VAT number. Leave this off for places that do not use VAT. */
   collectVatId?: boolean;
+  taxUse?: TaxUse;
 }) {
   const stripe = getStripe();
   if (!stripe) throw new Error("Stripe is not configured.");
@@ -81,12 +108,9 @@ export async function createCheckoutSubscription(opts: {
       : seatPortionCents(seats);
   const recurring = { interval: stripeInterval(opts.interval) as "month" | "year" };
 
-  const baseProductId = await ensureProduct(stripe, `Rowgon ${opts.plan}`, {
-    rowgonKey: `base_${opts.plan}`,
-  });
-  const seatProductId = await ensureProduct(stripe, "Rowgon seats", {
-    rowgonKey: "seats",
-  });
+  const taxUse = opts.taxUse ?? "business";
+  const baseProductId = await planProduct(stripe, opts.plan, taxUse);
+  const seatProductId = await seatProduct(stripe, taxUse);
 
   const envPriceKey =
     opts.interval === "MONTHLY"
@@ -147,6 +171,7 @@ export async function createCheckoutSubscription(opts: {
       plan: opts.plan,
       seats: String(seats),
       interval: opts.interval,
+      taxUse,
     },
     subscription_data: {
       metadata: {
@@ -154,6 +179,7 @@ export async function createCheckoutSubscription(opts: {
         plan: opts.plan,
         seats: String(seats),
         interval: opts.interval,
+        taxUse,
       },
     },
     line_items,
@@ -322,9 +348,8 @@ export async function bumpSubscriptionSeats(
       ? seatPortionCents(seats) * 10
       : seatPortionCents(seats);
 
-  const seatProductId = await ensureProduct(stripe, "Rowgon seats", {
-    rowgonKey: "seats",
-  });
+  const taxUse = billing.taxUse === "personal" ? "personal" : "business";
+  const seatProductId = await seatProduct(stripe, taxUse);
   const price = await stripe.prices.create({
     currency: "usd",
     unit_amount: Math.max(seatCents, 0),
@@ -332,6 +357,7 @@ export async function bumpSubscriptionSeats(
       interval: billing.interval === "YEARLY" ? "year" : "month",
     },
     product: seatProductId,
+    tax_behavior: "exclusive",
     metadata: { workspaceId, seats: String(seats) },
   });
 
@@ -587,10 +613,10 @@ export async function applySubscriptionChange(opts: {
   const activePlan = planUp ? opts.nextPlan : billing.plan;
   const activeSeats = seatsUp ? opts.nextSeats : currentSeats;
 
+  const taxUse = billing.taxUse === "personal" ? "personal" : "business";
+
   if (planUp || seatsUp) {
-    const baseProductId = await ensureProduct(stripe, `Rowgon ${activePlan}`, {
-      rowgonKey: `base_${activePlan}`,
-    });
+    const baseProductId = await planProduct(stripe, activePlan, taxUse);
     const basePrice = await priceForAmount(
       stripe,
       baseProductId,
@@ -611,9 +637,7 @@ export async function applySubscriptionChange(opts: {
         : seatPortionCents(activeSeats);
     let seatItemId = billing.stripeSeatItemId;
     if (seatCents > 0) {
-      const seatProductId = await ensureProduct(stripe, "Rowgon seats", {
-        rowgonKey: "seats",
-      });
+      const seatProductId = await seatProduct(stripe, taxUse);
       const seatPrice = await priceForAmount(
         stripe,
         seatProductId,
@@ -706,9 +730,8 @@ export async function applyDueBillingChanges() {
     const stripe = getStripe();
     if (stripe && billing.stripeSubscriptionId && nextPlan !== "FREE") {
       const interval = billing.interval ?? "MONTHLY";
-      const baseProductId = await ensureProduct(stripe, `Rowgon ${nextPlan}`, {
-        rowgonKey: `base_${nextPlan}`,
-      });
+      const dueTaxUse = billing.taxUse === "personal" ? "personal" : "business";
+      const baseProductId = await planProduct(stripe, nextPlan, dueTaxUse);
       const basePrice = await priceForAmount(
         stripe,
         baseProductId,
@@ -732,9 +755,7 @@ export async function applyDueBillingChanges() {
             proration_behavior: "none",
           });
         } else {
-          const seatProductId = await ensureProduct(stripe, "Rowgon seats", {
-            rowgonKey: "seats",
-          });
+          const seatProductId = await seatProduct(stripe, dueTaxUse);
           const seatPrice = await priceForAmount(
             stripe,
             seatProductId,

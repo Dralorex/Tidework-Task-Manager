@@ -1,3 +1,15 @@
+export type TaxUse = "personal" | "business";
+
+/** Stripe product tax codes for hosted software. */
+export const TAX_CODE: Record<TaxUse, string> = {
+  personal: "txcd_10103000",
+  business: "txcd_10103001",
+};
+
+export function parseTaxUse(value: string | null | undefined): TaxUse {
+  return value === "personal" ? "personal" : "business";
+}
+
 /** Countries where a business customer may need to see VAT. */
 const VAT_COUNTRIES = new Set([
   // European Union

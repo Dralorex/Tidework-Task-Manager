@@ -12,7 +12,7 @@ import {
 } from "@/lib/billing-sync";
 import { quoteBillingChange } from "@/lib/billing-quote";
 import { estimateTaxCents } from "@/lib/billing-tax";
-import { isVatCountry, normalizeCountry } from "@/lib/tax-place";
+import { isVatCountry, normalizeCountry, parseTaxUse } from "@/lib/tax-place";
 import { siblingWorkspaces } from "@/lib/enterprise-workspaces";
 import { discountedCents, discountMonthsLeft } from "@/lib/promo-code";
 import { redeemAllPlansCode, stripeCouponForCheckout } from "@/lib/promo-codes";
@@ -221,7 +221,12 @@ export async function startWorkspaceCheckoutAction(
 
   const couponBilling = await prisma.workspaceBilling.findUnique({
     where: { workspaceId },
-    select: { stripeCouponId: true, discountEndsAt: true, billingCountry: true },
+    select: {
+      stripeCouponId: true,
+      discountEndsAt: true,
+      billingCountry: true,
+      taxUse: true,
+    },
   });
   const couponId =
     couponBilling?.stripeCouponId &&
@@ -240,6 +245,7 @@ export async function startWorkspaceCheckoutAction(
       successUrl: `${base}/app/w/${workspaceId}?billing=success`,
       cancelUrl: `${base}/app/w/${workspaceId}?billing=cancel`,
       collectVatId: isVatCountry(couponBilling?.billingCountry ?? ""),
+      taxUse: parseTaxUse(String(formData.get("taxUse") ?? couponBilling?.taxUse ?? "")),
     });
     if (!session.url) {
       return { ok: false, error: "Stripe did not return a checkout URL." };
@@ -291,6 +297,7 @@ export async function previewBillingChangeAction(input: {
   seats: number;
   country: string;
   region: string;
+  taxUse?: string;
 }) {
   const user = await requireUser();
   await requireMembership(input.workspaceId, user.id);
@@ -342,9 +349,10 @@ export async function previewBillingChangeAction(input: {
     deferredNote = [deferredNote, discountNote].filter(Boolean).join(" ");
   }
   const address = { country: input.country, region: input.region };
+  const taxUse = parseTaxUse(input.taxUse);
   const [taxDue, taxNext] = await Promise.all([
-    estimateTaxCents(dueTodayCents, address),
-    estimateTaxCents(nextRenewalCents, address),
+    estimateTaxCents(dueTodayCents, address, taxUse),
+    estimateTaxCents(nextRenewalCents, address, taxUse),
   ]);
   return {
     ok: true as const,
@@ -461,6 +469,11 @@ export async function applyWorkspaceBillingAction(
     return { ok: false, error: "Only the workspace owner can change billing." };
   }
   await getWorkspaceEntitlements(workspaceId);
+  const taxUse = parseTaxUse(String(formData.get("taxUse") ?? ""));
+  await prisma.workspaceBilling.update({
+    where: { workspaceId },
+    data: { taxUse },
+  });
 
   const billing = await prisma.workspaceBilling.findUnique({
     where: { workspaceId },
@@ -594,6 +607,7 @@ export async function applyWorkspaceBillingAction(
       collectVatId: isVatCountry(
         normalizeCountry(String(formData.get("country") ?? billing?.billingCountry ?? "")),
       ),
+      taxUse,
     });
   }
 

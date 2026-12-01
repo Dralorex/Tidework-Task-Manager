@@ -897,6 +897,8 @@ model WorkspaceBilling {
   billingCountry       String?
   /** State or region used to estimate tax. */
   billingRegion        String?
+  /** personal or business. Chooses which Stripe tax code is charged. */
+  taxUse               String           @default("business")
   /** When true, unused seats drop off the next bill. */
   autoCloseEmptySeats  Boolean          @default(false)
   /** A plan code is covering this workspace at no charge. */

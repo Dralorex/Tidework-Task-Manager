@@ -1,10 +1,11 @@
 import "server-only";
 import { getStripe } from "@/lib/stripe";
-import { SAAS_TAX_CODE } from "@/lib/billing-sync";
+import { TAX_CODE, type TaxUse } from "@/lib/tax-place";
 
 export async function estimateTaxCents(
   amountCents: number,
   address: { country: string; region: string },
+  taxUse: TaxUse = "business",
 ): Promise<number | null> {
   if (amountCents <= 0) return 0;
   const stripe = getStripe();
@@ -24,7 +25,7 @@ export async function estimateTaxCents(
         {
           amount: amountCents,
           reference: "rowgon",
-          tax_code: SAAS_TAX_CODE,
+          tax_code: TAX_CODE[taxUse],
           tax_behavior: "exclusive",
         },
       ],
