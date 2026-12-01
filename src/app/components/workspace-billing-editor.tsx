@@ -145,7 +145,13 @@ export function WorkspaceBillingEditor({
       fd.set("plan", plan);
       fd.set("seats", String(seats));
       if (autoClose) fd.set("autoClose", "on");
-      const result = await applyWorkspaceBillingAction(null, fd);
+      let result;
+      try {
+        result = await applyWorkspaceBillingAction(null, fd);
+      } catch {
+        setError("The payment page could not be opened. Try Confirm again.");
+        return;
+      }
       if (!result.ok) {
         setError(result.error);
         return;

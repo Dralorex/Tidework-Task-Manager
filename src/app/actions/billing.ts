@@ -73,11 +73,18 @@ export async function ensureStripeCustomerAction(
     return { ok: true, customerId: user.stripeCustomerId };
   }
 
-  const customer = await stripe.customers.create({
-    email: user.email ?? undefined,
-    name: user.nickname || user.username,
-    metadata: { rowgonUserId: user.id },
-  });
+  let customer;
+  try {
+    customer = await stripe.customers.create({
+      email: user.email ?? undefined,
+      name: user.nickname || user.username,
+      metadata: { rowgonUserId: user.id },
+    });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : "Could not create the Stripe customer.";
+    console.error("[billing:customer]", message);
+    return { ok: false, error: message };
+  }
 
   await prisma.user.update({
     where: { id: user.id },
@@ -406,6 +413,7 @@ export async function applyWorkspaceBillingAction(
   if (!workspaceId || !plan || plan === "FREE") {
     return { ok: false, error: "Pick a paid plan." };
   }
+  const paidPlan = plan;
   const max = PLANS[plan].maxSeats;
   if (max != null && seats > max) {
     return { ok: false, error: `${PLANS[plan].name} allows up to ${max} seats.` };
@@ -468,11 +476,30 @@ export async function applyWorkspaceBillingAction(
     data: { autoCloseEmptySeats: plan === "ENTERPRISE" ? autoClose : false },
   }).catch(() => undefined);
 
-  const applied = await applySubscriptionChange({
-    workspaceId,
-    nextPlan: plan,
-    nextSeats: seats,
-  });
+  let applied: Awaited<ReturnType<typeof applySubscriptionChange>>;
+  try {
+    applied = await applySubscriptionChange({
+      workspaceId,
+      nextPlan: plan,
+      nextSeats: seats,
+    });
+  } catch (err) {
+    const message = stripeErrorMessage(err);
+    console.error("[billing:change]", message);
+    if (missingStripeResource(message, "subscription")) {
+      await prisma.workspaceBilling.update({
+        where: { workspaceId },
+        data: {
+          stripeSubscriptionId: null,
+          stripeBaseItemId: null,
+          stripeSeatItemId: null,
+        },
+      });
+      applied = { mode: "checkout" };
+    } else {
+      return { ok: false, error: message };
+    }
+  }
   if (applied.mode === "updated") {
     revalidatePath(`/app/w/${workspaceId}`);
     revalidatePath(`/app/w/${workspaceId}/billing`);
@@ -482,7 +509,19 @@ export async function applyWorkspaceBillingAction(
     };
   }
 
-  const customerResult = await ensureStripeCustomerAction(null, formData);
+  const owner = await requireOwner(workspaceId).catch(() => null);
+  let customerResult = await ensureStripeCustomerAction(null, formData);
+  if (
+    !customerResult.ok &&
+    owner &&
+    missingStripeResource(customerResult.error, "customer")
+  ) {
+    await prisma.user.update({
+      where: { id: owner.id },
+      data: { stripeCustomerId: null },
+    });
+    customerResult = await ensureStripeCustomerAction(null, formData);
+  }
   if (!customerResult.ok || !customerResult.customerId) {
     return {
       ok: false,
@@ -491,46 +530,79 @@ export async function applyWorkspaceBillingAction(
         : customerResult.error,
     };
   }
+  let customerId = customerResult.customerId;
   const base = getAppBaseUrl();
-  const couponId = await stripeCouponForCheckout(workspaceId);
-  try {
-    const session = await createCheckoutSubscription({
-      customerId: customerResult.customerId,
+  const fullDiscount =
+    (billing?.discountPercent ?? 0) >= 100 &&
+    billing?.discountEndsAt != null &&
+    billing.discountEndsAt.getTime() > Date.now();
+  let couponId = await stripeCouponForCheckout(workspaceId);
+  const successUrl = `${base}/app/w/${workspaceId}/billing?billing=success`;
+  const cancelUrl = `${base}/app/w/${workspaceId}/billing?billing=cancel`;
+
+  async function openCheckout(skipTax: boolean, coupon: string | null, forCustomer: string) {
+    return createCheckoutSubscription({
+      customerId: forCustomer,
       workspaceId,
-      plan,
+      plan: paidPlan,
       interval: "MONTHLY",
       seats,
-      successUrl: `${base}/app/w/${workspaceId}/billing?billing=success`,
-      cancelUrl: `${base}/app/w/${workspaceId}/billing?billing=cancel`,
-      couponId,
+      successUrl,
+      cancelUrl,
+      skipTax,
+      couponId: coupon,
     });
+  }
+
+  try {
+    const session = await openCheckout(fullDiscount, couponId, customerId);
     if (!session.url) {
-      return { ok: false, error: "Stripe did not return a checkout URL." };
+      return { ok: false, error: "Stripe did not return a payment page." };
     }
     return { ok: true, url: session.url };
   } catch (err) {
-    const message = err instanceof Error ? err.message : "Checkout failed.";
+    let message = stripeErrorMessage(err);
     console.error("[billing:checkout]", message);
-    if (message.toLowerCase().includes("automatic tax") || message.toLowerCase().includes("tax")) {
+    if (owner && missingStripeResource(message, "customer")) {
+      await prisma.user.update({
+        where: { id: owner.id },
+        data: { stripeCustomerId: null },
+      });
+      const replaced = await ensureStripeCustomerAction(null, formData);
+      if (replaced.ok && replaced.customerId) customerId = replaced.customerId;
+    }
+    if (missingStripeResource(message, "coupon")) {
+      await prisma.workspaceBilling.update({
+        where: { workspaceId },
+        data: { stripeCouponId: null },
+      });
+      couponId = await stripeCouponForCheckout(workspaceId);
+    }
+    if (
+      fullDiscount ||
+      message.toLowerCase().includes("tax") ||
+      missingStripeResource(message, "customer") ||
+      missingStripeResource(message, "coupon")
+    ) {
       try {
-        const session = await createCheckoutSubscription({
-          customerId: customerResult.customerId,
-          workspaceId,
-          plan,
-          interval: "MONTHLY",
-          seats,
-          successUrl: `${base}/app/w/${workspaceId}/billing?billing=success`,
-          cancelUrl: `${base}/app/w/${workspaceId}/billing?billing=cancel`,
-          skipTax: true,
-          couponId,
-        });
+        const session = await openCheckout(true, couponId, customerId);
         if (session.url) return { ok: true, url: session.url };
-      } catch {
-        // Fall through to the original tax error.
+      } catch (retryErr) {
+        message = stripeErrorMessage(retryErr);
+        console.error("[billing:checkout-retry]", message);
       }
     }
     return { ok: false, error: message };
   }
+}
+
+function stripeErrorMessage(err: unknown): string {
+  if (err instanceof Error && err.message.trim()) return err.message;
+  return "Could not open the payment page.";
+}
+
+function missingStripeResource(message: string, noun: string): boolean {
+  return message.toLowerCase().includes(`no such ${noun}`);
 }
 
 export async function revalidateBillingPaths(workspaceId: string) {
