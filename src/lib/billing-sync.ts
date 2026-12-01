@@ -16,7 +16,7 @@ import { sendEmail } from "@/lib/mail";
 const GRACE_MS = 3 * 24 * 60 * 60 * 1000;
 
 /** Software as a service (SaaS), business use. Eligible for Stripe Tax. */
-export const SAAS_TAX_CODE = "txcd_10103000";
+export const SAAS_TAX_CODE = "txcd_10103001";
 
 function productTaxCode(product: Stripe.Product): string | null {
   const code = product.tax_code;
