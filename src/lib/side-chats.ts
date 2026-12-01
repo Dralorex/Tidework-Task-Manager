@@ -67,6 +67,67 @@ export async function createSideChat(opts: {
   return { ok: true as const, groupId: created.id };
 }
 
+export async function syncSideChatMembers(groupId: string) {
+  const group = await prisma.chatGroup.findUnique({
+    where: { id: groupId },
+    include: {
+      members: { select: { userId: true } },
+      parentGroup: { include: { members: { select: { userId: true } } } },
+    },
+  });
+  if (!group?.isSideChat || !group.workspaceId || !group.parentGroup) return;
+  const parentIds = group.parentGroup.members.map((member) => member.userId);
+  let allowed = new Set(parentIds);
+  if (group.folderId) {
+    const [folders, memberships] = await Promise.all([
+      loadFolderAccessRows(group.workspaceId),
+      prisma.membership.findMany({
+        where: { workspaceId: group.workspaceId, userId: { in: parentIds } },
+        include: { customRoles: { select: { roleId: true } } },
+      }),
+    ]);
+    const byId = new Map(folders.map((folder) => [folder.id, folder]));
+    const membershipByUser = new Map(memberships.map((row) => [row.userId, row]));
+    allowed = new Set();
+    for (const userId of parentIds) {
+      const membership = membershipByUser.get(userId);
+      if (!membership) continue;
+      const roleIds = new Set(membership.customRoles.map((role) => role.roleId));
+      if (
+        canAccessFolder(group.folderId, byId, roleIds, {
+          membershipRole: membership.role as Role,
+        })
+      ) {
+        allowed.add(userId);
+      }
+    }
+  }
+  const current = new Set(group.members.map((member) => member.userId));
+  const toAdd = [...allowed].filter((userId) => !current.has(userId));
+  const toRemove = [...current].filter((userId) => !allowed.has(userId));
+  if (toAdd.length > 0) {
+    await prisma.chatMember.createMany({
+      data: toAdd.map((userId) => ({ groupId, userId })),
+      skipDuplicates: true,
+    });
+  }
+  if (toRemove.length > 0) {
+    await prisma.chatMember.deleteMany({
+      where: { groupId, userId: { in: toRemove } },
+    });
+  }
+}
+
+export async function syncWorkspaceSideChats(workspaceId: string) {
+  const chats = await prisma.chatGroup.findMany({
+    where: { workspaceId, isSideChat: true },
+    select: { id: true },
+  });
+  for (const chat of chats) {
+    await syncSideChatMembers(chat.id);
+  }
+}
+
 export async function userCanSeeSideChat(opts: {
   groupId: string;
   userId: string;

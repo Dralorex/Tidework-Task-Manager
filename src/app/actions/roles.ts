@@ -117,6 +117,8 @@ export async function setMemberCustomRolesAction(
       : []),
   ]);
 
+  const { syncWorkspaceSideChats } = await import("@/lib/side-chats");
+  await syncWorkspaceSideChats(workspaceId);
   touched(workspaceId);
   return { ok: true };
 }
@@ -177,6 +179,8 @@ export async function setFolderRolesAction(
     }),
   ]);
 
+  const { syncWorkspaceSideChats } = await import("@/lib/side-chats");
+  await syncWorkspaceSideChats(workspaceId);
   touched(workspaceId);
   return { ok: true };
 }

@@ -1033,6 +1033,15 @@ export async function addGroupMembersAction(
     skipDuplicates: true,
   });
 
+  const { syncSideChatMembers } = await import("@/lib/side-chats");
+  const sideChats = await prisma.chatGroup.findMany({
+    where: { parentGroupId: groupId, isSideChat: true },
+    select: { id: true },
+  });
+  for (const chat of sideChats) {
+    await syncSideChatMembers(chat.id);
+  }
+
   revalidatePath("/app/chat");
   revalidatePath("/app/notifications");
   revalidatePath("/app", "layout");
@@ -1075,6 +1084,12 @@ export async function removeGroupMemberAction(
   if (!target) return { ok: false, error: "They’re not in this group." };
 
   await prisma.chatMember.delete({ where: { id: target.id } });
+  const { syncSideChatMembers } = await import("@/lib/side-chats");
+  const sideChats = await prisma.chatGroup.findMany({
+    where: { parentGroupId: groupId, isSideChat: true },
+    select: { id: true },
+  });
+  for (const chat of sideChats) await syncSideChatMembers(chat.id);
 
   await prisma.notification.updateMany({
     where: {

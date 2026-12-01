@@ -1079,6 +1079,7 @@ export default async function WorkspacePage({
               userId={user.id}
               canEdit={canEdit}
               isRoot={listIsRoot}
+              folderId={listIsRoot ? null : currentFolder?.id}
               tasks={tasks.map((task) => ({
                 ...task,
                 checklistItems:

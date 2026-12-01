@@ -42,9 +42,14 @@ export async function deleteCompletedHistoryAction(
   formData: FormData,
 ): Promise<RemainderResult> {
   const workspaceId = String(formData.get("workspaceId") ?? "");
+  const folderId = String(formData.get("folderId") ?? "").trim() || null;
   const gate = await editor(workspaceId);
   if (gate.error) return { ok: false, error: gate.error };
-  const result = await deleteCompletedHistory({ workspaceId, actorId: gate.user.id });
+  const result = await deleteCompletedHistory({
+    workspaceId,
+    actorId: gate.user.id,
+    folderId,
+  });
   revalidatePath(`/app/w/${workspaceId}`);
   return result;
 }
@@ -54,9 +59,14 @@ export async function deleteCompletedTasksAction(
   formData: FormData,
 ): Promise<RemainderResult> {
   const workspaceId = String(formData.get("workspaceId") ?? "");
+  const folderId = String(formData.get("folderId") ?? "").trim() || null;
   const gate = await editor(workspaceId);
   if (gate.error) return { ok: false, error: gate.error };
-  const result = await deleteCompletedTasks({ workspaceId, actorId: gate.user.id });
+  const result = await deleteCompletedTasks({
+    workspaceId,
+    actorId: gate.user.id,
+    folderId,
+  });
   revalidatePath(`/app/w/${workspaceId}`);
   revalidatePath("/app/calendar");
   return result;

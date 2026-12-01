@@ -9,10 +9,14 @@ import {
 
 export function CompletedDeletePanel({
   workspaceId,
+  folderId,
+  scopeLabel,
   completedCount,
   undos,
 }: {
   workspaceId: string;
+  folderId: string | null;
+  scopeLabel: string;
   completedCount: number;
   undos: { id: string; label: string; expiresAt: string }[];
 }) {
@@ -25,6 +29,7 @@ export function CompletedDeletePanel({
     startTransition(async () => {
       const fd = new FormData();
       fd.set("workspaceId", workspaceId);
+      if (folderId) fd.set("folderId", folderId);
       const result = await action(null, fd);
       if (!result.ok) setError(result.error);
       else setMessage(result.message ?? "Done.");
@@ -49,7 +54,7 @@ export function CompletedDeletePanel({
           Delete history
         </h2>
         <p className="text-sm text-[#0A3D45]/70">
-          Removes the activity log on {completedCount} completed tasks. The tasks stay in Completed.
+          Removes the activity log on {completedCount} completed tasks {scopeLabel}. The tasks stay in Completed.
         </p>
         <button
           type="button"
@@ -65,7 +70,7 @@ export function CompletedDeletePanel({
           Delete whole tasks
         </h2>
         <p className="text-sm text-[#0A3D45]/70">
-          Removes those completed tasks. They stay recoverable for 3 days, then they are gone.
+          Removes those completed tasks {scopeLabel}. They stay recoverable for 3 days, then they are gone.
         </p>
         <button
           type="button"

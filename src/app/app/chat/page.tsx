@@ -16,7 +16,7 @@ import { requireUser } from "@/lib/auth";
 import { prisma } from "@/lib/db";
 import { canManagePeople } from "@/lib/permissions";
 import { parseTaskLinkIds, toTaskOption } from "@/lib/task-links";
-import { userCanSeeSideChat } from "@/lib/side-chats";
+import { syncSideChatMembers, userCanSeeSideChat } from "@/lib/side-chats";
 import { personLabel, type UserLabel } from "@/lib/utils";
 
 type Tab = "hub" | "dms" | "groups" | "workspace-groups";
@@ -47,6 +47,15 @@ export default async function ChatPage({
   const user = await requireUser();
   const sp = await searchParams;
   const userId = user.id;
+
+  if (sp.group) {
+    await syncSideChatMembers(sp.group);
+    const kids = await prisma.chatGroup.findMany({
+      where: { parentGroupId: sp.group, isSideChat: true },
+      select: { id: true },
+    });
+    for (const kid of kids) await syncSideChatMembers(kid.id);
+  }
 
   const tabParam = isChatTab(sp.tab) ? sp.tab : null;
   const groupId = sp.group ?? null;

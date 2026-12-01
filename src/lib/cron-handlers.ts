@@ -33,10 +33,12 @@ export async function runSeatRenewalStub() {
   const { expireEndedDiscounts } = await import("@/lib/promo-codes");
   const scheduled = await scheduleAutoCloseSeats();
   const processed = await applyDueBillingChanges();
+  const { sendRenewalReminders } = await import("@/lib/renewal-mail");
   const discountsEnded = await expireEndedDiscounts();
+  const renewalReminders = await sendRenewalReminders();
   return {
     processed,
-    detail: `applied=${processed}; autoCloseScheduled=${scheduled}; discountsEnded=${discountsEnded}`,
+    detail: `applied=${processed}; autoCloseScheduled=${scheduled}; discountsEnded=${discountsEnded}; renewalReminders=${renewalReminders}`,
   };
 }
 

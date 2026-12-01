@@ -1,6 +1,6 @@
 import { addDays, endOfDay, format, startOfDay } from "date-fns";
 import { prisma } from "@/lib/db";
-import { contactFooter } from "@/lib/email-templates";
+import { contactFooter, emailPreferencesUrl } from "@/lib/email-templates";
 import { getAppBaseUrl } from "@/lib/mail";
 import { canEditContent } from "@/lib/permissions";
 import { isArchived } from "@/lib/archive";
@@ -138,6 +138,34 @@ export async function buildWeeklyDigest(
   };
 }
 
+const DIGEST_BARS = [
+  { key: "overdue", label: "Overdue", color: "#E85D4C" },
+  { key: "dueSoon", label: "Due soon", color: "#C4A35A" },
+  { key: "inReview", label: "Review", color: "#0A3D45" },
+  { key: "claimedOpen", label: "On your plate", color: "#1F7A8C" },
+] as const;
+
+export function digestBarCounts(payload: WeeklyDigestPayload) {
+  return DIGEST_BARS.map((bar) => ({
+    ...bar,
+    count: payload[bar.key].length,
+  }));
+}
+
+export function digestBarsHtml(payload: WeeklyDigestPayload) {
+  const bars = digestBarCounts(payload);
+  const max = Math.max(1, ...bars.map((bar) => bar.count));
+  return bars
+    .map((bar) => {
+      const width = Math.round((bar.count / max) * 100);
+      return `<p style="margin:10px 0 4px;font-size:13px;color:#0A3D45;">${bar.label} · ${bar.count}</p>
+<div style="background:rgba(10,61,69,0.08);border-radius:999px;height:10px;overflow:hidden;">
+  <div style="width:${width}%;background:${bar.color};height:10px;border-radius:999px;"></div>
+</div>`;
+    })
+    .join("");
+}
+
 function listHtml(title: string, items: DigestTaskLine[], base: string) {
   if (items.length === 0) return "";
   const rows = items
@@ -182,6 +210,7 @@ export function weeklyDigestEmail(payload: WeeklyDigestPayload) {
         Hi @${escapeHtml(payload.username)} — your Rowgon week
         (<strong>${escapeHtml(payload.weekLabel)}</strong>):
       </p>
+      ${digestBarsHtml(payload)}
       ${listHtml("Overdue", payload.overdue, base)}
       ${listHtml("Due in the next 7 days", payload.dueSoon, base)}
       ${listHtml("Needs review", payload.inReview, base)}
@@ -201,7 +230,7 @@ export function weeklyDigestEmail(payload: WeeklyDigestPayload) {
       listText("Still on your plate", payload.claimedOpen, base) +
       `\nOpen: ${base}/app\n`;
 
-  const footer = contactFooter(`${base}/app/notifications`);
+  const footer = contactFooter(emailPreferencesUrl());
   return {
     subject: empty
       ? `Rowgon weekly · clear seas`

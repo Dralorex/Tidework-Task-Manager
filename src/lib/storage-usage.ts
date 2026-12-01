@@ -122,9 +122,12 @@ async function emailTaskStorageFull(notifyWorkspaceId: string) {
   if (claimed.count !== 1) return;
   const workspace = await prisma.workspace.findUnique({
     where: { id: notifyWorkspaceId },
-    select: { name: true, owner: { select: { email: true } } },
+    select: {
+      name: true,
+      owner: { select: { email: true, emailBillingAlerts: true } },
+    },
   });
-  if (!workspace?.owner.email) return;
+  if (!workspace?.owner.email || !workspace.owner.emailBillingAlerts) return;
   const mail = taskStorageFullEmail({ workspaceName: workspace.name });
   await sendEmail({ to: workspace.owner.email, subject: mail.subject, html: mail.html, text: mail.text });
 }

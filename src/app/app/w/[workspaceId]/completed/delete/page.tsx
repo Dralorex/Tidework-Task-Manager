@@ -3,29 +3,38 @@ import { notFound, redirect } from "next/navigation";
 import { CompletedDeletePanel } from "@/app/components/completed-delete-panel";
 import { getCurrentUser } from "@/lib/auth";
 import { prisma } from "@/lib/db";
+import { countCompletedInScope } from "@/lib/completed-delete";
 import { canEditContent, requireMembership } from "@/lib/permissions";
 import { openUndoBatches } from "@/lib/undo";
 
 export default async function CompletedDeletePage({
   params,
+  searchParams,
 }: {
   params: Promise<{ workspaceId: string }>;
+  searchParams: Promise<{ folder?: string }>;
 }) {
   const { workspaceId } = await params;
+  const folderId = (await searchParams).folder?.trim() || null;
   const user = await getCurrentUser();
   if (!user) redirect("/login");
   const membership = await requireMembership(workspaceId, user.id).catch(() => null);
   if (!membership) notFound();
   if (!canEditContent(membership.role)) redirect(`/app/w/${workspaceId}`);
 
+  const folder = folderId
+    ? await prisma.folder.findFirst({
+        where: { id: folderId, workspaceId },
+        select: { name: true },
+      })
+    : null;
   const [workspace, completedCount, undos] = await Promise.all([
     prisma.workspace.findUnique({ where: { id: workspaceId }, select: { name: true } }),
-    prisma.task.count({
-      where: { workspaceId, status: "DONE", deletedAt: null },
-    }),
+    countCompletedInScope(workspaceId, folder ? folderId : null),
     openUndoBatches(workspaceId),
   ]);
   if (!workspace) notFound();
+  const scopeLabel = folder ? `in ${folder.name} and the folders under it` : "in this workspace";
 
   return (
     <main className="mx-auto max-w-2xl px-4 py-10">
@@ -36,11 +45,13 @@ export default async function CompletedDeletePage({
         Completed tasks
       </h1>
       <p className="mt-2 text-sm text-[#0A3D45]/70">
-        Delete the history on completed tasks, or delete the tasks themselves. Either choice can be undone for 3 days.
+        Delete the history on completed tasks, or delete the tasks themselves, {scopeLabel}. Either choice can be undone for 3 days.
       </p>
       <div className="mt-8">
         <CompletedDeletePanel
           workspaceId={workspaceId}
+          folderId={folder ? folderId : null}
+          scopeLabel={scopeLabel}
           completedCount={completedCount}
           undos={undos
             .filter((batch) => batch.kind === "completed_history" || batch.kind === "completed_tasks")

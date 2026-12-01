@@ -24,6 +24,10 @@ export default async function WorkspaceBillingPage({
   if (!isOwnerOnlyAction(membership.role)) redirect(`/app/w/${workspaceId}`);
 
   const ent = await getWorkspaceEntitlements(workspaceId);
+  const org = await prisma.workspace.findUnique({
+    where: { id: workspaceId },
+    select: { organizationId: true },
+  });
   const storage = await getStorageSnapshot(workspaceId);
   const billing = await prisma.workspaceBilling.findUnique({
     where: { workspaceId },
@@ -53,6 +57,7 @@ export default async function WorkspaceBillingPage({
       </h1>
       <p className="mt-2 text-sm text-[#0A3D45]/70">
         {ent.definition.name} · {ent.memberCount} members / {ent.seatQuantity} seats
+        {org?.organizationId ? " · shared across this Enterprise group" : ""}
         {ent.status ? ` · ${ent.status}` : ""}
       </p>
       <div className="mt-6">

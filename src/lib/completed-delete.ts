@@ -12,12 +12,51 @@ type HistoryRow = {
   createdAt: string;
 };
 
+async function scopeFolderIds(workspaceId: string, folderId: string | null) {
+  if (!folderId) return null;
+  const folders = await prisma.folder.findMany({
+    where: { workspaceId },
+    select: { id: true, parentId: true },
+  });
+  if (!folders.some((folder) => folder.id === folderId)) return [];
+  const children = new Map<string, string[]>();
+  for (const folder of folders) {
+    if (!folder.parentId) continue;
+    const list = children.get(folder.parentId) ?? [];
+    list.push(folder.id);
+    children.set(folder.parentId, list);
+  }
+  const ids: string[] = [];
+  const walk = (id: string) => {
+    ids.push(id);
+    for (const child of children.get(id) ?? []) walk(child);
+  };
+  walk(folderId);
+  return ids;
+}
+
+function completedWhere(workspaceId: string, folderIds: string[] | null) {
+  return {
+    workspaceId,
+    status: "DONE" as const,
+    deletedAt: null,
+    ...(folderIds ? { folderId: { in: folderIds } } : {}),
+  };
+}
+
+export async function countCompletedInScope(workspaceId: string, folderId: string | null) {
+  const folderIds = await scopeFolderIds(workspaceId, folderId);
+  return prisma.task.count({ where: completedWhere(workspaceId, folderIds) });
+}
+
 export async function deleteCompletedHistory(opts: {
   workspaceId: string;
   actorId: string;
+  folderId?: string | null;
 }) {
+  const folderIds = await scopeFolderIds(opts.workspaceId, opts.folderId ?? null);
   const tasks = await prisma.task.findMany({
-    where: { workspaceId: opts.workspaceId, status: "DONE", deletedAt: null },
+    where: completedWhere(opts.workspaceId, folderIds),
     select: { id: true },
   });
   const taskIds = tasks.map((task) => task.id);
@@ -60,9 +99,11 @@ export async function deleteCompletedHistory(opts: {
 export async function deleteCompletedTasks(opts: {
   workspaceId: string;
   actorId: string;
+  folderId?: string | null;
 }) {
+  const folderIds = await scopeFolderIds(opts.workspaceId, opts.folderId ?? null);
   const tasks = await prisma.task.findMany({
-    where: { workspaceId: opts.workspaceId, status: "DONE", deletedAt: null },
+    where: completedWhere(opts.workspaceId, folderIds),
     select: { id: true },
   });
   if (tasks.length === 0) {

@@ -74,6 +74,10 @@ model User {
   showBirthdaysOnCalendar Boolean @default(true)
   /** Opt-in weekly email of due / review / claimed work (default off — Resend cost). */
   weeklyDigestEnabled Boolean @default(false)
+  /** Plan renewal reminders and “your plan renewed” mail. */
+  emailRenewals Boolean @default(true)
+  /** Payment-failed and task-storage-full mail. */
+  emailBillingAlerts Boolean @default(true)
   weeklyDigestLastSentAt DateTime?
   /**
    * Personal Interface prefs JSON:
@@ -887,6 +891,8 @@ model WorkspaceBilling {
   /** After invoice.payment_failed — entitlements stay until this instant. */
   paymentGraceUntil    DateTime?
   lastInvoiceStatus    String?
+  /** Period end we already sent a renewal reminder for. */
+  renewalReminderPeriodEnd DateTime?
   /** ISO country used to estimate tax. */
   billingCountry       String?
   /** State or region used to estimate tax. */

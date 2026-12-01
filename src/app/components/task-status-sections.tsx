@@ -143,6 +143,7 @@ export function TaskStatusSections({
   userId,
   canEdit,
   isRoot = false,
+  folderId = null,
   tasks,
   publicTagOptions = [],
   privateTagOptions = [],
@@ -160,6 +161,8 @@ export function TaskStatusSections({
   canEdit: boolean;
   /** When true (All Tasks), rows show the task’s folder path. */
   isRoot?: boolean;
+  /** Limits the Completed menu to this folder and its children. */
+  folderId?: string | null;
   tasks: WorkspaceTaskData[];
   publicTagOptions?: string[];
   privateTagOptions?: string[];
@@ -206,7 +209,7 @@ export function TaskStatusSections({
             forceOpen={Boolean(focusTaskId && list.some((task) => task.id === focusTaskId))}
             menuHref={
               section.id === "completed" && canEdit
-                ? `/app/w/${workspaceId}/completed/delete`
+                ? `/app/w/${workspaceId}/completed/delete${folderId ? `?folder=${folderId}` : ""}`
                 : undefined
             }
           >

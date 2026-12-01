@@ -48,6 +48,12 @@ export default async function ProfilePage() {
         </div>
       </div>
 
+      <p className="mt-4 text-sm">
+        <Link href="/app/email-preferences" className="text-[#0A3D45]/70 underline underline-offset-2">
+          Email preferences
+        </Link>
+      </p>
+
       {isPlatformAdmin(user) ? (
         <div className="mt-4 space-y-1 text-sm text-[#0A3D45]/70">
           <p className="font-semibold text-[#0A3D45]">Admin</p>

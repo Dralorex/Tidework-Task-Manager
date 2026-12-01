@@ -426,9 +426,18 @@ export async function handleInvoicePaymentFailed(invoice: Stripe.Invoice) {
 
   const workspace = await prisma.workspace.findUnique({
     where: { id: workspaceId },
-    include: { owner: { select: { email: true, username: true, nickname: true } } },
+    include: {
+      owner: {
+        select: {
+          email: true,
+          username: true,
+          nickname: true,
+          emailBillingAlerts: true,
+        },
+      },
+    },
   });
-  if (!workspace?.owner.email) return;
+  if (!workspace?.owner.email || !workspace.owner.emailBillingAlerts) return;
 
   const mail = paymentFailedEmail({
     username: workspace.owner.username,
@@ -472,6 +481,15 @@ export async function handleInvoicePaid(invoice: Stripe.Invoice) {
       paymentGraceUntil: null,
     },
   });
+  const reason = (invoice as { billing_reason?: string | null }).billing_reason;
+  if (reason === "subscription_cycle") {
+    const { sendRenewalPaidMail } = await import("@/lib/renewal-mail");
+    const amountPaid = (invoice as { amount_paid?: number | null }).amount_paid;
+    await sendRenewalPaidMail({
+      workspaceId,
+      amountPaidCents: typeof amountPaid === "number" ? amountPaid : null,
+    });
+  }
 }
 
 const PLAN_RANK: Record<PlanId, number> = {
