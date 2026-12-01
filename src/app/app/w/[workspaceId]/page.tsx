@@ -846,7 +846,6 @@ export default async function WorkspacePage({
 
         <WorkspaceEditProvider
           buttons={editButtons}
-          startOpen={ui.onboarding}
           capBillingHref={
             atSeatCap && isOwner ? `/app/w/${workspaceId}/billing` : null
           }

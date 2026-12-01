@@ -56,7 +56,7 @@ export function WorkspaceSetupChecklist({
           {
             done: hasRole,
             label: "Create a role",
-            hint: "Open Roles in the sidebar, name one, create it — then you’ll attach it to a folder next",
+            hint: "Open Edit Workspace, then Roles. Name one, create it — then you’ll attach it to a folder next",
           },
         ]
       : []),
@@ -65,8 +65,8 @@ export function WorkspaceSetupChecklist({
       label: "Create a folder",
       hint:
         track === "short"
-          ? "Open Folders, name it, and add it"
-          : "Open Folders, then follow the blinking fields through Add folder",
+          ? "Open Edit Workspace, then Folders. Name it, and add it"
+          : "Open Edit Workspace, then Folders, and follow the blinking fields through Add folder",
     },
     {
       done: hasFolder && inFolder,
@@ -156,7 +156,7 @@ export function WorkspaceSetupChecklist({
       {step === "roles-open" && showOpenTabTip ? (
         <OnboardingPrompt
           title="Start with Roles"
-          body="Custom roles decide who can open which folders. After Continue, open the blinking Roles header in the left sidebar (▸)."
+          body="Custom roles decide who can open which folders. After Continue, open the blinking Edit Workspace button, then the Roles header (▸)."
           onNext={() => setTipPaused(true)}
           nextLabel="Continue"
         />
@@ -233,7 +233,7 @@ export function WorkspaceSetupChecklist({
       {step === "create-folder" && showOpenTabTip ? (
         <OnboardingPrompt
           title="Open Folders"
-          body="After Continue, open the blinking Folders header (▸ or the empty space) to create your first folder."
+          body="After Continue, open Edit Workspace if it is closed, then the blinking Folders header (▸ or the empty space) to create your first folder."
           onNext={() => setTipPaused(true)}
           nextLabel="Continue"
         />
