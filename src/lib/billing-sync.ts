@@ -149,6 +149,8 @@ export async function createCheckoutSubscription(opts: {
       },
     },
     line_items,
+    // A 100% code makes the first invoice $0. Still collect a card for when it ends.
+    payment_method_collection: "always",
     ...(opts.couponId ? { discounts: [{ coupon: opts.couponId }] } : {}),
   });
 }
@@ -215,9 +217,12 @@ export async function syncSubscriptionToWorkspace(
 
   const existing = await prisma.workspaceBilling.findUnique({
     where: { workspaceId },
-    select: { compAllPlans: true },
+    select: { compAllPlans: true, discountEndsAt: true },
   });
-  if (existing?.compAllPlans) {
+  const timedDiscount = Boolean(
+    existing?.discountEndsAt && existing.discountEndsAt.getTime() > Date.now(),
+  );
+  if (existing?.compAllPlans && !timedDiscount) {
     await prisma.workspaceBilling.update({
       where: { workspaceId },
       data: {
@@ -263,6 +268,7 @@ export async function syncSubscriptionToWorkspace(
       currentPeriodStart: periodStart,
       currentPeriodEnd: periodEnd,
       cancelAtPeriodEnd: Boolean(subscription.cancel_at_period_end),
+      ...(timedDiscount ? { compAllPlans: false } : {}),
       ...(status === "ACTIVE"
         ? { paymentGraceUntil: null, lastInvoiceStatus: "paid" }
         : {}),

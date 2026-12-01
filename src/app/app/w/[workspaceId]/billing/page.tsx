@@ -117,7 +117,7 @@ export default async function WorkspaceBillingPage({
               ? `Scheduled: ${pendingBits.join(", ")}.`
               : null
           }
-          comped={Boolean(billing?.compAllPlans)}
+          comped={Boolean(billing?.compAllPlans && !billing.discountEndsAt)}
         />
       </div>
     </main>
