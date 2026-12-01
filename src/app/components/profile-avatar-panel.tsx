@@ -1,6 +1,7 @@
 "use client";
 
-import { useRef, useState, useTransition } from "react";
+import { useEffect, useRef, useState, useTransition } from "react";
+import { useRouter } from "next/navigation";
 import {
   loadOwnAvatarAction,
   removeAvatarAction,
@@ -42,12 +43,15 @@ export function ProfileAvatarPanel({
   label,
   shape,
   status,
+  version,
 }: {
   userId: string;
   label: string;
   shape: string;
   status: string;
+  version: string;
 }) {
+  const router = useRouter();
   const inputRef = useRef<HTMLInputElement>(null);
   const [cropFile, setCropFile] = useState<File | null>(null);
   const [localShape, setLocalShape] = useState<AvatarShape>(
@@ -57,7 +61,12 @@ export function ProfileAvatarPanel({
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [pending, startTransition] = useTransition();
+  const [photoVersion, setPhotoVersion] = useState(version);
   const hasPhoto = localStatus !== "none";
+
+  useEffect(() => {
+    setPhotoVersion(version);
+  }, [version]);
 
   function onPick(file: File | undefined) {
     setError(null);
@@ -88,7 +97,9 @@ export function ProfileAvatarPanel({
       }
       setLocalShape(nextShape);
       setLocalStatus(result.status);
+      setPhotoVersion(String(Date.now()));
       setMessage(result.message);
+      router.refresh();
     });
   }
 
@@ -118,6 +129,7 @@ export function ProfileAvatarPanel({
       }
       setLocalStatus("none");
       setMessage(result.message);
+      router.refresh();
     });
   }
 
@@ -157,6 +169,7 @@ export function ProfileAvatarPanel({
           label={label}
           shape={localShape}
           status={localStatus === "rejected" ? "none" : localStatus}
+          version={photoVersion}
           size={72}
         />
         <div className="min-w-0 text-sm text-[#0A3D45]/75">

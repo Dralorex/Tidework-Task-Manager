@@ -7,6 +7,7 @@ export function UserAvatar({
   label,
   shape = "circle",
   status = "none",
+  version = "0",
   size = 40,
   className = "",
 }: {
@@ -14,6 +15,8 @@ export function UserAvatar({
   label: string;
   shape?: string | null;
   status?: string | null;
+  /** Changes when the stored photo changes so the browser loads the new one. */
+  version?: string;
   size?: number;
   className?: string;
 }) {
@@ -24,7 +27,7 @@ export function UserAvatar({
 
   useEffect(() => {
     setFailed(false);
-  }, [userId, status]);
+  }, [userId, status, version]);
 
   if (!showImage || failed) {
     return (
@@ -45,7 +48,7 @@ export function UserAvatar({
   return (
     // eslint-disable-next-line @next/next/no-img-element -- served by our avatar route
     <img
-      src={`/api/avatar/${userId}`}
+      src={`/api/avatar/${userId}?v=${encodeURIComponent(version || "0")}`}
       alt=""
       width={size}
       height={size}

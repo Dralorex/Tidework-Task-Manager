@@ -591,6 +591,8 @@ export async function applySubscriptionChange(opts: {
   workspaceId: string;
   nextPlan: Exclude<PlanId, "FREE">;
   nextSeats: number;
+  /** True when personal vs business changed and the current subscription must follow. */
+  taxUseChanged?: boolean;
 }) {
   const stripe = getStripe();
   if (!stripe) throw new Error("Stripe is not configured.");
@@ -667,6 +669,7 @@ export async function applySubscriptionChange(opts: {
         plan: activePlan,
         seats: String(activeSeats),
         interval,
+        taxUse,
       },
     });
 
@@ -676,6 +679,56 @@ export async function applySubscriptionChange(opts: {
         plan: activePlan,
         seatQuantity: activeSeats,
         stripeSeatItemId: seatItemId,
+      },
+    });
+  } else if (opts.taxUseChanged) {
+    // Same plan and seats. Move the current items onto the personal or
+    // business product without a charge today. The next invoice uses it.
+    const baseProductId = await planProduct(stripe, activePlan, taxUse);
+    const basePrice = await priceForAmount(
+      stripe,
+      baseProductId,
+      baseFeeCents(activePlan, interval),
+      interval,
+      { workspaceId: opts.workspaceId, plan: activePlan, taxUse },
+    );
+    if (billing.stripeBaseItemId) {
+      await stripe.subscriptionItems.update(billing.stripeBaseItemId, {
+        price: basePrice.id,
+        proration_behavior: "none",
+      });
+    }
+
+    const seatCents =
+      interval === "YEARLY"
+        ? seatPortionCents(activeSeats) * 10
+        : seatPortionCents(activeSeats);
+    if (seatCents > 0 && billing.stripeSeatItemId) {
+      const seatProductId = await seatProduct(stripe, taxUse);
+      const seatPrice = await priceForAmount(
+        stripe,
+        seatProductId,
+        seatCents,
+        interval,
+        {
+          workspaceId: opts.workspaceId,
+          seats: String(activeSeats),
+          taxUse,
+        },
+      );
+      await stripe.subscriptionItems.update(billing.stripeSeatItemId, {
+        price: seatPrice.id,
+        proration_behavior: "none",
+      });
+    }
+
+    await stripe.subscriptions.update(billing.stripeSubscriptionId, {
+      metadata: {
+        workspaceId: opts.workspaceId,
+        plan: activePlan,
+        seats: String(activeSeats),
+        interval,
+        taxUse,
       },
     });
   }

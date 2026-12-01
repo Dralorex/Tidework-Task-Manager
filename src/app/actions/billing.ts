@@ -469,7 +469,13 @@ export async function applyWorkspaceBillingAction(
     return { ok: false, error: "Only the workspace owner can change billing." };
   }
   await getWorkspaceEntitlements(workspaceId);
+  const priorBilling = await prisma.workspaceBilling.findUnique({
+    where: { workspaceId },
+    select: { taxUse: true },
+  });
+  const previousTaxUse = parseTaxUse(priorBilling?.taxUse);
   const taxUse = parseTaxUse(String(formData.get("taxUse") ?? ""));
+  const taxUseChanged = previousTaxUse !== taxUse;
   await prisma.workspaceBilling.update({
     where: { workspaceId },
     data: { taxUse },
@@ -532,6 +538,7 @@ export async function applyWorkspaceBillingAction(
       workspaceId,
       nextPlan: plan,
       nextSeats: seats,
+      taxUseChanged,
     });
   } catch (err) {
     const message = stripeErrorMessage(err);
@@ -550,6 +557,14 @@ export async function applyWorkspaceBillingAction(
       });
       applied = { mode: "checkout" };
     } else {
+      if (taxUseChanged) {
+        await prisma.workspaceBilling
+          .update({
+            where: { workspaceId },
+            data: { taxUse: previousTaxUse },
+          })
+          .catch(() => undefined);
+      }
       return { ok: false, error: message };
     }
   }
@@ -558,7 +573,9 @@ export async function applyWorkspaceBillingAction(
     revalidatePath(`/app/w/${workspaceId}/billing`);
     return {
       ok: true,
-      message: "Billing updated on the current subscription.",
+      message: taxUseChanged
+        ? "Billing updated. The next invoice uses this choice."
+        : "Billing updated on the current subscription.",
     };
   }
 
