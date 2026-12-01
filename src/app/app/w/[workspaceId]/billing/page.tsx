@@ -8,6 +8,7 @@ import { prisma } from "@/lib/db";
 import { getWorkspaceEntitlements } from "@/lib/entitlements";
 import { isOwnerOnlyAction, requireMembership } from "@/lib/permissions";
 import { PLANS, type PlanId } from "@/lib/plans";
+import { parseTaxUse } from "@/lib/tax-place";
 import { getStorageSnapshot } from "@/lib/storage-usage";
 import { regionFromRequestHeaders } from "@/lib/request-region";
 
@@ -118,6 +119,7 @@ export default async function WorkspaceBillingPage({
               : null
           }
           comped={Boolean(billing?.compAllPlans && !billing.discountEndsAt)}
+          taxUse={parseTaxUse(billing?.taxUse)}
           codeApplied={Boolean(
             billing?.compAllPlans ||
               (billing?.discountPercent &&

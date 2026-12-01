@@ -5,6 +5,7 @@ import { DeleteAccountPanel } from "@/app/components/delete-account-panel";
 import { ProfileSettingsForm } from "@/app/components/profile-settings-form";
 import { SettingsChrome } from "@/app/components/settings-chrome";
 import { getCurrentUser } from "@/lib/auth";
+import { avatarCacheVersion } from "@/lib/avatar-version";
 import { isPlatformAdmin } from "@/lib/platform-admin";
 import { parseQuickSettings } from "@/lib/quick-settings";
 import { personLabel } from "@/lib/utils";
@@ -33,6 +34,7 @@ export default async function ProfilePage() {
           label={personLabel(user)}
           avatarShape={user.avatarShape}
           avatarStatus={user.avatarStatus}
+          avatarVersion={avatarCacheVersion(user.avatarKey)}
           username={user.username}
           nickname={user.nickname ?? ""}
           email={user.email}

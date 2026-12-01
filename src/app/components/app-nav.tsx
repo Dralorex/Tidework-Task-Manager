@@ -158,6 +158,7 @@ export function AppNav({
   avatarUserId,
   avatarShape,
   avatarStatus,
+  avatarVersion,
   unreadCount = 0,
   chatUnreadCount = 0,
   accounts = [],
@@ -167,6 +168,7 @@ export function AppNav({
   avatarUserId?: string;
   avatarShape?: string;
   avatarStatus?: string;
+  avatarVersion?: string;
   unreadCount?: number;
   chatUnreadCount?: number;
   accounts?: NavAccount[];
@@ -205,6 +207,7 @@ export function AppNav({
           label={displayLabel}
           shape={avatarShape}
           status={avatarStatus}
+          version={avatarVersion}
           size={compact ? 28 : 32}
         />
       ) : null}

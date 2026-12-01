@@ -1,0 +1,1 @@
+ALTER TABLE "WorkspaceBilling" ADD COLUMN IF NOT EXISTS "taxUse" TEXT NOT NULL DEFAULT 'business';

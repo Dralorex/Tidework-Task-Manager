@@ -11,8 +11,14 @@ import {
 } from "@/app/actions/billing";
 import { PageInfoTip } from "@/app/components/page-info-tip";
 import { formatUsdFromCents, PLANS, type PlanId } from "@/lib/plans";
+import { taxLabel, type TaxUse } from "@/lib/tax-place";
 
 const CHOICES: PlanId[] = ["TEAM", "BUSINESS", "ENTERPRISE"];
+
+function taxExtra(cents: number | null, country: string): string {
+  if (cents == null || cents <= 0) return "";
+  return ` + ${formatUsdFromCents(cents)} ${taxLabel(country)}`;
+}
 
 type Props = {
   workspaceId: string;
@@ -26,6 +32,7 @@ type Props = {
   comped: boolean;
   codeApplied: boolean;
   locationDetected: boolean;
+  taxUse: TaxUse;
 };
 
 export function WorkspaceBillingEditor({
@@ -40,6 +47,7 @@ export function WorkspaceBillingEditor({
   comped,
   codeApplied,
   locationDetected,
+  taxUse: initialTaxUse,
 }: Props) {
   const [plan, setPlan] = useState<PlanId>(
     currentPlan === "FREE" ? "TEAM" : currentPlan,
@@ -49,6 +57,7 @@ export function WorkspaceBillingEditor({
   const [locRegion, setLocRegion] = useState(region);
   const [fromDevice, setFromDevice] = useState(locationDetected);
   const [autoClose, setAutoClose] = useState(false);
+  const [taxUse, setTaxUse] = useState<TaxUse>(initialTaxUse);
   const [code, setCode] = useState("");
   const [codeError, setCodeError] = useState<string | null>(null);
   const [codeJustApplied, setCodeJustApplied] = useState(false);
@@ -140,6 +149,7 @@ export function WorkspaceBillingEditor({
         seats,
         country: locCountry,
         region: locRegion,
+        taxUse,
       }).then((result) => {
         if (cancel) return;
         setQuoting(false);
@@ -156,7 +166,7 @@ export function WorkspaceBillingEditor({
       cancel = true;
       window.clearTimeout(timer);
     };
-  }, [workspaceId, plan, seats, locCountry, locRegion]);
+  }, [workspaceId, plan, seats, locCountry, locRegion, taxUse]);
 
   function apply() {
     setError(null);
@@ -165,6 +175,8 @@ export function WorkspaceBillingEditor({
       fd.set("workspaceId", workspaceId);
       fd.set("plan", plan);
       fd.set("seats", String(seats));
+      fd.set("country", locCountry);
+      fd.set("taxUse", taxUse);
       if (autoClose) fd.set("autoClose", "on");
       let result;
       try {
@@ -264,7 +276,7 @@ export function WorkspaceBillingEditor({
         </h2>
         <p className="text-sm text-[#0A3D45]/70">
           {fromDevice
-            ? "Filled in from this device. Change the country or state if the tax should use a different place."
+            ? "Filled in from this device. Change the country or state if this place is wrong."
             : "Type a country and state if this device’s location is not filled in."}
           {" "}Due today and the next renewal update as you change the plan, seats, or location.
         </p>
@@ -330,6 +342,30 @@ export function WorkspaceBillingEditor({
             Auto-close empty seats at the next payment
           </label>
         ) : null}
+        <fieldset className="space-y-2">
+          <legend className="flex items-center gap-2 text-sm text-[#0A3D45]">
+            Who is this for?
+            <PageInfoTip text="Some places tax personal use and business use differently. Stripe uses this answer." />
+          </legend>
+          <label className="flex items-center gap-2 text-sm text-[#0A3D45]">
+            <input
+              type="radio"
+              name="taxUse"
+              checked={taxUse === "personal"}
+              onChange={() => setTaxUse("personal")}
+            />
+            Personal use
+          </label>
+          <label className="flex items-center gap-2 text-sm text-[#0A3D45]">
+            <input
+              type="radio"
+              name="taxUse"
+              checked={taxUse === "business"}
+              onChange={() => setTaxUse("business")}
+            />
+            A business
+          </label>
+        </fieldset>
         <div className="flex flex-wrap gap-2">
           <button type="button" className="tide-btn-primary text-sm" onClick={apply} disabled={pending}>
             Checkout
@@ -344,26 +380,17 @@ export function WorkspaceBillingEditor({
               <dt>Due today</dt>
               <dd>
                 {formatUsdFromCents(quote.dueTodayCents)}
-                {quote.taxDueCents == null
-                  ? ""
-                  : ` + ${formatUsdFromCents(quote.taxDueCents)} tax`}
+                {taxExtra(quote.taxDueCents, locCountry)}
               </dd>
             </div>
             <div className="flex justify-between gap-3">
               <dt>Next renewal</dt>
               <dd>
                 {formatUsdFromCents(quote.nextRenewalCents)}
-                {quote.taxNextCents == null
-                  ? ""
-                  : ` + ${formatUsdFromCents(quote.taxNextCents)} tax`}
+                {taxExtra(quote.taxNextCents, locCountry)}
               </dd>
             </div>
           </dl>
-        ) : null}
-        {quote && quote.taxDueCents == null && locCountry.trim() ? (
-          <p className="text-xs text-[#0A3D45]/60">
-            Tax is added once Stripe Tax can calculate this location.
-          </p>
         ) : null}
         {quote?.deferredNote ? (
           <p className="text-sm text-[#0A3D45]/80">{quote.deferredNote}</p>
@@ -371,11 +398,6 @@ export function WorkspaceBillingEditor({
         {quoteError ? (
           <p className="text-sm text-[#E85D4C]" role="alert">
             {quoteError}
-          </p>
-        ) : null}
-        {!locCountry.trim() ? (
-          <p className="text-xs text-[#0A3D45]/60">
-            Tax is added once a billing location is set.
           </p>
         ) : null}
       </section>

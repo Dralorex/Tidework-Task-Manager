@@ -4,6 +4,7 @@ import { UserAvatar } from "@/app/components/user-avatar";
 import { getCurrentUser } from "@/lib/auth";
 import { prisma } from "@/lib/db";
 import { isPlatformAdmin } from "@/lib/platform-admin";
+import { avatarCacheVersion } from "@/lib/avatar-version";
 import { personLabel } from "@/lib/utils";
 
 export default async function AvatarModerationPage() {
@@ -23,6 +24,7 @@ export default async function AvatarModerationPage() {
       id: true,
       username: true,
       nickname: true,
+      avatarKey: true,
       avatarShape: true,
       avatarStatus: true,
       updatedAt: true,
@@ -54,6 +56,7 @@ export default async function AvatarModerationPage() {
                 label={personLabel(row)}
                 shape={row.avatarShape}
                 status={row.avatarStatus}
+                version={avatarCacheVersion(row.avatarKey)}
                 size={64}
               />
               <div className="min-w-0 flex-1">

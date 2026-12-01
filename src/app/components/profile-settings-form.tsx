@@ -26,6 +26,7 @@ export function ProfileSettingsForm({
   label,
   avatarShape,
   avatarStatus,
+  avatarVersion,
   username,
   nickname,
   email,
@@ -34,6 +35,7 @@ export function ProfileSettingsForm({
   label: string;
   avatarShape: string;
   avatarStatus: string;
+  avatarVersion: string;
   username: string;
   nickname: string;
   email: string | null;
@@ -66,6 +68,7 @@ export function ProfileSettingsForm({
         label={label}
         shape={avatarShape}
         status={avatarStatus}
+        version={avatarVersion}
       />
 
       <form className="flex flex-col gap-4 border-t border-[#0A3D45]/10 pt-6" action={profileAction}>

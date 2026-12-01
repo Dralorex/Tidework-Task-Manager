@@ -11,6 +11,7 @@ import { WebPushPrompt } from "@/app/components/web-push-prompt";
 import { isAblyConfigured } from "@/lib/ably-server";
 import { getAccountRosterPublic } from "@/lib/account-roster";
 import { getCurrentUser } from "@/lib/auth";
+import { avatarCacheVersion } from "@/lib/avatar-version";
 import { getNavBadgeCountsCached } from "@/lib/nav-badges";
 import { syncUserNotificationsThrottled } from "@/lib/notification-sync";
 import { personLabel } from "@/lib/utils";
@@ -54,6 +55,7 @@ export default async function AppSectionLayout({
           avatarUserId={user.id}
           avatarShape={user.avatarShape}
           avatarStatus={user.avatarStatus}
+          avatarVersion={avatarCacheVersion(user.avatarKey)}
           unreadCount={unreadCount}
           chatUnreadCount={chatUnreadCount}
           accounts={accounts}
