@@ -9,6 +9,7 @@ import {
   redeemPlanCodeAction,
   saveBillingLocationAction,
 } from "@/app/actions/billing";
+import { PageInfoTip } from "@/app/components/page-info-tip";
 import { formatUsdFromCents, PLANS, type PlanId } from "@/lib/plans";
 
 const CHOICES: PlanId[] = ["TEAM", "BUSINESS", "ENTERPRISE"];
@@ -222,13 +223,10 @@ export function WorkspaceBillingEditor({
       ) : null}
 
       <section className="tide-panel space-y-3 p-4">
-        <h2 className="font-[family-name:var(--font-display)] text-xl text-[#0A3D45]">
-          Plan code
+        <h2 className="flex items-center gap-2 font-[family-name:var(--font-display)] text-xl text-[#0A3D45]">
+          Code
+          <PageInfoTip text="Enter a known code. It will show you the discount and how many months it will last." />
         </h2>
-        <p className="text-sm text-[#0A3D45]/70">
-          Enter a plan code. The discount, how many months it lasts, and how
-          many times it can be used are set on the code.
-        </p>
         <div className="flex flex-wrap gap-2">
           <input
             value={code}
@@ -239,7 +237,7 @@ export function WorkspaceBillingEditor({
             autoCorrect="off"
             spellCheck={false}
             className="tide-input min-w-[14rem] font-mono uppercase"
-            aria-label="Plan code"
+            aria-label="Code"
           />
           <button
             type="button"
