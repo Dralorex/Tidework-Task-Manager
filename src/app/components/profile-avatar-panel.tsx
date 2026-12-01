@@ -13,6 +13,30 @@ import {
 } from "@/app/components/avatar-cropper";
 import { UserAvatar } from "@/app/components/user-avatar";
 
+const PHOTO_TYPES = new Set([
+  "image/png",
+  "image/jpeg",
+  "image/jpg",
+  "image/pjpeg",
+  "image/webp",
+  "image/gif",
+]);
+
+function photoKind(file: File): "ok" | "heic" | "no" {
+  const type = file.type.toLowerCase();
+  const name = file.name.toLowerCase();
+  if (
+    type.includes("heic") ||
+    type.includes("heif") ||
+    name.endsWith(".heic") ||
+    name.endsWith(".heif")
+  ) {
+    return "heic";
+  }
+  if (PHOTO_TYPES.has(type) || /\.(png|jpe?g|webp|gif)$/.test(name)) return "ok";
+  return "no";
+}
+
 export function ProfileAvatarPanel({
   userId,
   label,
@@ -39,8 +63,13 @@ export function ProfileAvatarPanel({
     setError(null);
     setMessage(null);
     if (!file) return;
-    if (file.type !== "image/png") {
-      setError("Please choose a PNG file.");
+    const kind = photoKind(file);
+    if (kind === "heic") {
+      setError("iPhone HEIC photos need to be saved as JPEG first.");
+      return;
+    }
+    if (kind !== "ok") {
+      setError("Choose a JPEG, PNG, WEBP, or GIF.");
       return;
     }
     setCropFile(file);
@@ -168,7 +197,7 @@ export function ProfileAvatarPanel({
       <input
         ref={inputRef}
         type="file"
-        accept="image/png"
+        accept="image/jpeg,image/png,image/webp,image/gif,.jpg,.jpeg,.png,.webp,.gif"
         className="hidden"
         onChange={(e) => {
           onPick(e.target.files?.[0]);
@@ -216,6 +245,10 @@ export function ProfileAvatarPanel({
           initialShape={localShape}
           onCancel={() => setCropFile(null)}
           onConfirm={onConfirm}
+          onLoadError={() => {
+            setCropFile(null);
+            setError("That photo could not be opened. Try a JPEG or PNG.");
+          }}
         />
       ) : null}
     </div>

@@ -1,20 +1,10 @@
-import { unstable_cache } from "next/cache";
 import { NextResponse } from "next/server";
 import { getCurrentUser } from "@/lib/auth";
 import { prisma } from "@/lib/db";
 import { isPlatformAdmin } from "@/lib/platform-admin";
-import { isR2Configured, presignDownload } from "@/lib/r2";
+import { getObjectBytes, isR2Configured } from "@/lib/r2";
 
-function signedAvatarUrl(key: string) {
-  return unstable_cache(
-    async () => {
-      const { url } = await presignDownload(key);
-      return url;
-    },
-    ["avatar-url", key],
-    { revalidate: 240 },
-  )();
-}
+export const dynamic = "force-dynamic";
 
 export async function GET(
   _request: Request,
@@ -53,10 +43,14 @@ export async function GET(
   }
 
   try {
-    const url = await signedAvatarUrl(target.avatarKey);
-    const response = NextResponse.redirect(url, { status: 302 });
-    response.headers.set("Cache-Control", "private, max-age=180");
-    return response;
+    const bytes = await getObjectBytes(target.avatarKey);
+    return new NextResponse(new Uint8Array(bytes), {
+      headers: {
+        "Content-Type": "image/png",
+        "Cache-Control": "private, max-age=3600",
+        "X-Content-Type-Options": "nosniff",
+      },
+    });
   } catch {
     return NextResponse.json({ error: "Unavailable." }, { status: 502 });
   }
