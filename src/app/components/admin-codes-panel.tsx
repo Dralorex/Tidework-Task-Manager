@@ -199,7 +199,7 @@ export function AdminCodesPanel({ codes }: { codes: AdminCodeRow[] }) {
               name="maxPerUser"
               inputMode="numeric"
               autoComplete="off"
-              placeholder="1–∞"
+              placeholder="0=Unlimited Uses"
               onInput={(event) => {
                 event.currentTarget.value = digitsOnly(event.currentTarget.value, 10);
               }}
@@ -273,7 +273,7 @@ export function AdminCodesPanel({ codes }: { codes: AdminCodeRow[] }) {
                         {" · "}
                         {uses}
                         {" · "}
-                        {code.maxPerUser} per person
+                        {code.maxPerUser <= 0 ? "unlimited per person" : `${code.maxPerUser} per person`}
                       </p>
                       <p className="text-[#0A3D45]/60">
                         Started {denverDate(code.createdAt)}

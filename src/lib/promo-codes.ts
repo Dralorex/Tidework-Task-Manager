@@ -58,8 +58,8 @@ export async function createDiscountCode(input: {
   if (!Number.isSafeInteger(uses) || uses < 0) {
     return { ok: false as const, error: "Max uses needs a whole number. Use 0 for unlimited." };
   }
-  if (!Number.isSafeInteger(perUser) || perUser < 1) {
-    return { ok: false as const, error: "Uses per person starts at 1." };
+  if (!Number.isSafeInteger(perUser) || perUser < 0) {
+    return { ok: false as const, error: "Uses per person needs a whole number. Use 0 for unlimited." };
   }
   if (!Number.isSafeInteger(months) || months < 0 || months > 60) {
     return { ok: false as const, error: "Monthly duration can be 0–60 months." };
@@ -153,17 +153,19 @@ async function claimRedemption(
   if (existing) {
     return { ok: false as const, error: "This workspace already used that code." };
   }
-  const usedByAccount = await tx.promoRedemption.count({
-    where: { promoCodeId: input.promoId, userId: input.userId },
-  });
-  if (usedByAccount >= input.maxPerUser) {
-    return {
-      ok: false as const,
-      error:
-        input.maxPerUser <= 1
-          ? "This account has already used that code."
-          : `This account has already used that code ${usedByAccount} times.`,
-    };
+  if (input.maxPerUser > 0) {
+    const usedByAccount = await tx.promoRedemption.count({
+      where: { promoCodeId: input.promoId, userId: input.userId },
+    });
+    if (usedByAccount >= input.maxPerUser) {
+      return {
+        ok: false as const,
+        error:
+          input.maxPerUser <= 1
+            ? "This account has already used that code."
+            : `This account has already used that code ${usedByAccount} times.`,
+      };
+    }
   }
   const claimed = await tx.promoCode.updateMany({
     where: {

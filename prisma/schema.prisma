@@ -936,7 +936,7 @@ model PromoCode {
   deactivatedAt       DateTime?
   /** 0 means unlimited redemptions. */
   maxRedemptions      Int       @default(1)
-  /** How many of one person's workspaces can redeem this code. */
+  /** How many of one person's workspaces can redeem this code. 0 means unlimited. */
   maxPerUser          Int       @default(1)
   redemptionCount     Int       @default(0)
   stripeCouponId      String?
