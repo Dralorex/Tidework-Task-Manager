@@ -316,7 +316,7 @@ export function WorkspaceBoard({
             Organize
           </button>
           {menuOpen ? (
-            <div className="absolute right-0 z-30 mt-2 w-64 rounded-xl border border-[#0A3D45]/10 bg-white/95 p-2 shadow-xl">
+            <div className="absolute right-0 z-30 mt-2 w-64 rounded-xl border border-[color:var(--panel-border)] bg-[color:var(--menu-bg)] p-2 text-[color:var(--tide-ink)] shadow-xl">
               <div data-menu-list className="space-y-1">
                 {rows.map((row) => (
                   <div key={row.id}>

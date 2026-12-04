@@ -14,7 +14,7 @@ import { quoteBillingChange } from "@/lib/billing-quote";
 import { estimateTaxCents } from "@/lib/billing-tax";
 import { isVatCountry, normalizeCountry, parseTaxUse } from "@/lib/tax-place";
 import { siblingWorkspaces } from "@/lib/enterprise-workspaces";
-import { discountedCents, discountMonthsLeft } from "@/lib/promo-code";
+import { discountedCents, discountMonthsLeft, percentDiscountActive } from "@/lib/promo-code";
 import { redeemAllPlansCode, stripeCouponForCheckout } from "@/lib/promo-codes";
 import { getWorkspaceEntitlements } from "@/lib/entitlements";
 import {
@@ -224,13 +224,14 @@ export async function startWorkspaceCheckoutAction(
     select: {
       stripeCouponId: true,
       discountEndsAt: true,
+      discountPercent: true,
+      compAllPlans: true,
       billingCountry: true,
       taxUse: true,
     },
   });
   const couponId =
-    couponBilling?.stripeCouponId &&
-    (!couponBilling.discountEndsAt || couponBilling.discountEndsAt.getTime() > Date.now())
+    couponBilling?.stripeCouponId && percentDiscountActive(couponBilling)
       ? couponBilling.stripeCouponId
       : undefined;
   const base = getAppBaseUrl();
@@ -335,17 +336,16 @@ export async function previewBillingChangeAction(input: {
   let dueTodayCents = quote.dueTodayCents;
   let nextRenewalCents = quote.nextRenewalCents;
   let deferredNote = quote.deferredNote;
-  if (
-    billing?.discountPercent &&
-    billing.discountEndsAt &&
-    billing.discountEndsAt.getTime() > Date.now()
-  ) {
-    const months = discountMonthsLeft(billing.discountEndsAt);
-    dueTodayCents = discountedCents(dueTodayCents, billing.discountPercent);
-    if (months > 1) {
-      nextRenewalCents = discountedCents(nextRenewalCents, billing.discountPercent);
+  if (percentDiscountActive(billing)) {
+    const forever = !billing?.discountEndsAt;
+    const months = forever ? 0 : discountMonthsLeft(billing?.discountEndsAt ?? null);
+    dueTodayCents = discountedCents(dueTodayCents, billing?.discountPercent ?? 0);
+    if (forever || months > 1) {
+      nextRenewalCents = discountedCents(nextRenewalCents, billing?.discountPercent ?? 0);
     }
-    const discountNote = `${billing.discountPercent}% off for ${months} more ${months === 1 ? "month" : "months"}. After that, the plan is full price.`;
+    const discountNote = forever
+      ? `${billing?.discountPercent}% off. It does not expire by months.`
+      : `${billing?.discountPercent}% off for ${months} more ${months === 1 ? "month" : "months"}. After that, the plan is full price.`;
     deferredNote = [deferredNote, discountNote].filter(Boolean).join(" ");
   }
   const address = { country: input.country, region: input.region };
@@ -603,9 +603,7 @@ export async function applyWorkspaceBillingAction(
   let customerId = customerResult.customerId;
   const base = getAppBaseUrl();
   const fullDiscount =
-    (billing?.discountPercent ?? 0) >= 100 &&
-    billing?.discountEndsAt != null &&
-    billing.discountEndsAt.getTime() > Date.now();
+    (billing?.discountPercent ?? 0) >= 100 && percentDiscountActive(billing);
   let couponId = await stripeCouponForCheckout(workspaceId);
   const successUrl = `${base}/app/w/${workspaceId}/billing?billing=success`;
   const cancelUrl = `${base}/app/w/${workspaceId}/billing?billing=cancel`;

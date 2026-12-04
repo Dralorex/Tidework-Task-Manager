@@ -927,11 +927,14 @@ model PromoCode {
   kind                String    @default("discount")
   /** 1–100. Ignored by the older all_plans codes. */
   discountPercent     Int       @default(100)
-  /** How many monthly bills the discount covers after it is redeemed. */
+  /** Monthly bills the discount covers. 0 means it does not expire by months. */
   durationMonths      Int       @default(1)
-  /** Last moment a workspace can redeem this code. Null means until it is turned off. */
+  /** Last moment a workspace can redeem this code. Null means no last day. */
   expiresAt           DateTime?
   active              Boolean   @default(true)
+  /** Set when an admin turns the code off. The row and its uses stay. */
+  deactivatedAt       DateTime?
+  /** 0 means unlimited redemptions. */
   maxRedemptions      Int       @default(1)
   /** How many of one person's workspaces can redeem this code. */
   maxPerUser          Int       @default(1)

@@ -8,6 +8,7 @@ import { prisma } from "@/lib/db";
 import { getWorkspaceEntitlements } from "@/lib/entitlements";
 import { isOwnerOnlyAction, requireMembership } from "@/lib/permissions";
 import { PLANS, type PlanId } from "@/lib/plans";
+import { percentDiscountActive } from "@/lib/promo-code";
 import { parseTaxUse } from "@/lib/tax-place";
 import { getStorageSnapshot } from "@/lib/storage-usage";
 import { regionFromRequestHeaders } from "@/lib/request-region";
@@ -120,12 +121,7 @@ export default async function WorkspaceBillingPage({
           }
           comped={Boolean(billing?.compAllPlans && !billing.discountEndsAt)}
           taxUse={parseTaxUse(billing?.taxUse)}
-          codeApplied={Boolean(
-            billing?.compAllPlans ||
-              (billing?.discountPercent &&
-                billing.discountEndsAt &&
-                billing.discountEndsAt.getTime() > Date.now()),
-          )}
+          codeApplied={Boolean(billing?.compAllPlans || percentDiscountActive(billing))}
         />
       </div>
     </main>

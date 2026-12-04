@@ -6,6 +6,8 @@ import {
   addMonths,
   generatePromoCode,
   normalizePromoCode,
+  percentDiscountActive,
+  PROMO_CODE_MAX,
   PROMO_KIND_ALL_PLANS,
   PROMO_KIND_DISCOUNT,
 } from "@/lib/promo-code";
@@ -36,34 +38,40 @@ export async function createDiscountCode(input: {
   expiresAt: Date | null;
   note?: string;
 }) {
-  const custom = input.code?.trim()
-    ? normalizePromoCode(input.code)
-    : generatePromoCode();
-  if (!/^[A-Z0-9-]{4,32}$/.test(custom)) {
-    return {
-      ok: false as const,
-      error: "Use 4–32 letters, numbers, or dashes.",
-    };
+  const typed = normalizePromoCode(input.code ?? "");
+  const custom = typed || generatePromoCode();
+  if (typed) {
+    if (/[\u0000-\u001F\u007F]/.test(typed)) {
+      return { ok: false as const, error: "Codes can’t include line breaks." };
+    }
+    if ([...typed].length > PROMO_CODE_MAX) {
+      return { ok: false as const, error: "Codes can be up to 24 characters." };
+    }
   }
   const percent = Math.round(input.discountPercent);
   const uses = Math.round(input.maxRedemptions);
   const perUser = Math.round(input.maxPerUser);
   const months = Math.round(input.durationMonths);
-  if (percent < 1 || percent > 100) {
+  if (!Number.isSafeInteger(percent) || percent < 1 || percent > 100) {
     return { ok: false as const, error: "Discount must be from 1% to 100%." };
   }
-  if (uses < 1 || uses > 100000) {
-    return { ok: false as const, error: "Max uses must be at least 1." };
+  if (!Number.isSafeInteger(uses) || uses < 0) {
+    return { ok: false as const, error: "Max uses needs a whole number. Use 0 for unlimited." };
   }
-  if (perUser < 1 || perUser > 100000) {
-    return { ok: false as const, error: "Uses per person must be at least 1." };
+  if (!Number.isSafeInteger(perUser) || perUser < 1) {
+    return { ok: false as const, error: "Uses per person starts at 1." };
   }
-  if (months < 1 || months > 36) {
-    return { ok: false as const, error: "The discount can last 1–36 months." };
+  if (!Number.isSafeInteger(months) || months < 0 || months > 60) {
+    return { ok: false as const, error: "Monthly duration can be 0–60 months." };
   }
   if (input.expiresAt && input.expiresAt.getTime() <= Date.now()) {
-    return { ok: false as const, error: "The end date must be in the future." };
+    return { ok: false as const, error: "The last day to redeem must be in the future." };
   }
+  const taken = await prisma.promoCode.findFirst({
+    where: { code: { equals: custom, mode: "insensitive" } },
+    select: { id: true },
+  });
+  if (taken) return { ok: false as const, error: "That code already exists." };
   try {
     await prisma.promoCode.create({
       data: {
@@ -87,7 +95,7 @@ export async function createDiscountCode(input: {
 export async function deactivatePromoCode(id: string) {
   await prisma.promoCode.update({
     where: { id },
-    data: { active: false },
+    data: { active: false, deactivatedAt: new Date() },
   });
 }
 
@@ -98,10 +106,13 @@ export async function redeemAllPlansCode(opts: {
   username: string;
 }) {
   const code = normalizePromoCode(opts.code);
-  if (code.length < 4) {
+  if (!code) {
     return { ok: false as const, error: "Enter a code." };
   }
-  const promo = await prisma.promoCode.findUnique({ where: { code } });
+  const promo = await prisma.promoCode.findFirst({
+    where: { code: { equals: code, mode: "insensitive" } },
+    orderBy: [{ active: "desc" }, { createdAt: "desc" }],
+  });
   if (!promo || !promo.active) {
     return { ok: false as const, error: "That code can't be used." };
   }
@@ -158,7 +169,9 @@ async function claimRedemption(
     where: {
       id: input.promoId,
       active: true,
-      redemptionCount: { lt: input.maxRedemptions },
+      ...(input.maxRedemptions > 0
+        ? { redemptionCount: { lt: input.maxRedemptions } }
+        : {}),
     },
     data: {
       redemptionCount: { increment: 1 },
@@ -167,7 +180,13 @@ async function claimRedemption(
     },
   });
   if (claimed.count !== 1) {
-    return { ok: false as const, error: "That code has reached its use limit." };
+    return {
+      ok: false as const,
+      error:
+        input.maxRedemptions > 0
+          ? "That code has reached its use limit."
+          : "That code can't be used.",
+    };
   }
   const workspace = await tx.workspace.findUnique({
     where: { id: input.workspaceId },
@@ -269,12 +288,13 @@ async function redeemDiscountCode(
   opts: { workspaceId: string; userId: string; username: string },
 ) {
   const { workspaceId } = opts;
-  const endsAt = addMonths(new Date(), promo.durationMonths);
+  const endsAt =
+    promo.durationMonths > 0 ? addMonths(new Date(), promo.durationMonths) : null;
   const result = await prisma.$transaction(async (tx) => {
     const billing = await tx.workspaceBilling.findUnique({ where: { workspaceId } });
-    const discountStillOn =
-      billing?.compAllPlans ||
-      (billing?.discountEndsAt != null && billing.discountEndsAt.getTime() > Date.now());
+    const discountStillOn = Boolean(
+      billing?.compAllPlans || percentDiscountActive(billing),
+    );
     if (discountStillOn) {
       return {
         ok: false as const,
@@ -339,9 +359,14 @@ async function redeemDiscountCode(
   }
 
   const months = promo.durationMonths === 1 ? "1 month" : `${promo.durationMonths} months`;
-  const lead = result.stripeSubscriptionId
-    ? `${promo.discountPercent}% off for ${months} is on this workspace.`
-    : `${promo.discountPercent}% off for ${months}. Choose a plan below and enter a card. Nothing is charged until the discount ends.`;
+  const lead =
+    promo.durationMonths <= 0
+      ? result.stripeSubscriptionId
+        ? `${promo.discountPercent}% off is on this workspace. It does not expire by months.`
+        : `${promo.discountPercent}% off. It does not expire by months. Choose a plan below and enter a card.`
+      : result.stripeSubscriptionId
+        ? `${promo.discountPercent}% off for ${months} is on this workspace.`
+        : `${promo.discountPercent}% off for ${months}. Choose a plan below and enter a card. Nothing is charged until the discount ends.`;
   return { ok: true as const, message: `${lead}${extra}` };
 }
 
@@ -349,9 +374,14 @@ async function redeemDiscountCode(
 export async function stripeCouponForCheckout(workspaceId: string) {
   const billing = await prisma.workspaceBilling.findUnique({
     where: { workspaceId },
-    select: { stripeCouponId: true, discountEndsAt: true },
+    select: {
+      stripeCouponId: true,
+      discountEndsAt: true,
+      discountPercent: true,
+      compAllPlans: true,
+    },
   });
-  if (!billing?.discountEndsAt || billing.discountEndsAt.getTime() <= Date.now()) {
+  if (!billing || !percentDiscountActive(billing)) {
     return null;
   }
   if (billing.stripeCouponId) return billing.stripeCouponId;
@@ -377,12 +407,13 @@ async function ensureStripeCoupon(promoId: string) {
   const stripe = getStripe();
   if (!stripe) return null;
   try {
+    const forever = promo.durationMonths <= 0;
     const coupon = await stripe.coupons.create({
       percent_off: promo.discountPercent,
-      duration: "repeating",
-      duration_in_months: promo.durationMonths,
+      duration: forever ? "forever" : "repeating",
+      ...(forever ? {} : { duration_in_months: promo.durationMonths }),
       name: `${promo.discountPercent}% ${promo.code}`.slice(0, 40),
-      max_redemptions: promo.maxRedemptions,
+      ...(promo.maxRedemptions > 0 ? { max_redemptions: promo.maxRedemptions } : {}),
       redeem_by: promo.expiresAt
         ? Math.floor(promo.expiresAt.getTime() / 1000)
         : undefined,

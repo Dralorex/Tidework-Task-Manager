@@ -36,6 +36,24 @@ export function generatePromoCode() {
   return `ROWGON-${body}`;
 }
 
+export const PROMO_CODE_MAX = 24;
+
+/** Trim only. The saved code keeps whatever was typed, up to 24 characters. */
 export function normalizePromoCode(raw: string) {
-  return raw.trim().toUpperCase().replace(/\s+/g, "");
+  return raw.trim();
+}
+
+export function percentDiscountActive(
+  billing: {
+    discountPercent?: number | null;
+    discountEndsAt?: Date | null;
+    compAllPlans?: boolean | null;
+  } | null | undefined,
+  now = new Date(),
+) {
+  if (!billing || billing.compAllPlans) return false;
+  const percent = billing.discountPercent ?? 0;
+  if (percent <= 0) return false;
+  if (!billing.discountEndsAt) return true;
+  return billing.discountEndsAt.getTime() > now.getTime();
 }
