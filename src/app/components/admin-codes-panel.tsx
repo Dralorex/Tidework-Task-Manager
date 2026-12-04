@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useTransition } from "react";
+import { useLayoutEffect, useRef, useState, useTransition, type ReactNode } from "react";
 import {
   createAdminCodeAction,
   deactivateAdminCodeAction,
@@ -18,12 +18,121 @@ export type AdminCodeRow = {
   accounts: { key: string; account: string; count: number; workspaces: string[] }[];
   active: boolean;
   expiresAt: string | null;
+  deactivatedAt: string | null;
+  createdAt: string;
+  redeemedAt: string | null;
   note: string | null;
 };
+
+const fieldClass = "tide-input tide-code-field";
+
+function denverDate(iso: string) {
+  return new Date(iso).toLocaleDateString("en-US", {
+    timeZone: "America/Denver",
+  });
+}
+
+function digitsOnly(value: string, maxLength: number) {
+  return value.replace(/\D/g, "").slice(0, maxLength);
+}
+
+function FieldLabel({
+  label,
+  children,
+}: {
+  label: string;
+  children: ReactNode;
+}) {
+  return (
+    <label className="block min-w-0 text-sm text-[#0A3D45]">
+      {label}
+      {children}
+    </label>
+  );
+}
+
+function DiscountField() {
+  const [value, setValue] = useState("");
+  const [focused, setFocused] = useState(false);
+  const mirrorRef = useRef<HTMLSpanElement>(null);
+  const [textWidth, setTextWidth] = useState(0);
+
+  useLayoutEffect(() => {
+    setTextWidth(mirrorRef.current?.getBoundingClientRect().width ?? 0);
+  }, [value]);
+
+  return (
+    <FieldLabel label="Discount %">
+      <span className="relative mt-1 block min-w-0">
+        <input
+          name="discountPercent"
+          inputMode="numeric"
+          autoComplete="off"
+          value={value}
+          placeholder="1–100"
+          onChange={(event) => {
+            const digits = digitsOnly(event.target.value, 3);
+            if (!digits) {
+              setValue("");
+              return;
+            }
+            setValue(String(Math.min(100, Number(digits))));
+          }}
+          onFocus={() => setFocused(true)}
+          onBlur={() => setFocused(false)}
+          className={fieldClass}
+        />
+        <span
+          ref={mirrorRef}
+          aria-hidden
+          className="pointer-events-none invisible absolute top-0 left-0 whitespace-pre text-sm"
+        >
+          {value}
+        </span>
+        {value ? (
+          <span
+            aria-hidden
+            className={`pointer-events-none absolute top-1/2 -translate-y-1/2 text-sm ${
+              focused ? "tide-input-hint" : ""
+            }`}
+            style={{ left: `calc(0.9rem + ${textWidth}px)` }}
+          >
+            %
+          </span>
+        ) : null}
+      </span>
+    </FieldLabel>
+  );
+}
+
+function RedeemByField() {
+  const [value, setValue] = useState("");
+  const [focused, setFocused] = useState(false);
+  const showDate = focused || value !== "";
+
+  return (
+    <FieldLabel label="Last Day to Redeem">
+      <input
+        name="expiresOn"
+        type={showDate ? "date" : "text"}
+        value={value}
+        placeholder="Click to select date"
+        onPointerDown={(event) => {
+          event.currentTarget.type = "date";
+        }}
+        onChange={(event) => setValue(event.target.value)}
+        onFocus={() => setFocused(true)}
+        onBlur={() => setFocused(false)}
+        className={`${fieldClass} mt-1`}
+      />
+    </FieldLabel>
+  );
+}
 
 export function AdminCodesPanel({ codes }: { codes: AdminCodeRow[] }) {
   const [note, setNote] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [formKey, setFormKey] = useState(0);
   const [pending, startTransition] = useTransition();
 
   function create(formData: FormData) {
@@ -31,7 +140,10 @@ export function AdminCodesPanel({ codes }: { codes: AdminCodeRow[] }) {
     startTransition(async () => {
       const result = await createAdminCodeAction(null, formData);
       if (!result.ok) setError(result.error);
-      else setNote(result.message);
+      else {
+        setNote(result.message);
+        setFormKey((key) => key + 1);
+      }
     });
   }
 
@@ -47,86 +159,75 @@ export function AdminCodesPanel({ codes }: { codes: AdminCodeRow[] }) {
   }
 
   return (
-    <div className="space-y-8">
-      <form action={create} className="tide-panel space-y-4 p-5">
+    <div className="min-w-0 space-y-8">
+      <form
+        key={formKey}
+        action={create}
+        className="tide-panel min-w-0 space-y-4 overflow-x-hidden p-5"
+      >
         <h2 className="font-[family-name:var(--font-display)] text-2xl text-[#0A3D45]">
           New code
         </h2>
-        <label className="block text-sm text-[#0A3D45]">
-          Code
-          <input
-            name="code"
-            placeholder="Leave blank to generate one"
-            autoCapitalize="characters"
-            spellCheck={false}
-            className="tide-input mt-1 w-full font-mono uppercase"
-          />
-        </label>
-        <div className="grid gap-3 sm:grid-cols-2">
-          <label className="block text-sm text-[#0A3D45]">
-            Discount %
+        <div className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2">
+          <FieldLabel label="Code">
             <input
-              name="discountPercent"
-              type="number"
-              min={1}
-              max={100}
-              defaultValue={100}
-              required
-              className="tide-input mt-1 w-full"
+              name="code"
+              maxLength={24}
+              placeholder="Leave blank to generate one"
+              autoCapitalize="off"
+              autoComplete="off"
+              autoCorrect="off"
+              spellCheck={false}
+              className={`${fieldClass} mt-1`}
             />
-          </label>
-          <label className="block text-sm text-[#0A3D45]">
-            Max uses
+          </FieldLabel>
+          <DiscountField />
+          <FieldLabel label="Max Uses">
             <input
               name="maxUses"
-              type="number"
-              min={1}
-              defaultValue={1}
-              required
-              className="tide-input mt-1 w-full"
+              inputMode="numeric"
+              autoComplete="off"
+              placeholder="0=Unlimited Uses"
+              onInput={(event) => {
+                event.currentTarget.value = digitsOnly(event.currentTarget.value, 10);
+              }}
+              className={`${fieldClass} mt-1`}
             />
-            <span className="mt-1 block text-xs text-[#0A3D45]/60">
-              Workspaces that can redeem it, in total.
-            </span>
-          </label>
-          <label className="block text-sm text-[#0A3D45]">
-            Uses per person
+          </FieldLabel>
+          <FieldLabel label="Uses per person">
             <input
               name="maxPerUser"
-              type="number"
-              min={1}
-              defaultValue={1}
-              required
-              className="tide-input mt-1 w-full"
+              inputMode="numeric"
+              autoComplete="off"
+              placeholder="0=Unlimited Uses"
+              onInput={(event) => {
+                event.currentTarget.value = digitsOnly(event.currentTarget.value, 10);
+              }}
+              className={`${fieldClass} mt-1`}
             />
-            <span className="mt-1 block text-xs text-[#0A3D45]/60">
-              How many times one account can redeem it.
-            </span>
-          </label>
-          <label className="block text-sm text-[#0A3D45]">
-            Months on the bill
+          </FieldLabel>
+          <FieldLabel label="Monthly Duration">
             <input
               name="durationMonths"
-              type="number"
-              min={1}
-              max={36}
-              defaultValue={3}
-              required
-              className="tide-input mt-1 w-full"
+              inputMode="numeric"
+              autoComplete="off"
+              placeholder="0–60"
+              onInput={(event) => {
+                event.currentTarget.value = digitsOnly(event.currentTarget.value, 3);
+              }}
+              className={`${fieldClass} mt-1`}
             />
-          </label>
+          </FieldLabel>
+          <RedeemByField />
+          <FieldLabel label="Note">
+            <input
+              name="note"
+              placeholder="Optional"
+              autoComplete="off"
+              className={`${fieldClass} mt-1`}
+            />
+          </FieldLabel>
         </div>
-        <label className="block text-sm text-[#0A3D45]">
-          Last day it can be redeemed
-          <input name="expiresOn" type="date" className="tide-input mt-1 w-full" />
-          <span className="mt-1 block text-xs text-[#0A3D45]/60">
-            Leave this empty and the code stays up until you turn it off.
-          </span>
-        </label>
-        <label className="block text-sm text-[#0A3D45]">
-          Note
-          <input name="note" className="tide-input mt-1 w-full" placeholder="Optional" />
-        </label>
         <button type="submit" className="tide-btn-primary text-sm" disabled={pending}>
           Create code
         </button>
@@ -148,20 +249,43 @@ export function AdminCodesPanel({ codes }: { codes: AdminCodeRow[] }) {
         ) : (
           <ul className="space-y-3">
             {codes.map((code) => {
-              const open = code.active && (!code.expiresAt || new Date(code.expiresAt) > new Date());
+              const expired = Boolean(
+                code.expiresAt && new Date(code.expiresAt).getTime() <= Date.now(),
+              );
+              const open = code.active && !expired;
+              const duration =
+                code.durationMonths <= 0
+                  ? "doesn’t expire by months"
+                  : `${code.durationMonths} ${code.durationMonths === 1 ? "month" : "months"}`;
+              const uses =
+                code.maxRedemptions <= 0
+                  ? `${code.redemptionCount} uses · unlimited`
+                  : `${code.redemptionCount} / ${code.maxRedemptions} uses`;
               return (
                 <li key={code.id} className="tide-panel p-4 text-sm text-[#0A3D45]">
                   <div className="flex flex-wrap items-start justify-between gap-3">
-                    <div>
-                      <p className="font-mono text-base font-semibold">{code.code}</p>
+                    <div className="min-w-0">
+                      <p className="font-mono text-base font-semibold break-all">{code.code}</p>
                       <p className="mt-1 text-[#0A3D45]/75">
                         {code.kind === "all_plans"
                           ? "Older free-enterprise pass"
-                          : `${code.discountPercent}% off for ${code.durationMonths} ${code.durationMonths === 1 ? "month" : "months"}`}
+                          : `${code.discountPercent}% off · ${duration}`}
                         {" · "}
-                        {code.redemptionCount} / {code.maxRedemptions} uses
+                        {uses}
                         {" · "}
-                        {code.maxPerUser} per person
+                        {code.maxPerUser <= 0 ? "unlimited per person" : `${code.maxPerUser} per person`}
+                      </p>
+                      <p className="text-[#0A3D45]/60">
+                        Started {denverDate(code.createdAt)}
+                        {code.deactivatedAt
+                          ? ` · Turned off ${denverDate(code.deactivatedAt)}`
+                          : code.expiresAt
+                            ? expired
+                              ? ` · Last day to redeem was ${denverDate(code.expiresAt)}`
+                              : ` · Last day to redeem ${denverDate(code.expiresAt)}`
+                            : " · No last day to redeem"}
+                        {code.redeemedAt ? ` · Last used ${denverDate(code.redeemedAt)}` : ""}
+                        {open ? "" : " · Closed"}
                       </p>
                       {code.accounts.length === 0 ? (
                         <p className="text-[#0A3D45]/60">No account has used this yet.</p>
@@ -178,12 +302,6 @@ export function AdminCodesPanel({ codes }: { codes: AdminCodeRow[] }) {
                           ))}
                         </ul>
                       )}
-                      <p className="text-[#0A3D45]/60">
-                        {code.expiresAt
-                          ? `Redeem through ${new Date(code.expiresAt).toLocaleDateString("en-US", { timeZone: "America/Denver" })}`
-                          : "Stays up until turned off"}
-                        {open ? "" : " · Closed"}
-                      </p>
                       {code.note ? (
                         <p className="mt-1 text-[#0A3D45]/70">{code.note}</p>
                       ) : null}

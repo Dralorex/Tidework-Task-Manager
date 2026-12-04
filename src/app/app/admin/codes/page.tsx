@@ -65,7 +65,7 @@ export default async function AdminCodesPage() {
   });
 
   return (
-    <main className="mx-auto max-w-2xl px-4 py-10">
+    <main className="mx-auto min-w-0 max-w-2xl overflow-x-hidden px-4 py-10">
       <Link href="/app/profile" className="text-sm text-[#0A3D45]/60 hover:underline">
         ← Profile
       </Link>
@@ -73,12 +73,13 @@ export default async function AdminCodesPage() {
         Plan codes
       </h1>
       <p className="mt-2 text-sm text-[#0A3D45]/70">
-        Create a code, then the workspace owner redeems it on that workspace’s
-        billing page. Discount is a percent off the plan and seats. Months is
-        how many bills stay discounted. Max uses is how many workspaces can
-        redeem it in total. Uses per person is how many times one account can
-        redeem it. The list under each code shows which accounts already have.
-        The end date is how long the code itself stays available.
+        Each box shows a hint until you type. A code can be anything up to 24
+        characters. Max uses and uses per person of 0, or an empty box, mean
+        unlimited. Leaving one unlimited does not lift the others. The code
+        stops when the first limit is reached. Monthly duration of 0, or an
+        empty box, means the discount does not end by months. After the last
+        day to redeem, the code stops working. Its uses and dates stay in the
+        list.
       </p>
       <div className="mt-4 text-sm">
         <Link href="/app/moderation/avatars" className="text-[#0A3D45]/70 underline underline-offset-2">
@@ -99,6 +100,9 @@ export default async function AdminCodesPage() {
             accounts: accountsForCode(code.redemptions),
             active: code.active,
             expiresAt: code.expiresAt?.toISOString() ?? null,
+            deactivatedAt: code.deactivatedAt?.toISOString() ?? null,
+            createdAt: code.createdAt.toISOString(),
+            redeemedAt: code.redeemedAt?.toISOString() ?? null,
             note: code.note,
           }))}
         />

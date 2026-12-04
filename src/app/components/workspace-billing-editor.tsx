@@ -243,12 +243,12 @@ export function WorkspaceBillingEditor({
           <input
             value={code}
             onChange={(event) => setCode(event.target.value)}
-            placeholder="ROWGON-••••••••"
-            autoCapitalize="characters"
+            placeholder="Enter a code"
+            autoCapitalize="off"
             autoComplete="off"
             autoCorrect="off"
             spellCheck={false}
-            className="tide-input min-w-[14rem] font-mono uppercase"
+            className="tide-input min-w-0 flex-1"
             aria-label="Code"
           />
           <button

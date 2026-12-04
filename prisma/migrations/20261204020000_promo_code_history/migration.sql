@@ -1,0 +1,1 @@
+ALTER TABLE "PromoCode" ADD COLUMN IF NOT EXISTS "deactivatedAt" TIMESTAMP(3);

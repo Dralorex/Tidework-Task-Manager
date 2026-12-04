@@ -452,7 +452,8 @@
   color: #ff4a4a;
   background: #050000;
 }
-[data-theme="owners"] .tide-input.tide-input-hint {
+[data-theme="owners"] .tide-input.tide-input-hint,
+[data-theme="owners"] .tide-input::placeholder {
   color: color-mix(in srgb, #ff6b6b 55%, transparent);
 }
 [data-theme="owners"] .tide-input option {
@@ -682,14 +683,45 @@ body {
   transition: border-color 160ms ease, box-shadow 160ms ease;
 }
 
+.tide-input::placeholder {
+  color: color-mix(in srgb, var(--tide-ink) 42%, transparent);
+}
+
+.tide-code-field {
+  box-sizing: border-box;
+  display: block;
+  height: 2.75rem;
+  max-height: 2.75rem;
+  min-height: 2.75rem;
+  min-width: 0;
+  width: 100%;
+  max-width: 100%;
+}
+
+.tide-code-field::-webkit-datetime-edit,
+.tide-code-field::-webkit-date-and-time-value {
+  min-width: 0;
+  padding: 0;
+}
+
 .tide-input-hint {
   color: color-mix(in srgb, var(--tide-ink) 42%, transparent);
 }
 
 [data-theme="dark"] .tide-input.tide-input-hint,
 [data-theme="night"] .tide-input.tide-input-hint,
-[data-theme="burn"] .tide-input.tide-input-hint {
+[data-theme="burn"] .tide-input.tide-input-hint,
+[data-theme="dark"] .tide-input::placeholder,
+[data-theme="night"] .tide-input::placeholder,
+[data-theme="burn"] .tide-input::placeholder {
   color: rgba(255, 255, 255, 0.4);
+}
+
+[data-theme="dark"] .tide-code-field,
+[data-theme="night"] .tide-code-field,
+[data-theme="burn"] .tide-code-field,
+[data-theme="owners"] .tide-code-field {
+  color-scheme: dark;
 }
 
 .tide-input option {
