@@ -75,10 +75,11 @@ export default async function AdminCodesPage() {
       <p className="mt-2 text-sm text-[#0A3D45]/70">
         Each box shows a hint until you type. A code can be anything up to 24
         characters. Max uses and uses per person of 0, or an empty box, mean
-        unlimited. Monthly duration of 0, or an empty box, means the discount
-        does not end by months. After the last day to redeem, the code stops
-        working. Its uses
-        and dates stay in the list.
+        unlimited. Leaving one unlimited does not lift the others. The code
+        stops when the first limit is reached. Monthly duration of 0, or an
+        empty box, means the discount does not end by months. After the last
+        day to redeem, the code stops working. Its uses and dates stay in the
+        list.
       </p>
       <div className="mt-4 text-sm">
         <Link href="/app/moderation/avatars" className="text-[#0A3D45]/70 underline underline-offset-2">

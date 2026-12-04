@@ -4,12 +4,14 @@ import { prisma } from "@/lib/db";
 import { getStripe } from "@/lib/stripe";
 import {
   addMonths,
+  firstCodeLimit,
   generatePromoCode,
   normalizePromoCode,
   percentDiscountActive,
   PROMO_CODE_MAX,
   PROMO_KIND_ALL_PLANS,
   PROMO_KIND_DISCOUNT,
+  stripeCouponLimitFields,
 } from "@/lib/promo-code";
 
 export async function createAllPlansCode(createdById: string, note?: string) {
@@ -135,13 +137,11 @@ async function claimRedemption(
     workspaceId: string;
     userId: string;
     username: string;
-    maxPerUser: number;
-    maxRedemptions: number;
-    discountPercent: number;
-    durationMonths: number;
   },
 ) {
   await tx.$queryRaw`SELECT "id" FROM "PromoCode" WHERE "id" = ${input.promoId} FOR UPDATE`;
+  const promo = await tx.promoCode.findUnique({ where: { id: input.promoId } });
+  if (!promo) return { ok: false as const, error: "That code can't be used." };
   const existing = await tx.promoRedemption.findUnique({
     where: {
       promoCodeId_workspaceId: {
@@ -150,30 +150,32 @@ async function claimRedemption(
       },
     },
   });
-  if (existing) {
-    return { ok: false as const, error: "This workspace already used that code." };
-  }
-  if (input.maxPerUser > 0) {
-    const usedByAccount = await tx.promoRedemption.count({
-      where: { promoCodeId: input.promoId, userId: input.userId },
-    });
-    if (usedByAccount >= input.maxPerUser) {
-      return {
-        ok: false as const,
-        error:
-          input.maxPerUser <= 1
-            ? "This account has already used that code."
-            : `This account has already used that code ${usedByAccount} times.`,
-      };
-    }
-  }
+  const usedByAccount =
+    promo.maxPerUser > 0
+      ? await tx.promoRedemption.count({
+          where: { promoCodeId: input.promoId, userId: input.userId },
+        })
+      : 0;
+  const blocked = firstCodeLimit({
+    active: promo.active,
+    expiresAt: promo.expiresAt,
+    workspaceAlreadyUsed: Boolean(existing),
+    maxPerUser: promo.maxPerUser,
+    usedByAccount,
+    maxRedemptions: promo.maxRedemptions,
+    redemptionCount: promo.redemptionCount,
+  });
+  if (blocked) return { ok: false as const, error: blocked };
   const claimed = await tx.promoCode.updateMany({
     where: {
       id: input.promoId,
       active: true,
-      ...(input.maxRedemptions > 0
-        ? { redemptionCount: { lt: input.maxRedemptions } }
-        : {}),
+      AND: [
+        { OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }] },
+        ...(promo.maxRedemptions > 0
+          ? [{ redemptionCount: { lt: promo.maxRedemptions } }]
+          : []),
+      ],
     },
     data: {
       redemptionCount: { increment: 1 },
@@ -182,12 +184,21 @@ async function claimRedemption(
     },
   });
   if (claimed.count !== 1) {
+    const latest = await tx.promoCode.findUnique({ where: { id: input.promoId } });
     return {
       ok: false as const,
       error:
-        input.maxRedemptions > 0
-          ? "That code has reached its use limit."
-          : "That code can't be used.",
+        (latest &&
+          firstCodeLimit({
+            active: latest.active,
+            expiresAt: latest.expiresAt,
+            workspaceAlreadyUsed: Boolean(existing),
+            maxPerUser: latest.maxPerUser,
+            usedByAccount,
+            maxRedemptions: latest.maxRedemptions,
+            redemptionCount: latest.redemptionCount,
+          })) ||
+        "That code can't be used.",
     };
   }
   const workspace = await tx.workspace.findUnique({
@@ -201,8 +212,8 @@ async function claimRedemption(
       userId: input.userId,
       redeemedUsername: input.username,
       workspaceName: workspace?.name ?? "",
-      discountPercent: input.discountPercent,
-      durationMonths: input.durationMonths,
+      discountPercent: promo.discountPercent,
+      durationMonths: promo.durationMonths,
     },
   });
   return { ok: true as const };
@@ -228,10 +239,6 @@ async function redeemLegacyFreeCode(
       workspaceId,
       userId: opts.userId,
       username: opts.username,
-      maxPerUser: promo.maxPerUser,
-      maxRedemptions: promo.maxRedemptions,
-      discountPercent: 100,
-      durationMonths: promo.durationMonths,
     });
     if (!claimed.ok) return claimed;
     const members = await tx.membership.count({ where: { workspaceId } });
@@ -308,10 +315,6 @@ async function redeemDiscountCode(
       workspaceId,
       userId: opts.userId,
       username: opts.username,
-      maxPerUser: promo.maxPerUser,
-      maxRedemptions: promo.maxRedemptions,
-      discountPercent: promo.discountPercent,
-      durationMonths: promo.durationMonths,
     });
     if (!claimed.ok) return claimed;
     await tx.workspaceBilling.upsert({
@@ -409,16 +412,10 @@ async function ensureStripeCoupon(promoId: string) {
   const stripe = getStripe();
   if (!stripe) return null;
   try {
-    const forever = promo.durationMonths <= 0;
     const coupon = await stripe.coupons.create({
       percent_off: promo.discountPercent,
-      duration: forever ? "forever" : "repeating",
-      ...(forever ? {} : { duration_in_months: promo.durationMonths }),
       name: `${promo.discountPercent}% ${promo.code}`.slice(0, 40),
-      ...(promo.maxRedemptions > 0 ? { max_redemptions: promo.maxRedemptions } : {}),
-      redeem_by: promo.expiresAt
-        ? Math.floor(promo.expiresAt.getTime() / 1000)
-        : undefined,
+      ...stripeCouponLimitFields(promo),
       metadata: { promoCodeId: promo.id, code: promo.code },
     });
     await prisma.promoCode.update({
