@@ -5,6 +5,8 @@ import {
   duePressure,
 } from "@/lib/urgency";
 import { prisma } from "@/lib/db";
+import { resolveUserTimeZone } from "@/lib/user-timezone";
+import { zonedDayKey, zonedWallTimeToUtc } from "@/lib/calendar-date";
 
 /**
  * Create DEADLINE_SOON notifications for the user's claimed tasks that are
@@ -13,7 +15,14 @@ import { prisma } from "@/lib/db";
  */
 export async function syncDeadlineNotifications(userId: string) {
   const now = new Date();
-  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const user = await prisma.user.findUnique({
+    where: { id: userId },
+    select: { timeZone: true },
+  });
+  const timeZone = await resolveUserTimeZone(user?.timeZone);
+  const startOfToday =
+    zonedWallTimeToUtc(zonedDayKey(now, timeZone), "00:00", timeZone) ??
+    new Date(now.getFullYear(), now.getMonth(), now.getDate());
 
   const tasks = await prisma.task.findMany({
     where: {
@@ -32,7 +41,9 @@ export async function syncDeadlineNotifications(userId: string) {
   });
 
   const urgent = tasks.filter(
-    (t) => t.dueDate && duePressure(t.dueDate, now) >= DEADLINE_NOTIFY_DATE_MIN,
+    (t) =>
+      t.dueDate &&
+      duePressure(t.dueDate, now, timeZone) >= DEADLINE_NOTIFY_DATE_MIN,
   );
   if (urgent.length === 0) return;
 
@@ -62,7 +73,7 @@ export async function syncDeadlineNotifications(userId: string) {
 
   await prisma.notification.createMany({
     data: toCreate.map((task) => {
-      const days = daysUntilDue(task.dueDate, now);
+      const days = daysUntilDue(task.dueDate, now, timeZone);
       const when =
         days === null
           ? "due soon"
@@ -88,7 +99,7 @@ export async function syncDeadlineNotifications(userId: string) {
   });
 
   const first = toCreate[0];
-  const days = daysUntilDue(first.dueDate, now);
+  const days = daysUntilDue(first.dueDate, now, timeZone);
   const when =
     days === null
       ? "due soon"
@@ -111,7 +122,6 @@ export async function syncDeadlineNotifications(userId: string) {
 
 /** Hourly job: create today's deadline alerts even if that person has not opened the app. */
 export async function syncAllDeadlineNotifications() {
-  const now = new Date();
   const tasks = await prisma.task.findMany({
     where: {
       dueDate: { not: null },
@@ -123,13 +133,7 @@ export async function syncAllDeadlineNotifications() {
   });
   const userIds = new Set<string>();
   for (const task of tasks) {
-    if (
-      task.assigneeId &&
-      task.dueDate &&
-      duePressure(task.dueDate, now) >= DEADLINE_NOTIFY_DATE_MIN
-    ) {
-      userIds.add(task.assigneeId);
-    }
+    if (task.assigneeId && task.dueDate) userIds.add(task.assigneeId);
   }
   for (const userId of userIds) {
     await syncDeadlineNotifications(userId);

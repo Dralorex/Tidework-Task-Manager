@@ -1,9 +1,15 @@
-import { addDays, endOfDay, format, startOfDay } from "date-fns";
 import { prisma } from "@/lib/db";
 import { contactFooter, emailPreferencesUrl } from "@/lib/email-templates";
 import { getAppBaseUrl } from "@/lib/mail";
 import { canEditContent } from "@/lib/permissions";
 import { isArchived } from "@/lib/archive";
+import {
+  addCalendarDays,
+  formatDateOnly,
+  zonedDayKey,
+} from "@/lib/calendar-date";
+import { digestDueBucket } from "@/lib/digest-days";
+import { resolveUserTimeZone } from "@/lib/user-timezone";
 
 export type DigestTaskLine = {
   id: string;
@@ -46,7 +52,7 @@ function toLine(task: {
     workspaceName: task.workspace.name,
     workspaceId: task.workspace.id,
     folderId: task.folderId,
-    dueLabel: task.dueDate ? format(task.dueDate, "MMM d") : null,
+    dueLabel: task.dueDate ? formatDateOnly(task.dueDate, "short") : null,
     status: task.status,
   };
 }
@@ -58,7 +64,9 @@ export async function buildWeeklyDigest(
   if (!user) return null;
 
   const now = new Date();
-  const weekEnd = endOfDay(addDays(startOfDay(now), 7));
+  const timeZone = await resolveUserTimeZone(user.timeZone);
+  const todayKey = zonedDayKey(now, timeZone);
+  const weekEndKey = addCalendarDays(todayKey, 7);
 
   const memberships = await prisma.membership.findMany({
     where: {
@@ -70,7 +78,7 @@ export async function buildWeeklyDigest(
   if (memberships.length === 0) {
     return {
       username: user.username,
-      weekLabel: `${format(now, "MMM d")} – ${format(weekEnd, "MMM d")}`,
+      weekLabel: `${formatDateOnly(todayKey, "short")} – ${formatDateOnly(weekEndKey, "short")}`,
       overdue: [],
       dueSoon: [],
       inReview: [],
@@ -119,18 +127,24 @@ export async function buildWeeklyDigest(
   for (const task of myTasks) {
     if (isArchived(task.workspace)) continue;
     const line = toLine(task);
-    if (task.dueDate && task.dueDate < startOfDay(now)) {
+    const bucket = digestDueBucket(
+      task.dueDate,
+      task.status,
+      todayKey,
+      weekEndKey,
+    );
+    if (bucket === "overdue") {
       overdue.push(line);
-    } else if (task.dueDate && task.dueDate <= weekEnd) {
+    } else if (bucket === "dueSoon") {
       dueSoon.push(line);
-    } else if (task.status === "CLAIMED" || task.status === "OPEN") {
+    } else if (bucket === "claimedOpen") {
       claimedOpen.push(line);
     }
   }
 
   return {
     username: user.username,
-    weekLabel: `${format(now, "MMM d")} – ${format(weekEnd, "MMM d")}`,
+    weekLabel: `${formatDateOnly(todayKey, "short")} – ${formatDateOnly(weekEndKey, "short")}`,
     overdue,
     dueSoon,
     inReview: reviewTasks.map(toLine),

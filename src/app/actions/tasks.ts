@@ -29,6 +29,7 @@ import { personLabel } from "@/lib/utils";
 import { parseTagNames } from "@/lib/tags";
 import { isTaskPriority } from "@/lib/urgency";
 import { markWorkspaceActivity } from "@/lib/workspace-activity";
+import { parseDateOnly } from "@/lib/calendar-date";
 
 function touched(workspaceId: string) {
   revalidatePath(`/app/w/${workspaceId}`);
@@ -514,6 +515,10 @@ export async function createTaskAction(
   if (cadence && !dueRaw) {
     return { ok: false, error: "Recurring tasks need a first due date." };
   }
+  const dueDate = dueRaw ? parseDateOnly(dueRaw) : null;
+  if (dueRaw && !dueDate) {
+    return { ok: false, error: "Pick a valid due date." };
+  }
 
   const { assertCanCreateTask } = await import("@/lib/storage-usage");
   const storageError = await assertCanCreateTask(
@@ -529,7 +534,7 @@ export async function createTaskAction(
       name,
       description,
       priority,
-      dueDate: dueRaw ? new Date(dueRaw) : null,
+      dueDate,
       createdById: user.id,
       assigneeId: assignedUserId,
       status: "OPEN",
@@ -894,6 +899,10 @@ export async function updateTaskAction(
   if (!isTaskPriority(priority)) {
     return { ok: false, error: "Pick a valid priority." };
   }
+  const dueDate = dueRaw ? parseDateOnly(dueRaw) : null;
+  if (dueRaw && !dueDate) {
+    return { ok: false, error: "Pick a valid due date." };
+  }
 
   const task = await prisma.task.findFirst({
     where: { id: taskId, workspaceId, deletedAt: null },
@@ -913,7 +922,7 @@ export async function updateTaskAction(
       name,
       description,
       priority,
-      dueDate: dueRaw ? new Date(dueRaw) : null,
+      dueDate,
     },
   });
 

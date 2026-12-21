@@ -79,6 +79,8 @@ model User {
   /** Payment-failed and task-storage-full mail. */
   emailBillingAlerts Boolean @default(true)
   weeklyDigestLastSentAt DateTime?
+  /** IANA timezone from the browser, used for local day boundaries and alert times. */
+  timeZone              String?
   /**
    * Personal Interface prefs JSON:
    * { pulse|inbox|folderStats|taskHistory|recurrenceChip|sidebarInvite|sidebarRoles|sidebarMembers|onboarding: "follow"|"show"|"hide" }

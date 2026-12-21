@@ -34,6 +34,7 @@ import { loadTaskDetailAction } from "@/app/actions/task-detail";
 import type { FolderMoveOption } from "@/lib/folder-tree";
 import type { TaskPriority, TaskStatus } from "@/generated/prisma/client";
 import { PRIORITY_LABELS, TASK_PRIORITIES } from "@/lib/urgency";
+import { dateOnlyKey, formatDateOnly } from "@/lib/calendar-date";
 
 type Person = {
   id: string;
@@ -78,9 +79,9 @@ export type WorkspaceTaskData = {
   detailsLoaded?: boolean;
 };
 
-function dueInputValue(due: Date | null) {
+function dueInputValue(due: Date | string | null) {
   if (!due) return "";
-  return format(due, "yyyy-MM-dd");
+  return dateOnlyKey(due);
 }
 
 function TaskEditorMenu({
@@ -807,7 +808,7 @@ export function WorkspaceTaskRow({
               ) : null}
               <p className="mt-2 text-xs text-[#0A3D45]/55">
                 {task.dueDate
-                  ? `Due ${format(task.dueDate, "MMM d, yyyy")}`
+                  ? `Due ${formatDateOnly(task.dueDate)}`
                   : "No due date"}
                 {isOpenAssigned && task.assignee
                   ? ` · Assigned to ${personLabel(task.assignee)}`

@@ -1,4 +1,10 @@
 import type { TaskPriority } from "@/generated/prisma/client";
+import {
+  dateOnlyKey,
+  diffCalendarDays,
+  localDayKey,
+  zonedDayKey,
+} from "@/lib/calendar-date";
 
 /**
  * Urgency on a 0–100 scale:
@@ -45,19 +51,16 @@ export function priorityBase(priority: TaskPriority): number {
   return PRIORITY_WEIGHT[priority];
 }
 
-function startOfLocalDay(d: Date) {
-  return new Date(d.getFullYear(), d.getMonth(), d.getDate());
-}
-
 /** Whole days until due (negative = overdue). Null when no due date. */
 export function daysUntilDue(
-  dueDate: Date | null | undefined,
+  dueDate: Date | string | null | undefined,
   now = new Date(),
+  timeZone?: string,
 ): number | null {
   if (!dueDate) return null;
-  const startOfToday = startOfLocalDay(now);
-  const dueDay = startOfLocalDay(dueDate);
-  return Math.floor((dueDay.getTime() - startOfToday.getTime()) / 86_400_000);
+  const dueDay = dateOnlyKey(dueDate);
+  const today = timeZone ? zonedDayKey(now, timeZone) : localDayKey(now);
+  return diffCalendarDays(dueDay, today);
 }
 
 /**
@@ -65,8 +68,12 @@ export function daysUntilDue(
  * Upcoming: cubic ease-in over DATE_HORIZON_DAYS (flat far out, steep near due).
  * Overdue: sits at the top of the curve (~83–90).
  */
-export function duePressure(dueDate: Date | null | undefined, now = new Date()): number {
-  const d = daysUntilDue(dueDate, now);
+export function duePressure(
+  dueDate: Date | string | null | undefined,
+  now = new Date(),
+  timeZone?: string,
+): number {
+  const d = daysUntilDue(dueDate, now, timeZone);
   if (d === null) return 0;
 
   if (d >= 0) {
@@ -108,21 +115,23 @@ export function dateBandLabel(band: DateBand): string {
 
 export function urgencyParts(
   priority: TaskPriority,
-  dueDate: Date | null | undefined,
+  dueDate: Date | string | null | undefined,
   now = new Date(),
+  timeZone?: string,
 ) {
   const base = priorityBase(priority);
-  const date = duePressure(dueDate, now);
+  const date = duePressure(dueDate, now, timeZone);
   const total = Math.min(100, base + date);
   return { base, date, total };
 }
 
 export function urgencyScore(
   priority: TaskPriority,
-  dueDate: Date | null | undefined,
+  dueDate: Date | string | null | undefined,
   now = new Date(),
+  timeZone?: string,
 ): number {
-  return urgencyParts(priority, dueDate, now).total;
+  return urgencyParts(priority, dueDate, now, timeZone).total;
 }
 
 export type UrgencyLevel = "critical" | "high" | "medium" | "low" | "calm";

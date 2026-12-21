@@ -9,13 +9,21 @@ import {
   endOfWeek,
   format,
   isSameMonth,
-  parseISO,
   startOfMonth,
   startOfWeek,
   subMonths,
 } from "date-fns";
 import {
+  dateOnlyKey,
+  formatClock,
+  formatDateOnly,
+  shiftInstantToDay,
+  zonedDayKey,
+} from "@/lib/calendar-date";
+import {
+  createContext,
   useActionState,
+  useContext,
   useEffect,
   useMemo,
   useRef,
@@ -60,6 +68,12 @@ export type CalendarBoardEvent = {
   href?: string;
   canMove?: boolean;
 };
+
+const CalendarTimeZone = createContext("UTC");
+
+function useCalendarTimeZone() {
+  return useContext(CalendarTimeZone);
+}
 
 const KIND_META: Record<
   CalendarKind,
@@ -143,6 +157,7 @@ function EventForm({
   onSaved?: () => void;
 }) {
   const router = useRouter();
+  const timeZone = useCalendarTimeZone();
   const formRef = useRef<HTMLFormElement>(null);
   const [allDay, setAllDay] = useState(event?.allDay ?? true);
   const [state, formAction] = useActionState(
@@ -192,9 +207,7 @@ function EventForm({
           name="date"
           type="date"
           required
-          defaultValue={
-            event ? format(parseISO(event.date), "yyyy-MM-dd") : defaultDate
-          }
+          defaultValue={event ? eventDateKey(event, timeZone) : defaultDate}
           className="tide-input mt-1"
         />
       </label>
@@ -217,7 +230,7 @@ function EventForm({
               type="time"
               required
               defaultValue={
-                event?.startAt ? format(parseISO(event.startAt), "HH:mm") : ""
+                event?.startAt ? formatClock(event.startAt, timeZone) : ""
               }
               className="tide-input mt-1"
             />
@@ -229,7 +242,7 @@ function EventForm({
               type="time"
               required
               defaultValue={
-                event?.endAt ? format(parseISO(event.endAt), "HH:mm") : ""
+                event?.endAt ? formatClock(event.endAt, timeZone) : ""
               }
               className="tide-input mt-1"
             />
@@ -293,6 +306,7 @@ function QuickActionForm({
 }
 
 function HiddenEventsPanel({ events }: { events: CalendarBoardEvent[] }) {
+  const timeZone = useCalendarTimeZone();
   return (
     <details className="relative">
       <summary className="tide-btn-secondary cursor-pointer list-none text-sm">
@@ -314,7 +328,7 @@ function HiddenEventsPanel({ events }: { events: CalendarBoardEvent[] }) {
                     {event.title}
                   </p>
                   <p className="mt-0.5 text-xs text-[#0A3D45]/55">
-                    {eventWhen(event)}
+                    {eventWhen(event, timeZone)}
                   </p>
                 </div>
                 <QuickActionForm
@@ -422,17 +436,35 @@ function PersonalFilters({
   );
 }
 
-function eventDateKey(event: CalendarBoardEvent) {
-  return format(parseISO(event.date), "yyyy-MM-dd");
+function eventDateKey(event: CalendarBoardEvent, timeZone: string) {
+  if (!event.allDay && event.startAt) return zonedDayKey(event.startAt, timeZone);
+  return dateOnlyKey(event.date);
 }
 
-function eventWhen(event: CalendarBoardEvent) {
-  const day = format(parseISO(event.date), "EEE, MMM d yyyy");
+function eventWhen(event: CalendarBoardEvent, timeZone: string) {
+  const day = formatDateOnly(eventDateKey(event, timeZone));
   if (event.allDay || !event.startAt || !event.endAt) return `${day} · All day`;
-  return `${day} · ${format(parseISO(event.startAt), "HH:mm")}–${format(
-    parseISO(event.endAt),
-    "HH:mm",
+  return `${day} · ${formatClock(event.startAt, timeZone)}–${formatClock(
+    event.endAt,
+    timeZone,
   )}`;
+}
+
+function shiftEventToDay(
+  event: CalendarBoardEvent,
+  toDay: string,
+  timeZone: string,
+): CalendarBoardEvent {
+  const date = `${toDay}T12:00:00.000Z`;
+  if (event.allDay || !event.startAt || !event.endAt) {
+    return { ...event, date };
+  }
+  return {
+    ...event,
+    date,
+    startAt: shiftInstantToDay(event.startAt, toDay, timeZone)?.toISOString() ?? event.startAt,
+    endAt: shiftInstantToDay(event.endAt, toDay, timeZone)?.toISOString() ?? event.endAt,
+  };
 }
 
 function EventRow({
@@ -448,6 +480,7 @@ function EventRow({
   canEditWorkspace: boolean;
   onToggle: () => void;
 }) {
+  const timeZone = useCalendarTimeZone();
   const [editing, setEditing] = useState(false);
   const canEdit =
     event.kind === "personal" ||
@@ -485,7 +518,7 @@ function EventRow({
             {event.title}
           </span>
           <span className="block text-sm text-[#0A3D45]/60">
-            {eventWhen(event)}
+            {eventWhen(event, timeZone)}
           </span>
         </span>
         <span
@@ -600,6 +633,7 @@ export function CalendarBoard({
   selectedWorkspaceIds,
   showBirthdays,
   workspaces,
+  timeZone,
 }: {
   events: CalendarBoardEvent[];
   hiddenEvents?: CalendarBoardEvent[];
@@ -609,6 +643,7 @@ export function CalendarBoard({
   selectedWorkspaceIds?: string[];
   showBirthdays: boolean;
   workspaces: CalendarWorkspace[];
+  timeZone: string;
 }) {
   const pathname = usePathname();
   const router = useRouter();
@@ -658,24 +693,25 @@ export function CalendarBoard({
   const eventsByDay = useMemo(() => {
     const grouped = new Map<string, CalendarBoardEvent[]>();
     for (const event of visibleEvents) {
-      const key = eventDateKey(event);
+      const key = eventDateKey(event, timeZone);
       grouped.set(key, [...(grouped.get(key) ?? []), event]);
     }
     return grouped;
-  }, [visibleEvents]);
+  }, [visibleEvents, timeZone]);
 
   function moveEvent(eventId: string, toDay: string) {
     const event = localEvents.find((e) => e.id === eventId);
     if (!event || !event.canMove) return;
     if (event.kind === "birthday") return;
-    const fromDay = eventDateKey(event);
+    const fromDay = eventDateKey(event, timeZone);
     if (fromDay === toDay) return;
 
     const prev = localEvents;
-    const nextDate = new Date(`${toDay}T12:00:00`).toISOString();
     setDragError(null);
     setLocalEvents((list) =>
-      list.map((e) => (e.id === eventId ? { ...e, date: nextDate } : e)),
+      list.map((e) =>
+        e.id === eventId ? shiftEventToDay(e, toDay, timeZone) : e,
+      ),
     );
 
     startDndTransition(async () => {
@@ -829,6 +865,7 @@ export function CalendarBoard({
   }
 
   return (
+    <CalendarTimeZone.Provider value={timeZone}>
     <main className="mx-auto max-w-6xl px-4 py-10">
       <div className="flex flex-col justify-between gap-5 lg:flex-row lg:items-end">
         <div>
@@ -1150,7 +1187,7 @@ export function CalendarBoard({
         <section className="mt-8">
           <h2 className="font-[family-name:var(--font-display)] text-2xl text-[#0A3D45]">
             {focusedDate
-              ? format(parseISO(focusedDate), "MMMM d, yyyy")
+              ? formatDateOnly(focusedDate)
               : initialScope === "personal"
                 ? "Your events"
                 : selectedWorkspace?.name ?? "Workspace events"}
@@ -1168,7 +1205,7 @@ export function CalendarBoard({
                   key={event.id}
                   event={event}
                   expanded={expandedId === event.id}
-                  focused={focusedDate === eventDateKey(event)}
+                  focused={focusedDate === eventDateKey(event, timeZone)}
                   canEditWorkspace={Boolean(selectedWorkspace?.canEdit)}
                   onToggle={() =>
                     setExpandedId((current) =>
@@ -1182,5 +1219,6 @@ export function CalendarBoard({
         </section>
       )}
     </main>
+    </CalendarTimeZone.Provider>
   );
 }

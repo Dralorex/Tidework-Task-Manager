@@ -1,5 +1,5 @@
-import { format } from "date-fns";
 import { PageInfoTip } from "@/app/components/page-info-tip";
+import { LocalTime } from "@/app/components/local-time";
 import {
   acceptInviteAction,
   declineInviteAction,
@@ -20,6 +20,7 @@ import { WeeklyDigestPanel } from "@/app/components/weekly-digest-panel";
 import { requireUser } from "@/lib/auth";
 import { prisma } from "@/lib/db";
 import { getRoleActivityUnread } from "@/lib/folder-access";
+import { resolveUserTimeZone } from "@/lib/user-timezone";
 import { buildWeeklyDigest } from "@/lib/weekly-digest";
 
 type NotifMeta = {
@@ -94,6 +95,7 @@ export default async function NotificationsPage() {
     },
   });
 
+  const timeZone = await resolveUserTimeZone(user.timeZone);
   const digestPreview = await buildWeeklyDigest(user.id);
 
   const notifications = await prisma.notification.findMany({
@@ -359,7 +361,10 @@ export default async function NotificationsPage() {
                     <p className="mt-2 font-semibold text-[#0A3D45]">{n.title}</p>
                     <p className="mt-1 text-sm text-[#0A3D45]/75">{n.body}</p>
                     <p className="mt-2 text-xs text-[#0A3D45]/50">
-                      {format(n.createdAt, "MMM d · HH:mm")}
+                      <LocalTime
+                        value={n.createdAt.toISOString()}
+                        timeZone={timeZone}
+                      />
                     </p>
                     {deepLink ? (
                       <AppLink

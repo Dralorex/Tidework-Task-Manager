@@ -5,8 +5,14 @@ import { requireUser } from "@/lib/auth";
 import { prisma } from "@/lib/db";
 import { canEditContent, requireMembership } from "@/lib/permissions";
 import type { ActionResult } from "@/app/actions/auth";
+import {
+  parseDateOnly,
+  shiftInstantToDay,
+  zonedWallTimeToUtc,
+} from "@/lib/calendar-date";
+import { resolveUserTimeZone } from "@/lib/user-timezone";
 
-function parseEventFields(formData: FormData) {
+function parseEventFields(formData: FormData, timeZone: string) {
   const title = String(formData.get("title") ?? "").trim();
   const description = String(formData.get("description") ?? "").trim();
   const dateRaw = String(formData.get("date") ?? "").trim();
@@ -17,8 +23,8 @@ function parseEventFields(formData: FormData) {
   if (!title) return { ok: false as const, error: "Title is required." };
   if (!dateRaw) return { ok: false as const, error: "Pick a date." };
 
-  const day = new Date(`${dateRaw}T12:00:00`);
-  if (Number.isNaN(day.getTime())) return { ok: false as const, error: "Invalid date." };
+  const day = parseDateOnly(dateRaw);
+  if (!day) return { ok: false as const, error: "Invalid date." };
 
   let startAt: Date | null = null;
   let endAt: Date | null = null;
@@ -29,13 +35,9 @@ function parseEventFields(formData: FormData) {
         error: "Set a start and end time, or mark all-day.",
       };
     }
-    startAt = new Date(`${dateRaw}T${startTime}:00`);
-    endAt = new Date(`${dateRaw}T${endTime}:00`);
-    if (
-      Number.isNaN(startAt.getTime()) ||
-      Number.isNaN(endAt.getTime()) ||
-      endAt <= startAt
-    ) {
+    startAt = zonedWallTimeToUtc(dateRaw, startTime, timeZone);
+    endAt = zonedWallTimeToUtc(dateRaw, endTime, timeZone);
+    if (!startAt || !endAt || endAt <= startAt) {
       return { ok: false as const, error: "End time must be after start time." };
     }
   }
@@ -56,7 +58,10 @@ export async function createPersonalEventAction(
   formData: FormData,
 ): Promise<ActionResult> {
   const user = await requireUser();
-  const parsed = parseEventFields(formData);
+  const parsed = parseEventFields(
+    formData,
+    await resolveUserTimeZone(user.timeZone),
+  );
   if (!parsed.ok) return { ok: false, error: parsed.error };
 
   await prisma.personalCalendarEvent.create({
@@ -81,7 +86,10 @@ export async function updatePersonalEventAction(
 ): Promise<ActionResult> {
   const user = await requireUser();
   const eventId = String(formData.get("eventId") ?? "");
-  const parsed = parseEventFields(formData);
+  const parsed = parseEventFields(
+    formData,
+    await resolveUserTimeZone(user.timeZone),
+  );
   if (!parsed.ok) return { ok: false, error: parsed.error };
 
   const event = await prisma.personalCalendarEvent.findFirst({
@@ -152,7 +160,10 @@ export async function createWorkspaceEventAction(
     return { ok: false, error: "Only editors and above can add workspace events." };
   }
 
-  const parsed = parseEventFields(formData);
+  const parsed = parseEventFields(
+    formData,
+    await resolveUserTimeZone(user.timeZone),
+  );
   if (!parsed.ok) return { ok: false, error: parsed.error };
 
   await prisma.workspaceCalendarEvent.create({
@@ -189,7 +200,10 @@ export async function updateWorkspaceEventAction(
     return { ok: false, error: "Only editors and above can edit workspace events." };
   }
 
-  const parsed = parseEventFields(formData);
+  const parsed = parseEventFields(
+    formData,
+    await resolveUserTimeZone(user.timeZone),
+  );
   if (!parsed.ok) return { ok: false, error: parsed.error };
 
   await prisma.workspaceCalendarEvent.update({
@@ -299,9 +313,24 @@ export async function moveCalendarItemAction(
   dateRaw: string,
 ): Promise<ActionResult> {
   const user = await requireUser();
-  const date = new Date(`${dateRaw}T12:00:00`);
-  if (!dateRaw || Number.isNaN(date.getTime())) {
+  const date = parseDateOnly(dateRaw);
+  if (!date) {
     return { ok: false, error: "Invalid date." };
+  }
+  const timeZone = await resolveUserTimeZone(user.timeZone);
+
+  function movedTimes(event: {
+    allDay: boolean;
+    startAt: Date | null;
+    endAt: Date | null;
+  }) {
+    if (event.allDay || !event.startAt || !event.endAt) {
+      return { startAt: event.startAt, endAt: event.endAt };
+    }
+    return {
+      startAt: shiftInstantToDay(event.startAt, dateRaw, timeZone) ?? event.startAt,
+      endAt: shiftInstantToDay(event.endAt, dateRaw, timeZone) ?? event.endAt,
+    };
   }
 
   if (kind === "personal") {
@@ -311,7 +340,7 @@ export async function moveCalendarItemAction(
     if (!event) return { ok: false, error: "Event not found." };
     await prisma.personalCalendarEvent.update({
       where: { id: recordId },
-      data: { date },
+      data: { date, ...movedTimes(event) },
     });
     revalidatePath("/app/calendar");
     return { ok: true };
@@ -328,7 +357,7 @@ export async function moveCalendarItemAction(
     }
     await prisma.workspaceCalendarEvent.update({
       where: { id: recordId },
-      data: { date },
+      data: { date, ...movedTimes(event) },
     });
     revalidatePath("/app/calendar");
     return { ok: true };

@@ -17,6 +17,7 @@ import { syncUserNotificationsThrottled } from "@/lib/notification-sync";
 import { personLabel } from "@/lib/utils";
 import { parseQuickSettings } from "@/lib/quick-settings";
 import { SettingsReturnMemory } from "@/app/components/settings-return-memory";
+import { TimezoneSync } from "@/app/components/timezone-sync";
 
 export default async function AppSectionLayout({
   children,
@@ -66,6 +67,7 @@ export default async function AppSectionLayout({
         <ClearChatOpenOutsideChat />
         <PushNavigateListener />
         <WebPushPrompt />
+        <TimezoneSync />
       </RealtimeProvider>
     </div>
   );

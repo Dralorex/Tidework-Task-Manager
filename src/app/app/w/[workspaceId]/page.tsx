@@ -47,6 +47,8 @@ import {
 } from "@/lib/folder-access";
 import { canEditContent, canManagePeople, isOwnerOnlyAction } from "@/lib/permissions";
 import { compareTasksByUrgency } from "@/lib/urgency";
+import { utcStartOfDay, zonedDayKey } from "@/lib/calendar-date";
+import { resolveUserTimeZone } from "@/lib/user-timezone";
 import { personLabel, searchRelevance } from "@/lib/utils";
 import { parseTagNames } from "@/lib/tags";
 import { TagFilterField } from "@/app/components/tag-filter-field";
@@ -530,7 +532,11 @@ export default async function WorkspacePage({
             workspaceId,
             deletedAt: null,
             ...pulseFolderFilter,
-            dueDate: { lt: now },
+            dueDate: {
+              lt: utcStartOfDay(
+                zonedDayKey(now, await resolveUserTimeZone(user.timeZone)),
+              ),
+            },
             status: { not: "DONE" },
           },
         })

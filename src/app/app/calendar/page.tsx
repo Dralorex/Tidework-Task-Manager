@@ -6,6 +6,7 @@ import {
 import { getCurrentUser } from "@/lib/auth";
 import { prisma } from "@/lib/db";
 import { canEditContent } from "@/lib/permissions";
+import { resolveUserTimeZone } from "@/lib/user-timezone";
 import { personLabel } from "@/lib/utils";
 
 function birthdayDate(birthday: Date) {
@@ -257,6 +258,7 @@ export default async function CalendarPage({
       selectedWorkspaceId={workspaceId}
       selectedWorkspaceIds={selectedWorkspaceIds}
       showBirthdays={user.showBirthdaysOnCalendar}
+      timeZone={await resolveUserTimeZone(user.timeZone)}
       workspaces={memberships.map((membership) => ({
         id: membership.workspaceId,
         name: membership.workspace.name,
