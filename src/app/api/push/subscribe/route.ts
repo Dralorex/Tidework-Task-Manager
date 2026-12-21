@@ -16,7 +16,7 @@ export async function POST(request: Request) {
       {
         ok: false,
         error:
-          "Web push isn’t configured (missing or mismatched VAPID keys). Fix keys in Settings or Vercel.",
+          "Web push isn’t configured (missing or mismatched VAPID keys).",
       },
       { status: 503 },
     );

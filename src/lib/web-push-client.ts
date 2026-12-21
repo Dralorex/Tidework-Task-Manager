@@ -1,6 +1,7 @@
 /** Client-only helpers for Web Push subscribe / iOS Home Screen gating. */
 
 const PROMPT_KEY = "rowgon_web_push_prompt_v1";
+const VAPID_KEY = "rowgon_web_push_vapid_v1";
 
 export type PushPromptPref =
   | { status: "never" }
@@ -151,7 +152,46 @@ export async function subscribeWebPush(): Promise<
     };
   }
   writePushPromptPref(null);
+  try {
+    localStorage.setItem(VAPID_KEY, vapid.publicKey);
+  } catch {
+    /* private mode */
+  }
   return { ok: true };
+}
+
+/**
+ * Existing device subscriptions are bound to the public key they were created
+ * with. After a key rotation, subscribe again with the current key.
+ */
+export async function resubscribeIfPushKeyChanged(): Promise<void> {
+  if (!("serviceWorker" in navigator) || !("PushManager" in window)) return;
+  if (typeof Notification === "undefined" || Notification.permission !== "granted") {
+    return;
+  }
+  try {
+    const reg = await navigator.serviceWorker.getRegistration("/");
+    const sub = await reg?.pushManager.getSubscription();
+    if (!sub) return;
+    const vapidRes = await fetch("/api/push/vapid-public", {
+      credentials: "same-origin",
+    });
+    const vapid = (await vapidRes.json()) as {
+      configured?: boolean;
+      publicKey?: string | null;
+    };
+    if (!vapid.configured || !vapid.publicKey) return;
+    let previous = "";
+    try {
+      previous = localStorage.getItem(VAPID_KEY) ?? "";
+    } catch {
+      previous = "";
+    }
+    if (previous && previous === vapid.publicKey) return;
+    await subscribeWebPush();
+  } catch {
+    /* leave the current subscription alone if the check fails */
+  }
 }
 
 export async function unsubscribeWebPush(): Promise<void> {

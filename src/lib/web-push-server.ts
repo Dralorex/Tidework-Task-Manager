@@ -312,6 +312,7 @@ export async function saveWebPushVapidConfig(input: {
     };
   }
 
+  const previous = await resolveVapidCreds();
   await prisma.webPushVapidConfig.upsert({
     where: { id: "default" },
     create: {
@@ -329,5 +330,33 @@ export async function saveWebPushVapidConfig(input: {
     },
   });
   resetWebPushVapidCache();
+  // Browser subscriptions are bound to the public key they were created with.
+  if (!previous || previous.publicKey !== publicKey) {
+    await prisma.webPushSubscription.deleteMany({});
+  }
   return { ok: true };
+}
+
+/**
+ * Replace the current pair with a fresh one and drop saved device
+ * subscriptions so each device re-subscribes with the new public key.
+ * The private key stays on the server.
+ */
+export async function rotateWebPushVapidConfig(updatedById: string): Promise<
+  | { ok: true; publicKey: string; subscriptionsCleared: number }
+  | { ok: false; error: string }
+> {
+  const generated = webpush.generateVAPIDKeys();
+  const subscriptionsCleared = await prisma.webPushSubscription.count();
+  const saved = await saveWebPushVapidConfig({
+    publicKey: generated.publicKey,
+    privateKey: generated.privateKey,
+    updatedById,
+  });
+  if (!saved.ok) return saved;
+  return {
+    ok: true,
+    publicKey: generated.publicKey,
+    subscriptionsCleared,
+  };
 }
