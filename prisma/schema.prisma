@@ -355,9 +355,13 @@ model MembershipRole {
 
 /** Required custom roles for a folder. Empty = open to everyone (same as “All”). */
 model FolderRole {
-  id       String @id @default(cuid())
+  id       String  @id @default(cuid())
   folderId String
   roleId   String
+  canView   Boolean @default(true)
+  canClaim  Boolean @default(true)
+  canReview Boolean @default(false)
+  canAdmin  Boolean @default(false)
 
   folder Folder        @relation(fields: [folderId], references: [id], onDelete: Cascade)
   role   WorkspaceRole @relation(fields: [roleId], references: [id], onDelete: Cascade)

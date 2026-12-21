@@ -19,7 +19,7 @@ import { RoleActivityNotices } from "@/app/components/role-activity-notices";
 import { WeeklyDigestPanel } from "@/app/components/weekly-digest-panel";
 import { requireUser } from "@/lib/auth";
 import { prisma } from "@/lib/db";
-import { getRoleActivityUnread } from "@/lib/folder-access";
+import { getRoleActivityUnread, viewerCanSeeFolder } from "@/lib/folder-access";
 import { resolveUserTimeZone } from "@/lib/user-timezone";
 import { buildWeeklyDigest } from "@/lib/weekly-digest";
 
@@ -100,7 +100,7 @@ export default async function NotificationsPage() {
   const timeZone = await resolveUserTimeZone(user.timeZone);
   const digestPreview = await buildWeeklyDigest(user.id);
 
-  const notifications = await prisma.notification.findMany({
+  const notificationRows = await prisma.notification.findMany({
     where: {
       userId: user.id,
       type: { notIn: ["CHAT_MESSAGE", "DM_REQUEST"] },
@@ -108,6 +108,34 @@ export default async function NotificationsPage() {
     orderBy: { createdAt: "desc" },
     take: 50,
   });
+  const notifications: typeof notificationRows = [];
+  for (const notification of notificationRows) {
+    const meta = parseMeta(notification.meta);
+    if (meta.workspaceId && meta.folderId) {
+      const allowed = await viewerCanSeeFolder({
+        userId: user.id,
+        workspaceId: meta.workspaceId,
+        folderId: meta.folderId,
+      });
+      if (!allowed) continue;
+    } else if (meta.taskId) {
+      const task = await prisma.task.findFirst({
+        where: { id: meta.taskId, deletedAt: null },
+        select: { workspaceId: true, folderId: true },
+      });
+      if (
+        task &&
+        !(await viewerCanSeeFolder({
+          userId: user.id,
+          workspaceId: task.workspaceId,
+          folderId: task.folderId,
+        }))
+      ) {
+        continue;
+      }
+    }
+    notifications.push(notification);
+  }
 
   const hasUnread = notifications.some((n) => !n.read);
 

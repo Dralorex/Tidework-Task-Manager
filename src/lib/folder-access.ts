@@ -1,139 +1,39 @@
 import type { Role } from "@/generated/prisma/client";
 import { prisma } from "@/lib/db";
-import { canManagePeople } from "@/lib/permissions";
+import {
+  accessibleFolderIds,
+  canAccessFolder,
+  canFolderPermission,
+  toFolderAccessRow,
+  type FolderAccessRow,
+  type FolderPermission,
+} from "@/lib/folder-permissions";
 
-export type FolderAccessRow = {
-  id: string;
-  parentId: string | null;
-  name: string;
-  requiredRoleIds: string[];
-  /** Hide from unauthorized members instead of showing locked. */
-  hideFromUnauthorized: boolean;
-  /** Always show in the tree; overrides hide rules. Does not grant access. */
-  alwaysVisible: boolean;
-  /** Anyone may open this folder even when roles are set. */
-  alwaysAccessible: boolean;
-  /** True when any required role has hideFolders enabled. */
-  roleHidesFolder: boolean;
-};
+export {
+  accessibleFolderIds,
+  buildFolderVisibility,
+  canAccessFolder,
+  canFolderPermission,
+  folderIsOpen,
+  taskVisibleInSearch,
+  toFolderAccessRow,
+  userMatchesFolderRoles,
+  visibleFolderTaskCount,
+  type FolderAccessRow,
+  type FolderGrant,
+  type FolderPermission,
+  type FolderVisibility,
+  type FolderVisibilityOpts,
+} from "@/lib/folder-permissions";
 
-export type FolderVisibility = {
-  id: string;
-  parentId: string | null;
-  name: string;
-  requiredRoleIds: string[];
-  hideFromUnauthorized: boolean;
-  alwaysVisible: boolean;
-  alwaysAccessible: boolean;
-  roleHidesFolder: boolean;
-  /** User may open this folder and see its contents. */
-  canAccess: boolean;
-  /** User may see this folder in the tree (locked or open). */
-  visible: boolean;
-  locked: boolean;
-};
-
-export type FolderVisibilityOpts = {
-  /** Membership.role — Owner/Admin always see and access. */
-  membershipRole?: Role | null;
-  /** Role ids that have hideFolders=true (workspace-wide). */
-  hideFolderRoleIds?: ReadonlySet<string>;
-};
-
-/** Empty required roles (or explicit All) → open to everyone. */
-export function folderIsOpen(requiredRoleIds: string[]) {
-  return requiredRoleIds.length === 0;
-}
-
-export function userMatchesFolderRoles(
-  userRoleIds: ReadonlySet<string>,
-  requiredRoleIds: string[],
-) {
-  if (folderIsOpen(requiredRoleIds)) return true;
-  return requiredRoleIds.some((id) => userRoleIds.has(id));
-}
-
-function isPrivilegedViewer(membershipRole?: Role | null) {
-  return Boolean(membershipRole && canManagePeople(membershipRole));
-}
-
-/**
- * Access requires matching roles on this folder AND every ancestor,
- * unless a folder is marked alwaysAccessible (skips that folder’s role gate).
- * Owner/Admin bypass role gates.
- */
-export function canAccessFolder(
-  folderId: string,
-  foldersById: Map<string, FolderAccessRow>,
-  userRoleIds: ReadonlySet<string>,
-  opts: FolderVisibilityOpts = {},
-): boolean {
-  if (isPrivilegedViewer(opts.membershipRole)) {
-    return Boolean(foldersById.get(folderId));
-  }
-
-  let current: FolderAccessRow | undefined = foldersById.get(folderId);
-  const seen = new Set<string>();
-  while (current) {
-    if (seen.has(current.id)) break;
-    seen.add(current.id);
-    if (
-      !current.alwaysAccessible &&
-      !userMatchesFolderRoles(userRoleIds, current.requiredRoleIds)
-    ) {
-      return false;
-    }
-    current = current.parentId
-      ? foldersById.get(current.parentId)
-      : undefined;
-  }
-  return Boolean(foldersById.get(folderId));
-}
-
-function shouldHideUnauthorized(folder: FolderAccessRow): boolean {
-  if (folder.alwaysAccessible) return false;
-  if (folder.alwaysVisible) return false;
-  return folder.hideFromUnauthorized || folder.roleHidesFolder;
-}
-
-/**
- * Visibility:
- * - Owner/Admin see everything they can reach (parents ok).
- * - alwaysAccessible grants open access despite roles (and keeps the folder visible).
- * - alwaysVisible forces show even when hide rules apply (still locked if no access).
- * - hideFromUnauthorized or required-role hideFolders → omit unauthorized folders.
- * - Otherwise locked folders remain visible; descendants of inaccessible parents do not.
- */
-export function buildFolderVisibility(
-  folders: FolderAccessRow[],
-  userRoleIds: ReadonlySet<string>,
-  opts: FolderVisibilityOpts = {},
-): FolderVisibility[] {
-  const byId = new Map(folders.map((f) => [f.id, f]));
-  const privileged = isPrivilegedViewer(opts.membershipRole);
-  const result: FolderVisibility[] = [];
-
-  for (const folder of folders) {
-    const parentsOk = folder.parentId
-      ? canAccessFolder(folder.parentId, byId, userRoleIds, opts)
-      : true;
-    if (!parentsOk) continue;
-
-    const canAccess = canAccessFolder(folder.id, byId, userRoleIds, opts);
-    if (!canAccess && !privileged && shouldHideUnauthorized(folder)) {
-      continue;
-    }
-
-    result.push({
-      ...folder,
-      canAccess,
-      visible: true,
-      locked: !canAccess,
-    });
-  }
-
-  return result;
-}
+const folderRoleSelect = {
+  roleId: true,
+  canView: true,
+  canClaim: true,
+  canReview: true,
+  canAdmin: true,
+  role: { select: { hideFolders: true } },
+} as const;
 
 export async function loadFolderAccessRows(
   workspaceId: string,
@@ -143,23 +43,11 @@ export async function loadFolderAccessRows(
     orderBy: { name: "asc" },
     include: {
       requiredRoles: {
-        select: {
-          roleId: true,
-          role: { select: { hideFolders: true } },
-        },
+        select: folderRoleSelect,
       },
     },
   });
-  return folders.map((f) => ({
-    id: f.id,
-    parentId: f.parentId,
-    name: f.name,
-    requiredRoleIds: f.requiredRoles.map((r) => r.roleId),
-    hideFromUnauthorized: f.hideFromUnauthorized,
-    alwaysVisible: f.alwaysVisible,
-    alwaysAccessible: f.alwaysAccessible,
-    roleHidesFolder: f.requiredRoles.some((r) => r.role.hideFolders),
-  }));
+  return folders.map((folder) => toFolderAccessRow(folder));
 }
 
 export async function loadUserCustomRoleIds(
@@ -172,12 +60,17 @@ export async function loadUserCustomRoleIds(
   return new Set(rows.map((r) => r.roleId));
 }
 
-export async function assertCanAccessFolder(opts: {
+export async function loadMembershipFolderAccess(opts: {
   workspaceId: string;
-  folderId: string;
   membershipId: string;
   membershipRole?: Role | null;
-}): Promise<{ ok: true } | { ok: false; error: string }> {
+}): Promise<{
+  folders: FolderAccessRow[];
+  byId: Map<string, FolderAccessRow>;
+  userRoleIds: Set<string>;
+  membershipRole: Role | null;
+  accessibleFolderIds: Set<string>;
+}> {
   const membershipRole =
     opts.membershipRole ??
     (
@@ -187,21 +80,136 @@ export async function assertCanAccessFolder(opts: {
       })
     )?.role ??
     null;
-
   const [folders, userRoleIds] = await Promise.all([
     loadFolderAccessRows(opts.workspaceId),
     loadUserCustomRoleIds(opts.membershipId),
   ]);
-  const byId = new Map(folders.map((f) => [f.id, f]));
-  if (!byId.has(opts.folderId)) {
+  const byId = new Map(folders.map((folder) => [folder.id, folder]));
+  return {
+    folders,
+    byId,
+    userRoleIds,
+    membershipRole,
+    accessibleFolderIds: accessibleFolderIds(folders, userRoleIds, {
+      membershipRole,
+    }),
+  };
+}
+
+export async function assertCanAccessFolder(opts: {
+  workspaceId: string;
+  folderId: string;
+  membershipId: string;
+  membershipRole?: Role | null;
+}): Promise<{ ok: true } | { ok: false; error: string }> {
+  return assertFolderPermission({ ...opts, permission: "view" });
+}
+
+export async function assertFolderPermission(opts: {
+  workspaceId: string;
+  folderId: string;
+  membershipId: string;
+  membershipRole?: Role | null;
+  permission: FolderPermission;
+}): Promise<{ ok: true } | { ok: false; error: string }> {
+  const access = await loadMembershipFolderAccess(opts);
+  if (!access.byId.has(opts.folderId)) {
     return { ok: false, error: "Folder not found." };
   }
   if (
-    !canAccessFolder(opts.folderId, byId, userRoleIds, { membershipRole })
+    !canFolderPermission(
+      opts.folderId,
+      access.byId,
+      access.userRoleIds,
+      opts.permission,
+      { membershipRole: access.membershipRole },
+    )
   ) {
-    return { ok: false, error: "You don’t have access to this folder." };
+    const error =
+      opts.permission === "claim"
+        ? "You can’t claim tasks in this folder."
+        : opts.permission === "review"
+          ? "You can’t review tasks in this folder."
+          : opts.permission === "admin"
+            ? "You can’t manage this folder."
+            : "You don’t have access to this folder.";
+    return { ok: false, error };
   }
   return { ok: true };
+}
+
+export async function filterTasksByFolderPermission<
+  T extends { workspaceId: string; folderId: string },
+>(
+  userId: string,
+  tasks: T[],
+  permission: FolderPermission = "view",
+): Promise<T[]> {
+  if (tasks.length === 0) return tasks;
+  const workspaceIds = [...new Set(tasks.map((task) => task.workspaceId))];
+  const memberships = await prisma.membership.findMany({
+    where: { userId, workspaceId: { in: workspaceIds } },
+    select: { id: true, workspaceId: true, role: true },
+  });
+  const allowed = new Map<string, Set<string>>();
+  await Promise.all(
+    memberships.map(async (membership) => {
+      const access = await loadMembershipFolderAccess({
+        workspaceId: membership.workspaceId,
+        membershipId: membership.id,
+        membershipRole: membership.role,
+      });
+      const ids = new Set<string>();
+      for (const folderId of access.byId.keys()) {
+        if (
+          canFolderPermission(
+            folderId,
+            access.byId,
+            access.userRoleIds,
+            permission,
+            { membershipRole: membership.role },
+          )
+        ) {
+          ids.add(folderId);
+        }
+      }
+      allowed.set(membership.workspaceId, ids);
+    }),
+  );
+  return tasks.filter((task) =>
+    allowed.get(task.workspaceId)?.has(task.folderId),
+  );
+}
+
+export async function filterTasksByFolderView<
+  T extends { workspaceId: string; folderId: string },
+>(userId: string, tasks: T[]): Promise<T[]> {
+  return filterTasksByFolderPermission(userId, tasks, "view");
+}
+
+export async function viewerCanSeeFolder(opts: {
+  userId: string;
+  workspaceId: string;
+  folderId: string;
+}): Promise<boolean> {
+  const membership = await prisma.membership.findUnique({
+    where: {
+      workspaceId_userId: {
+        workspaceId: opts.workspaceId,
+        userId: opts.userId,
+      },
+    },
+    select: { id: true, role: true },
+  });
+  if (!membership) return false;
+  const access = await loadMembershipFolderAccess({
+    workspaceId: opts.workspaceId,
+    membershipId: membership.id,
+    membershipRole: membership.role,
+  });
+  return canAccessFolder(opts.folderId, access.byId, access.userRoleIds, {
+    membershipRole: membership.role,
+  });
 }
 
 export type RoleActivityUnread = {
@@ -212,7 +220,7 @@ export type RoleActivityUnread = {
 
 /**
  * Per-user, per-role unread task counts: tasks created after lastSeenAt
- * in folders that list this role as required.
+ * in folders that list this role as required and that the member can view.
  */
 export async function getRoleActivityUnread(
   userId: string,
@@ -221,26 +229,44 @@ export async function getRoleActivityUnread(
 ): Promise<RoleActivityUnread[]> {
   if (userRoleIds.size === 0) return [];
 
-  const roles = await prisma.workspaceRole.findMany({
-    where: {
-      workspaceId,
-      id: { in: [...userRoleIds] },
-    },
-    include: {
-      folders: { select: { folderId: true } },
-      seenBy: {
-        where: { userId },
-        select: { lastSeenAt: true },
-        take: 1,
-      },
-    },
-    orderBy: { name: "asc" },
+  const membership = await prisma.membership.findUnique({
+    where: { workspaceId_userId: { workspaceId, userId } },
+    select: { id: true, role: true },
   });
+  if (!membership) return [];
+
+  const [roles, access] = await Promise.all([
+    prisma.workspaceRole.findMany({
+      where: {
+        workspaceId,
+        id: { in: [...userRoleIds] },
+      },
+      include: {
+        folders: { select: { folderId: true, canView: true } },
+        seenBy: {
+          where: { userId },
+          select: { lastSeenAt: true },
+          take: 1,
+        },
+      },
+      orderBy: { name: "asc" },
+    }),
+    loadMembershipFolderAccess({
+      workspaceId,
+      membershipId: membership.id,
+      membershipRole: membership.role,
+    }),
+  ]);
 
   const results: RoleActivityUnread[] = [];
 
   for (const role of roles) {
-    const folderIds = role.folders.map((f) => f.folderId);
+    const folderIds = role.folders
+      .filter(
+        (folder) =>
+          folder.canView && access.accessibleFolderIds.has(folder.folderId),
+      )
+      .map((folder) => folder.folderId);
     if (folderIds.length === 0) continue;
 
     const lastSeenAt = role.seenBy[0]?.lastSeenAt ?? new Date(0);
@@ -250,7 +276,6 @@ export async function getRoleActivityUnread(
         folderId: { in: folderIds },
         createdAt: { gt: lastSeenAt },
         deletedAt: null,
-        // Don't count tasks the user created themselves as "new for them".
         createdById: { not: userId },
       },
     });

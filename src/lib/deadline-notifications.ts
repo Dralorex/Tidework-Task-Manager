@@ -5,6 +5,7 @@ import {
   duePressure,
 } from "@/lib/urgency";
 import { prisma } from "@/lib/db";
+import { filterTasksByFolderView } from "@/lib/folder-access";
 import { resolveUserTimeZone } from "@/lib/user-timezone";
 import { zonedDayKey, zonedWallTimeToUtc } from "@/lib/calendar-date";
 
@@ -24,21 +25,24 @@ export async function syncDeadlineNotifications(userId: string) {
     zonedWallTimeToUtc(zonedDayKey(now, timeZone), "00:00", timeZone) ??
     new Date(now.getFullYear(), now.getMonth(), now.getDate());
 
-  const tasks = await prisma.task.findMany({
-    where: {
-      assigneeId: userId,
-      dueDate: { not: null },
-      status: { in: ["CLAIMED", "IN_REVIEW", "OPEN"] },
-      deletedAt: null,
-    },
-    select: {
-      id: true,
-      name: true,
-      dueDate: true,
-      workspaceId: true,
-      folderId: true,
-    },
-  });
+  const tasks = await filterTasksByFolderView(
+    userId,
+    await prisma.task.findMany({
+      where: {
+        assigneeId: userId,
+        dueDate: { not: null },
+        status: { in: ["CLAIMED", "IN_REVIEW", "OPEN"] },
+        deletedAt: null,
+      },
+      select: {
+        id: true,
+        name: true,
+        dueDate: true,
+        workspaceId: true,
+        folderId: true,
+      },
+    }),
+  );
 
   const urgent = tasks.filter(
     (t) =>

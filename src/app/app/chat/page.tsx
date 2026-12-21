@@ -16,6 +16,7 @@ import { requireUser } from "@/lib/auth";
 import { prisma } from "@/lib/db";
 import { canManagePeople } from "@/lib/permissions";
 import { parseTaskLinkIds, toTaskOption } from "@/lib/task-links";
+import { filterTasksByFolderView } from "@/lib/folder-access";
 import { syncSideChatMembers, userCanSeeSideChat } from "@/lib/side-chats";
 import { personLabel, type UserLabel } from "@/lib/utils";
 
@@ -241,7 +242,8 @@ export default async function ChatPage({
     ...new Set(threadMessages.flatMap((m) => parseTaskLinkIds(m.body))),
   ];
 
-  const tasksForPicker =
+  const tasksForPicker = await filterTasksByFolderView(
+    userId,
     workspaceIdsForTasks.length > 0
       ? await prisma.task.findMany({
           where: {
@@ -252,15 +254,18 @@ export default async function ChatPage({
           orderBy: { updatedAt: "desc" },
           take: 80,
         })
-      : [];
+      : [],
+  );
 
-  const linkedTasks =
+  const linkedTasks = await filterTasksByFolderView(
+    userId,
     linkedTaskIds.length > 0
       ? await prisma.task.findMany({
           where: { id: { in: linkedTaskIds }, deletedAt: null },
           include: { workspace: { select: { name: true } }, folder: true },
         })
-      : [];
+      : [],
+  );
 
   const taskOptions = tasksForPicker.map(toTaskOption);
   const taskMap = Object.fromEntries(

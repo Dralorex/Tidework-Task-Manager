@@ -1,0 +1,290 @@
+import type { Role } from "@/generated/prisma/client";
+
+function canManagePeople(role: Role) {
+  return role === "OWNER" || role === "ADMIN";
+}
+
+function canEditContent(role: Role) {
+  return role === "OWNER" || role === "ADMIN" || role === "EDITOR";
+}
+
+export type FolderPermission = "view" | "claim" | "review" | "admin";
+
+export type FolderGrant = {
+  roleId: string;
+  canView: boolean;
+  canClaim: boolean;
+  canReview: boolean;
+  canAdmin: boolean;
+};
+
+export type FolderAccessRow = {
+  id: string;
+  parentId: string | null;
+  name: string;
+  requiredRoleIds: string[];
+  /** Per-role view / claim / review / admin. Empty means the folder is open. */
+  grants: FolderGrant[];
+  /** Hide from unauthorized members instead of showing locked. */
+  hideFromUnauthorized: boolean;
+  /** Always show in the tree; overrides hide rules. Does not grant access. */
+  alwaysVisible: boolean;
+  /** Anyone may open this folder even when roles are set. */
+  alwaysAccessible: boolean;
+  /** True when any required role has hideFolders enabled. */
+  roleHidesFolder: boolean;
+};
+
+export type FolderVisibility = FolderAccessRow & {
+  /** User may open this folder and see its contents. */
+  canAccess: boolean;
+  /** User may see this folder in the tree (locked or open). */
+  visible: boolean;
+  locked: boolean;
+};
+
+export type FolderVisibilityOpts = {
+  /** Membership.role — Owner/Admin always see and access. */
+  membershipRole?: Role | null;
+  /** Role ids that have hideFolders=true (workspace-wide). */
+  hideFolderRoleIds?: ReadonlySet<string>;
+};
+
+export const OPEN_FOLDER_GRANT = {
+  canView: true,
+  canClaim: true,
+  canReview: false,
+  canAdmin: false,
+} as const;
+
+type FolderRoleSource = {
+  roleId: string;
+  canView?: boolean | null;
+  canClaim?: boolean | null;
+  canReview?: boolean | null;
+  canAdmin?: boolean | null;
+  role?: { hideFolders: boolean } | null;
+};
+
+export function toFolderAccessRow(folder: {
+  id: string;
+  parentId: string | null;
+  name: string;
+  hideFromUnauthorized: boolean;
+  alwaysVisible: boolean;
+  alwaysAccessible: boolean;
+  requiredRoles: FolderRoleSource[];
+}): FolderAccessRow {
+  const grants = folder.requiredRoles.map((row) => ({
+    roleId: row.roleId,
+    canView: row.canView ?? true,
+    canClaim: row.canClaim ?? true,
+    canReview: row.canReview ?? false,
+    canAdmin: row.canAdmin ?? false,
+  }));
+  return {
+    id: folder.id,
+    parentId: folder.parentId,
+    name: folder.name,
+    grants,
+    requiredRoleIds: grants.filter((grant) => grant.canView).map((grant) => grant.roleId),
+    hideFromUnauthorized: folder.hideFromUnauthorized,
+    alwaysVisible: folder.alwaysVisible,
+    alwaysAccessible: folder.alwaysAccessible,
+    roleHidesFolder: folder.requiredRoles.some((row) => row.role?.hideFolders),
+  };
+}
+
+/** Empty grants (or explicit All) → open to everyone. */
+export function folderIsOpen(folder: Pick<FolderAccessRow, "grants" | "requiredRoleIds">) {
+  if (folder.grants) return folder.grants.length === 0;
+  return folder.requiredRoleIds.length === 0;
+}
+
+function grantsOf(folder: FolderAccessRow): FolderGrant[] {
+  if (folder.grants) return folder.grants;
+  return folder.requiredRoleIds.map((roleId) => ({
+    roleId,
+    ...OPEN_FOLDER_GRANT,
+  }));
+}
+
+export function userMatchesFolderRoles(
+  userRoleIds: ReadonlySet<string>,
+  requiredRoleIds: string[],
+) {
+  if (requiredRoleIds.length === 0) return true;
+  return requiredRoleIds.some((id) => userRoleIds.has(id));
+}
+
+function matchingGrant(
+  folder: FolderAccessRow,
+  userRoleIds: ReadonlySet<string>,
+  flag: keyof Omit<FolderGrant, "roleId">,
+) {
+  return grantsOf(folder).some(
+    (grant) => userRoleIds.has(grant.roleId) && grant[flag],
+  );
+}
+
+function isPrivilegedViewer(membershipRole?: Role | null) {
+  return Boolean(membershipRole && canManagePeople(membershipRole));
+}
+
+function folderAllowsView(
+  folder: FolderAccessRow,
+  userRoleIds: ReadonlySet<string>,
+) {
+  if (folder.alwaysAccessible) return true;
+  if (folderIsOpen(folder)) return true;
+  return matchingGrant(folder, userRoleIds, "canView");
+}
+
+/**
+ * Access requires view on this folder AND every ancestor,
+ * unless a folder is marked alwaysAccessible (skips that folder’s role gate).
+ * Owner/Admin bypass role gates.
+ */
+export function canAccessFolder(
+  folderId: string,
+  foldersById: Map<string, FolderAccessRow>,
+  userRoleIds: ReadonlySet<string>,
+  opts: FolderVisibilityOpts = {},
+): boolean {
+  if (isPrivilegedViewer(opts.membershipRole)) {
+    return Boolean(foldersById.get(folderId));
+  }
+
+  let current: FolderAccessRow | undefined = foldersById.get(folderId);
+  const seen = new Set<string>();
+  while (current) {
+    if (seen.has(current.id)) break;
+    seen.add(current.id);
+    if (!folderAllowsView(current, userRoleIds)) return false;
+    current = current.parentId
+      ? foldersById.get(current.parentId)
+      : undefined;
+  }
+  return Boolean(foldersById.get(folderId));
+}
+
+export function canFolderPermission(
+  folderId: string,
+  foldersById: Map<string, FolderAccessRow>,
+  userRoleIds: ReadonlySet<string>,
+  permission: FolderPermission,
+  opts: FolderVisibilityOpts = {},
+): boolean {
+  if (!canAccessFolder(folderId, foldersById, userRoleIds, opts)) return false;
+  if (permission === "view") return true;
+  if (isPrivilegedViewer(opts.membershipRole)) return true;
+
+  const folder = foldersById.get(folderId);
+  if (!folder) return false;
+
+  if (permission === "claim") {
+    if (folder.alwaysAccessible || folderIsOpen(folder)) return true;
+    return matchingGrant(folder, userRoleIds, "canClaim");
+  }
+
+  if (permission === "review") {
+    if (matchingGrant(folder, userRoleIds, "canReview")) return true;
+    return Boolean(opts.membershipRole && canEditContent(opts.membershipRole));
+  }
+
+  if (matchingGrant(folder, userRoleIds, "canAdmin")) return true;
+  return Boolean(opts.membershipRole && canEditContent(opts.membershipRole));
+}
+
+function shouldHideUnauthorized(folder: FolderAccessRow): boolean {
+  if (folder.alwaysAccessible) return false;
+  if (folder.alwaysVisible) return false;
+  // No view means the folder and its tasks stay out of the tree.
+  return true;
+}
+
+/**
+ * Visibility:
+ * - Owner/Admin see everything they can reach (parents ok).
+ * - alwaysAccessible grants open access despite roles (and keeps the folder visible).
+ * - alwaysVisible forces show even when the member cannot view (still locked).
+ * - Otherwise a folder the member cannot view is omitted, along with its descendants.
+ */
+export function buildFolderVisibility(
+  folders: FolderAccessRow[],
+  userRoleIds: ReadonlySet<string>,
+  opts: FolderVisibilityOpts = {},
+): FolderVisibility[] {
+  const byId = new Map(folders.map((f) => [f.id, f]));
+  const privileged = isPrivilegedViewer(opts.membershipRole);
+  const result: FolderVisibility[] = [];
+
+  for (const folder of folders) {
+    const parentsOk = folder.parentId
+      ? canAccessFolder(folder.parentId, byId, userRoleIds, opts)
+      : true;
+    if (!parentsOk) continue;
+
+    const canAccess = canAccessFolder(folder.id, byId, userRoleIds, opts);
+    if (!canAccess && !privileged && shouldHideUnauthorized(folder)) {
+      continue;
+    }
+
+    result.push({
+      ...folder,
+      canAccess,
+      visible: true,
+      locked: !canAccess,
+    });
+  }
+
+  return result;
+}
+
+export function accessibleFolderIds(
+  folders: FolderAccessRow[],
+  userRoleIds: ReadonlySet<string>,
+  opts: FolderVisibilityOpts = {},
+): Set<string> {
+  return new Set(
+    buildFolderVisibility(folders, userRoleIds, opts)
+      .filter((folder) => folder.canAccess)
+      .map((folder) => folder.id),
+  );
+}
+
+/** Direct counts plus descendants, limited to folders the viewer may open. */
+export function visibleFolderTaskCount(
+  folderId: string,
+  folders: { id: string; parentId: string | null }[],
+  directCounts: Map<string, number>,
+  accessible: ReadonlySet<string>,
+): number {
+  if (!accessible.has(folderId)) return 0;
+  const children = new Map<string, string[]>();
+  for (const folder of folders) {
+    if (!folder.parentId) continue;
+    const list = children.get(folder.parentId) ?? [];
+    list.push(folder.id);
+    children.set(folder.parentId, list);
+  }
+  const walk = (id: string): number => {
+    if (!accessible.has(id)) return 0;
+    let total = directCounts.get(id) ?? 0;
+    for (const childId of children.get(id) ?? []) total += walk(childId);
+    return total;
+  };
+  return walk(folderId);
+}
+
+export function taskVisibleInSearch(opts: {
+  folderId: string;
+  accessibleFolderIds: ReadonlySet<string>;
+  query: string;
+  haystack: string;
+}): boolean {
+  if (!opts.accessibleFolderIds.has(opts.folderId)) return false;
+  const q = opts.query.trim().toLowerCase();
+  if (!q) return true;
+  return opts.haystack.toLowerCase().includes(q);
+}

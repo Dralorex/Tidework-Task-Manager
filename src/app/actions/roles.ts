@@ -9,6 +9,10 @@ import { markWorkspaceActivity } from "@/lib/workspace-activity";
 
 import { canManagePeople, requireMembership } from "@/lib/permissions";
 import { assertCanCreateCustomRole } from "@/lib/entitlements";
+import { cookies } from "next/headers";
+import { redirect } from "next/navigation";
+import { OPEN_FOLDER_GRANT } from "@/lib/folder-permissions";
+import { FOLDER_PREVIEW_COOKIE } from "@/lib/folder-preview";
 
 function touched(workspaceId: string) {
   revalidatePath(`/app/w/${workspaceId}`);
@@ -131,7 +135,15 @@ export async function setFolderRolesAction(
   const workspaceId = String(formData.get("workspaceId") ?? "");
   const folderId = String(formData.get("folderId") ?? "");
   const membership = await requireMembership(workspaceId, user.id);
-  if (!canManagePeople(membership.role)) {
+  const { assertFolderPermission } = await import("@/lib/folder-access");
+  const folderAdmin = await assertFolderPermission({
+    workspaceId,
+    folderId,
+    membershipId: membership.id,
+    membershipRole: membership.role,
+    permission: "admin",
+  });
+  if (!canManagePeople(membership.role) && !folderAdmin.ok) {
     return { ok: false, error: "Only admins can set folder roles." };
   }
 
@@ -157,13 +169,27 @@ export async function setFolderRolesAction(
         })
       : [];
   const validIds = validRoles.map((r) => r.id);
+  const existingGrants = await prisma.folderRole.findMany({
+    where: { folderId },
+  });
+  const existingByRole = new Map(existingGrants.map((row) => [row.roleId, row]));
 
   await prisma.$transaction([
     prisma.folderRole.deleteMany({ where: { folderId } }),
     ...(validIds.length > 0
       ? [
           prisma.folderRole.createMany({
-            data: validIds.map((roleId) => ({ folderId, roleId })),
+            data: validIds.map((roleId) => {
+              const previous = existingByRole.get(roleId);
+              return {
+                folderId,
+                roleId,
+                canView: previous?.canView ?? true,
+                canClaim: previous?.canClaim ?? true,
+                canReview: previous?.canReview ?? false,
+                canAdmin: previous?.canAdmin ?? false,
+              };
+            }),
           }),
         ]
       : []),
@@ -211,6 +237,157 @@ export async function setWorkspaceRoleHideFoldersAction(
 
   touched(workspaceId);
   return { ok: true };
+}
+
+function flag(formData: FormData, name: string) {
+  return String(formData.get(name) ?? "0") === "1";
+}
+
+export async function setFolderRolePermissionsAction(
+  _prev: ActionResult | null,
+  formData: FormData,
+): Promise<ActionResult> {
+  const user = await requireUser();
+  const workspaceId = String(formData.get("workspaceId") ?? "");
+  const folderId = String(formData.get("folderId") ?? "");
+  const roleId = String(formData.get("roleId") ?? "");
+  const membership = await requireMembership(workspaceId, user.id);
+  if (!canManagePeople(membership.role)) {
+    return { ok: false, error: "Only admins can set folder permissions." };
+  }
+
+  const [folder, role] = await Promise.all([
+    prisma.folder.findFirst({ where: { id: folderId, workspaceId } }),
+    prisma.workspaceRole.findFirst({ where: { id: roleId, workspaceId } }),
+  ]);
+  if (!folder) return { ok: false, error: "Folder not found." };
+  if (!role) return { ok: false, error: "Role not found." };
+
+  const canView = flag(formData, "canView");
+  const next = {
+    canView,
+    canClaim: canView && flag(formData, "canClaim"),
+    canReview: canView && flag(formData, "canReview"),
+    canAdmin: canView && flag(formData, "canAdmin"),
+  };
+
+  const [roles, existing] = await Promise.all([
+    prisma.workspaceRole.findMany({
+      where: { workspaceId },
+      select: { id: true },
+    }),
+    prisma.folderRole.findMany({ where: { folderId } }),
+  ]);
+
+  const grants = new Map(
+    existing.map((row) => [
+      row.roleId,
+      {
+        canView: row.canView,
+        canClaim: row.canClaim,
+        canReview: row.canReview,
+        canAdmin: row.canAdmin,
+      },
+    ]),
+  );
+
+  if (existing.length === 0) {
+    const unchanged =
+      next.canView === OPEN_FOLDER_GRANT.canView &&
+      next.canClaim === OPEN_FOLDER_GRANT.canClaim &&
+      next.canReview === OPEN_FOLDER_GRANT.canReview &&
+      next.canAdmin === OPEN_FOLDER_GRANT.canAdmin;
+    if (unchanged) {
+      touched(workspaceId);
+      return { ok: true };
+    }
+    for (const workspaceRole of roles) {
+      grants.set(workspaceRole.id, { ...OPEN_FOLDER_GRANT });
+    }
+  }
+
+  if (!next.canView && !next.canClaim && !next.canReview && !next.canAdmin) {
+    grants.delete(roleId);
+  } else {
+    grants.set(roleId, next);
+  }
+
+  const allOpen =
+    roles.length > 0 &&
+    roles.every((workspaceRole) => {
+      const grant = grants.get(workspaceRole.id);
+      return (
+        grant &&
+        grant.canView === OPEN_FOLDER_GRANT.canView &&
+        grant.canClaim === OPEN_FOLDER_GRANT.canClaim &&
+        grant.canReview === OPEN_FOLDER_GRANT.canReview &&
+        grant.canAdmin === OPEN_FOLDER_GRANT.canAdmin
+      );
+    });
+
+  await prisma.$transaction([
+    prisma.folderRole.deleteMany({ where: { folderId } }),
+    ...(!allOpen && grants.size > 0
+      ? [
+          prisma.folderRole.createMany({
+            data: [...grants.entries()].map(([id, grant]) => ({
+              folderId,
+              roleId: id,
+              ...grant,
+            })),
+          }),
+        ]
+      : []),
+    prisma.folder.update({
+      where: { id: folderId },
+      data: allOpen
+        ? {}
+        : {
+            hideFromUnauthorized: true,
+          },
+    }),
+  ]);
+
+  const { syncWorkspaceSideChats } = await import("@/lib/side-chats");
+  await syncWorkspaceSideChats(workspaceId);
+  touched(workspaceId);
+  return { ok: true };
+}
+
+export async function setFolderPreviewAction(formData: FormData) {
+  const user = await requireUser();
+  const workspaceId = String(formData.get("workspaceId") ?? "");
+  const memberUserId = String(formData.get("memberUserId") ?? "").trim();
+  const membership = await requireMembership(workspaceId, user.id);
+  if (!canManagePeople(membership.role)) {
+    redirect(`/app/w/${workspaceId}`);
+  }
+
+  const store = await cookies();
+  if (!memberUserId) {
+    store.delete(FOLDER_PREVIEW_COOKIE);
+    redirect(`/app/w/${workspaceId}`);
+  }
+
+  const target = await prisma.membership.findUnique({
+    where: {
+      workspaceId_userId: { workspaceId, userId: memberUserId },
+    },
+    select: { userId: true },
+  });
+  if (!target || target.userId === user.id) {
+    store.delete(FOLDER_PREVIEW_COOKIE);
+    redirect(`/app/w/${workspaceId}`);
+  }
+
+  store.set(FOLDER_PREVIEW_COOKIE, `${workspaceId}:${target.userId}`, {
+    httpOnly: true,
+    sameSite: "lax",
+    secure: process.env.NODE_ENV === "production",
+    path: "/",
+    maxAge: 60 * 60,
+  });
+  redirect(`/app/w/${workspaceId}?previewAs=${target.userId}`);
 }
 
 export async function markRoleActivitySeenAction(

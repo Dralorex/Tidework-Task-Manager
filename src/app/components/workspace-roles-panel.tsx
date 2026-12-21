@@ -5,8 +5,10 @@ import { useRouter } from "next/navigation";
 import {
   createWorkspaceRoleAction,
   deleteWorkspaceRoleAction,
+  setFolderRolePermissionsAction,
   setWorkspaceRoleHideFoldersAction,
 } from "@/app/actions/roles";
+import { OPEN_FOLDER_GRANT } from "@/lib/folder-permissions";
 import { ChatSidebarSection } from "@/app/components/chat-sidebar-section";
 import { blinkRing } from "@/app/components/onboarding-prompt";
 import { useWorkspaceOnboarding } from "@/app/components/workspace-onboarding-context";
@@ -17,9 +19,57 @@ import {
 import { confirmDelete } from "@/lib/confirm";
 import { enterAdvancesFocus } from "@/lib/form-keyboard";
 
+type FolderGrantView = {
+  folderId: string;
+  roleId: string;
+  canView: boolean;
+  canClaim: boolean;
+  canReview: boolean;
+  canAdmin: boolean;
+};
+
+type MatrixFolder = {
+  id: string;
+  name: string;
+  parentId: string | null;
+  restricted: boolean;
+};
+
+function grantFor(
+  folder: MatrixFolder,
+  roleId: string,
+  grants: FolderGrantView[],
+) {
+  if (!folder.restricted) return { ...OPEN_FOLDER_GRANT };
+  return (
+    grants.find(
+      (grant) => grant.folderId === folder.id && grant.roleId === roleId,
+    ) ?? {
+      canView: false,
+      canClaim: false,
+      canReview: false,
+      canAdmin: false,
+    }
+  );
+}
+
+function folderDepth(folder: MatrixFolder, folders: MatrixFolder[]) {
+  let depth = 0;
+  let parentId = folder.parentId;
+  const seen = new Set<string>();
+  while (parentId && !seen.has(parentId)) {
+    seen.add(parentId);
+    depth += 1;
+    parentId = folders.find((row) => row.id === parentId)?.parentId ?? null;
+  }
+  return depth;
+}
+
 export function WorkspaceRolesPanel({
   workspaceId,
   roles,
+  folders = [],
+  grants = [],
   canManage,
 }: {
   workspaceId: string;
@@ -29,6 +79,8 @@ export function WorkspaceRolesPanel({
     memberCount: number;
     hideFolders: boolean;
   }[];
+  folders?: MatrixFolder[];
+  grants?: FolderGrantView[];
   canManage: boolean;
 }) {
   const [name, setName] = useState("");
@@ -96,6 +148,35 @@ export function WorkspaceRolesPanel({
     });
   }
 
+  function saveGrant(
+    roleId: string,
+    folderId: string,
+    next: {
+      canView: boolean;
+      canClaim: boolean;
+      canReview: boolean;
+      canAdmin: boolean;
+    },
+  ) {
+    setError(null);
+    startTransition(async () => {
+      const fd = new FormData();
+      fd.set("workspaceId", workspaceId);
+      fd.set("folderId", folderId);
+      fd.set("roleId", roleId);
+      fd.set("canView", next.canView ? "1" : "0");
+      fd.set("canClaim", next.canClaim ? "1" : "0");
+      fd.set("canReview", next.canReview ? "1" : "0");
+      fd.set("canAdmin", next.canAdmin ? "1" : "0");
+      const result = await setFolderRolePermissionsAction(null, fd);
+      if (result && !result.ok) {
+        setError(result.error);
+        return;
+      }
+      router.refresh();
+    });
+  }
+
   function toggleHideFolders(roleId: string, hideFolders: boolean) {
     setError(null);
     startTransition(async () => {
@@ -120,7 +201,7 @@ export function WorkspaceRolesPanel({
       <ChatSidebarSection
         id="workspace-roles"
         title="Roles"
-        description="Custom roles control folder access and role-based task alerts. Members can hold several at once."
+        description="Custom roles control who can view, claim, review, and manage each folder. Members can hold several at once."
         open={open}
         onOpenChange={(next) => {
           setOpen(next);
@@ -184,6 +265,72 @@ export function WorkspaceRolesPanel({
                 <p className="text-[11px] text-[color:var(--tide-deep)]/50">
                   Hides folders from unauthorized members
                 </p>
+              ) : null}
+              {folders.length > 0 ? (
+                <div className="overflow-x-auto rounded-md border border-[color:var(--tide-deep)]/10">
+                  <table className="w-full min-w-[18rem] text-left text-[11px]">
+                    <thead>
+                      <tr className="text-[color:var(--tide-deep)]/60">
+                        <th className="px-2 py-1 font-medium">Folder</th>
+                        <th className="px-1 py-1 font-medium">View</th>
+                        <th className="px-1 py-1 font-medium">Claim</th>
+                        <th className="px-1 py-1 font-medium">Review</th>
+                        <th className="px-1 py-1 font-medium">Admin</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {folders.map((folder) => {
+                        const grant = grantFor(folder, role.id, grants);
+                        const depth = folderDepth(folder, folders);
+                        return (
+                          <tr key={folder.id} className="border-t border-[color:var(--tide-deep)]/8">
+                            <td
+                              className="max-w-[8rem] truncate px-2 py-1"
+                              style={{ paddingLeft: `${8 + depth * 10}px` }}
+                              title={folder.name}
+                            >
+                              {folder.name}
+                            </td>
+                            {(
+                              [
+                                ["canView", grant.canView],
+                                ["canClaim", grant.canClaim],
+                                ["canReview", grant.canReview],
+                                ["canAdmin", grant.canAdmin],
+                              ] as const
+                            ).map(([key, checked]) => (
+                              <td key={key} className="px-1 py-1">
+                                <input
+                                  type="checkbox"
+                                  aria-label={`${role.name} ${key} ${folder.name}`}
+                                  checked={checked}
+                                  disabled={!canManage || pending || (key !== "canView" && !grant.canView)}
+                                  onChange={(event) => {
+                                    const on = event.target.checked;
+                                    const next = {
+                                      canView: grant.canView,
+                                      canClaim: grant.canClaim,
+                                      canReview: grant.canReview,
+                                      canAdmin: grant.canAdmin,
+                                      [key]: on,
+                                    };
+                                    if (key === "canView" && !on) {
+                                      next.canClaim = false;
+                                      next.canReview = false;
+                                      next.canAdmin = false;
+                                    }
+                                    if (key !== "canView" && on) next.canView = true;
+                                    saveGrant(role.id, folder.id, next);
+                                  }}
+                                />
+                              </td>
+                            ))}
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
               ) : null}
             </li>
           ))}

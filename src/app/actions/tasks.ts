@@ -20,7 +20,8 @@ import {
   canManagePeople,
   requireMembership,
 } from "@/lib/permissions";
-import { assertCanAccessFolder } from "@/lib/folder-access";
+import { assertFolderPermission } from "@/lib/folder-access";
+import type { FolderPermission } from "@/lib/folder-permissions";
 import { recordTaskActivity } from "@/lib/task-activity";
 import { spawnNextRecurringTask } from "@/lib/recurrence";
 import type { Role, TaskPriority } from "@/generated/prisma/client";
@@ -43,15 +44,32 @@ async function requireTaskFolderAccess(
   membershipId: string,
   folderId: string,
   membershipRole?: Role | null,
+  permission: FolderPermission = "view",
 ): Promise<ActionResult | null> {
-  const access = await assertCanAccessFolder({
+  const access = await assertFolderPermission({
     workspaceId,
     folderId,
     membershipId,
     membershipRole,
+    permission,
   });
   if (!access.ok) return access;
   return null;
+}
+
+async function requireFolderAdmin(
+  workspaceId: string,
+  membershipId: string,
+  folderId: string,
+  membershipRole?: Role | null,
+): Promise<ActionResult | null> {
+  return requireTaskFolderAccess(
+    workspaceId,
+    membershipId,
+    folderId,
+    membershipRole,
+    "admin",
+  );
 }
 
 export async function createFolderAction(
@@ -64,7 +82,7 @@ export async function createFolderAction(
   const parentId = parentRaw || null;
 
   const membership = await requireMembership(workspaceId, user.id);
-  if (!canEditContent(membership.role)) {
+  if (!canEditContent(membership.role) && !parentId) {
     return { ok: false, error: "Members can’t create folders." };
   }
 
@@ -89,7 +107,7 @@ export async function createFolderAction(
     if (isArchived(parent)) {
       return { ok: false, error: "That folder is archived. Restore it first." };
     }
-    const denied = await requireTaskFolderAccess(
+    const denied = await requireFolderAdmin(
       workspaceId,
       membership.id,
       parentId,
@@ -166,9 +184,6 @@ export async function renameFolderAction(
   const folderId = String(formData.get("folderId") ?? "");
 
   const membership = await requireMembership(workspaceId, user.id);
-  if (!canEditContent(membership.role)) {
-    return { ok: false, error: "Members can’t rename folders." };
-  }
 
   const name = String(formData.get("name") ?? "").trim();
   if (!name) return { ok: false, error: "Folder needs a name." };
@@ -181,7 +196,7 @@ export async function renameFolderAction(
     return { ok: false, error: "That folder is archived. Restore it first." };
   }
 
-  const denied = await requireTaskFolderAccess(
+  const denied = await requireFolderAdmin(
     workspaceId,
     membership.id,
     folderId,
@@ -210,9 +225,6 @@ export async function moveFolderAction(
   const newParentId = parentRaw || null;
 
   const membership = await requireMembership(workspaceId, user.id);
-  if (!canEditContent(membership.role)) {
-    return { ok: false, error: "Members can’t move folders." };
-  }
 
   const workspace = await prisma.workspace.findUniqueOrThrow({
     where: { id: workspaceId },
@@ -232,7 +244,7 @@ export async function moveFolderAction(
     return { ok: false, error: "That folder is archived. Restore it first." };
   }
 
-  const sourceDenied = await requireTaskFolderAccess(
+  const sourceDenied = await requireFolderAdmin(
     workspaceId,
     membership.id,
     folderId,
@@ -255,7 +267,7 @@ export async function moveFolderAction(
         error: "That destination is archived. Restore it first.",
       };
     }
-    const destDenied = await requireTaskFolderAccess(
+    const destDenied = await requireFolderAdmin(
       workspaceId,
       membership.id,
       newParentId,
@@ -375,16 +387,13 @@ export async function deleteFolderAction(
   const folderId = String(formData.get("folderId") ?? "");
 
   const membership = await requireMembership(workspaceId, user.id);
-  if (!canEditContent(membership.role)) {
-    return { ok: false, error: "Members can’t delete folders." };
-  }
 
   const folder = await prisma.folder.findFirst({
     where: { id: folderId, workspaceId },
   });
   if (!folder) return { ok: false, error: "Folder not found." };
 
-  const denied = await requireTaskFolderAccess(
+  const denied = await requireFolderAdmin(
     workspaceId,
     membership.id,
     folderId,
@@ -413,9 +422,6 @@ export async function createTaskAction(
   const folderId = String(formData.get("folderId") ?? "");
 
   const membership = await requireMembership(workspaceId, user.id);
-  if (!canEditContent(membership.role)) {
-    return { ok: false, error: "Members can’t create tasks." };
-  }
 
   const workspace = await prisma.workspace.findUniqueOrThrow({
     where: { id: workspaceId },
@@ -454,7 +460,7 @@ export async function createTaskAction(
     return { ok: false, error: "That folder is archived. Restore it to add tasks." };
   }
 
-  const deniedCreate = await requireTaskFolderAccess(
+  const deniedCreate = await requireFolderAdmin(
     workspaceId,
     membership.id,
     folderId,
@@ -744,6 +750,7 @@ export async function claimTaskAction(
     membership.id,
     task.folderId,
     membership.role,
+    "claim",
   );
   if (denied) return denied;
 
@@ -895,9 +902,6 @@ export async function updateTaskAction(
   const taskId = String(formData.get("taskId") ?? "");
 
   const membership = await requireMembership(workspaceId, user.id);
-  if (!canEditContent(membership.role)) {
-    return { ok: false, error: "Only editors and above can modify tasks." };
-  }
 
   const name = String(formData.get("name") ?? "").trim();
   const description = String(formData.get("description") ?? "").trim();
@@ -917,7 +921,7 @@ export async function updateTaskAction(
     where: { id: taskId, workspaceId, deletedAt: null },
   });
   if (!task) return { ok: false, error: "Task not found." };
-  const denied = await requireTaskFolderAccess(
+  const denied = await requireFolderAdmin(
     workspaceId,
     membership.id,
     task.folderId,
@@ -957,16 +961,13 @@ export async function deleteTaskAction(
   const taskId = String(formData.get("taskId") ?? "");
 
   const membership = await requireMembership(workspaceId, user.id);
-  if (!canEditContent(membership.role)) {
-    return { ok: false, error: "Only editors and above can delete tasks." };
-  }
 
   const task = await prisma.task.findFirst({
     where: { id: taskId, workspaceId, deletedAt: null },
   });
   if (!task) return { ok: false, error: "Task not found." };
 
-  const denied = await requireTaskFolderAccess(
+  const denied = await requireFolderAdmin(
     workspaceId,
     membership.id,
     task.folderId,
@@ -1008,7 +1009,7 @@ export async function undoDeleteTaskAction(
     return { ok: false, error: "Undo is no longer available." };
   }
 
-  const denied = await requireTaskFolderAccess(
+  const denied = await requireFolderAdmin(
     workspaceId,
     membership.id,
     task.folderId,
@@ -1298,9 +1299,6 @@ export async function reopenCompletedTaskAction(
   const taskId = String(formData.get("taskId") ?? "");
 
   const membership = await requireMembership(workspaceId, user.id);
-  if (!canEditContent(membership.role)) {
-    return { ok: false, error: "Only editors and above can reopen a completed task." };
-  }
 
   const task = await prisma.task.findFirst({
     where: { id: taskId, workspaceId, deletedAt: null },
@@ -1314,6 +1312,7 @@ export async function reopenCompletedTaskAction(
     membership.id,
     task.folderId,
     membership.role,
+    "review",
   );
   if (denied) return denied;
 
@@ -1438,9 +1437,6 @@ export async function reviewTaskAction(
   const approveComment = String(formData.get("approveComment") ?? "").trim();
 
   const membership = await requireMembership(workspaceId, user.id);
-  if (!canEditContent(membership.role)) {
-    return { ok: false, error: "Only editors and above can review tasks." };
-  }
 
   if (decision !== "approve" && decision !== "reopen") {
     return { ok: false, error: "Pick approve or send back." };
@@ -1460,6 +1456,7 @@ export async function reviewTaskAction(
     membership.id,
     task.folderId,
     membership.role,
+    "review",
   );
   if (deniedReview) return deniedReview;
 

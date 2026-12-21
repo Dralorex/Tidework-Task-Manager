@@ -1,7 +1,10 @@
 import { prisma } from "@/lib/db";
 import { contactFooter, emailPreferencesUrl } from "@/lib/email-templates";
 import { getAppBaseUrl } from "@/lib/mail";
-import { canEditContent } from "@/lib/permissions";
+import {
+  filterTasksByFolderPermission,
+  filterTasksByFolderView,
+} from "@/lib/folder-access";
 import { isArchived } from "@/lib/archive";
 import {
   addCalendarDays,
@@ -87,38 +90,43 @@ export async function buildWeeklyDigest(
   }
 
   const workspaceIds = memberships.map((m) => m.workspaceId);
-  const canReviewIds = new Set(
-    memberships.filter((m) => canEditContent(m.role)).map((m) => m.workspaceId),
+
+  const myTasks = await filterTasksByFolderView(
+    userId,
+    await prisma.task.findMany({
+      where: {
+        workspaceId: { in: workspaceIds },
+        assigneeId: userId,
+        status: { in: ["OPEN", "CLAIMED", "IN_REVIEW"] },
+        deletedAt: null,
+        folder: { archivedAt: null },
+        workspace: { archivedAt: null },
+      },
+      include: { workspace: true },
+      orderBy: [{ dueDate: "asc" }, { name: "asc" }],
+    }),
   );
 
-  const myTasks = await prisma.task.findMany({
-    where: {
-      workspaceId: { in: workspaceIds },
-      assigneeId: userId,
-      status: { in: ["OPEN", "CLAIMED", "IN_REVIEW"] },
-      deletedAt: null,
-      folder: { archivedAt: null },
-      workspace: { archivedAt: null },
-    },
-    include: { workspace: true },
-    orderBy: [{ dueDate: "asc" }, { name: "asc" }],
-  });
-
-  const reviewTasks =
-    canReviewIds.size > 0
-      ? await prisma.task.findMany({
-          where: {
-            workspaceId: { in: [...canReviewIds] },
-            status: "IN_REVIEW",
-            deletedAt: null,
-            folder: { archivedAt: null },
-            workspace: { archivedAt: null },
-          },
-          include: { workspace: true },
-          orderBy: [{ dueDate: "asc" }, { name: "asc" }],
-          take: 20,
-        })
-      : [];
+  const reviewTasks = (
+    await filterTasksByFolderPermission(
+      userId,
+      workspaceIds.length > 0
+        ? await prisma.task.findMany({
+            where: {
+              workspaceId: { in: workspaceIds },
+              status: "IN_REVIEW",
+              deletedAt: null,
+              folder: { archivedAt: null },
+              workspace: { archivedAt: null },
+            },
+            include: { workspace: true },
+            orderBy: [{ dueDate: "asc" }, { name: "asc" }],
+            take: 40,
+          })
+        : [],
+      "review",
+    )
+  ).slice(0, 20);
 
   const overdue: DigestTaskLine[] = [];
   const dueSoon: DigestTaskLine[] = [];

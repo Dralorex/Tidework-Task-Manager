@@ -5,6 +5,7 @@ import { prisma } from "@/lib/db";
 import {
   buildFolderVisibility,
   loadUserCustomRoleIds,
+  toFolderAccessRow,
   type FolderAccessRow,
 } from "@/lib/folder-access";
 import { personLabel } from "@/lib/utils";
@@ -76,7 +77,14 @@ export async function loadCalendarTasks(opts: {
         where: { workspaceId },
         include: {
           requiredRoles: {
-            select: { roleId: true, role: { select: { hideFolders: true } } },
+            select: {
+              roleId: true,
+              canView: true,
+              canClaim: true,
+              canReview: true,
+              canAdmin: true,
+              role: { select: { hideFolders: true } },
+            },
           },
         },
       }),
@@ -85,16 +93,9 @@ export async function loadCalendarTasks(opts: {
     const visibleFolders = folders.filter((folder) =>
       canViewArchived(opts.userId, membership.role, folder),
     );
-    const rows: FolderAccessRow[] = visibleFolders.map((folder) => ({
-      id: folder.id,
-      parentId: folder.parentId,
-      name: folder.name,
-      requiredRoleIds: folder.requiredRoles.map((row) => row.roleId),
-      hideFromUnauthorized: folder.hideFromUnauthorized,
-      alwaysVisible: folder.alwaysVisible,
-      alwaysAccessible: folder.alwaysAccessible,
-      roleHidesFolder: folder.requiredRoles.some((row) => row.role.hideFolders),
-    }));
+    const rows: FolderAccessRow[] = visibleFolders.map((folder) =>
+      toFolderAccessRow(folder),
+    );
     const accessible = new Set(
       buildFolderVisibility(rows, userRoleIds, {
         membershipRole: membership.role,

@@ -1,0 +1,214 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { describe, it } from "node:test";
+import {
+  accessibleFolderIds,
+  buildFolderVisibility,
+  canAccessFolder,
+  canFolderPermission,
+  taskVisibleInSearch,
+  toFolderAccessRow,
+  visibleFolderTaskCount,
+  type FolderAccessRow,
+} from "./folder-permissions";
+
+function read(path: string) {
+  return readFileSync(path, "utf8");
+}
+
+function folder(
+  partial: Partial<FolderAccessRow> & Pick<FolderAccessRow, "id" | "name">,
+): FolderAccessRow {
+  return toFolderAccessRow({
+    id: partial.id,
+    parentId: partial.parentId ?? null,
+    name: partial.name,
+    hideFromUnauthorized: partial.hideFromUnauthorized ?? false,
+    alwaysVisible: partial.alwaysVisible ?? false,
+    alwaysAccessible: partial.alwaysAccessible ?? false,
+    requiredRoles: (partial.grants ?? []).map((grant) => ({
+      ...grant,
+      role: { hideFolders: false },
+    })),
+  });
+}
+
+const designer = "role-designer";
+const folders: FolderAccessRow[] = [
+  folder({ id: "open", name: "Open" }),
+  folder({
+    id: "secret",
+    name: "Secret",
+    grants: [
+      {
+        roleId: designer,
+        canView: false,
+        canClaim: false,
+        canReview: false,
+        canAdmin: false,
+      },
+    ],
+  }),
+  folder({
+    id: "secret-child",
+    name: "Secret child",
+    parentId: "secret",
+  }),
+  folder({
+    id: "design",
+    name: "Design",
+    grants: [
+      {
+        roleId: designer,
+        canView: true,
+        canClaim: true,
+        canReview: false,
+        canAdmin: false,
+      },
+    ],
+  }),
+];
+
+describe("folder role permissions", () => {
+  const memberRoles = new Set([designer]);
+  const byId = new Map(folders.map((row) => [row.id, row]));
+
+  it("hides a folder and its tasks when the member has no view", () => {
+    assert.equal(
+      canAccessFolder("secret", byId, memberRoles, { membershipRole: "MEMBER" }),
+      false,
+    );
+    assert.equal(
+      canAccessFolder("secret-child", byId, memberRoles, {
+        membershipRole: "MEMBER",
+      }),
+      false,
+    );
+
+    const visible = buildFolderVisibility(folders, memberRoles, {
+      membershipRole: "MEMBER",
+    });
+    assert.deepEqual(
+      visible.map((row) => row.id).sort(),
+      ["design", "open"],
+    );
+
+    const accessible = accessibleFolderIds(folders, memberRoles, {
+      membershipRole: "MEMBER",
+    });
+    assert.equal(accessible.has("secret"), false);
+    assert.equal(accessible.has("secret-child"), false);
+    assert.equal(accessible.has("design"), true);
+
+    const counts = new Map([
+      ["open", 1],
+      ["secret", 4],
+      ["secret-child", 2],
+      ["design", 3],
+    ]);
+    assert.equal(
+      visibleFolderTaskCount("secret", folders, counts, accessible),
+      0,
+    );
+    assert.equal(visibleFolderTaskCount("open", folders, counts, accessible), 1);
+    assert.equal(
+      visibleFolderTaskCount("design", folders, counts, accessible),
+      3,
+    );
+
+    assert.equal(
+      taskVisibleInSearch({
+        folderId: "secret",
+        accessibleFolderIds: accessible,
+        query: "payroll",
+        haystack: "Payroll close",
+      }),
+      false,
+    );
+    assert.equal(
+      taskVisibleInSearch({
+        folderId: "design",
+        accessibleFolderIds: accessible,
+        query: "mockup",
+        haystack: "Homepage mockup",
+      }),
+      true,
+    );
+  });
+
+  it("lets owners still see every folder", () => {
+    const accessible = accessibleFolderIds(folders, memberRoles, {
+      membershipRole: "OWNER",
+    });
+    assert.equal(accessible.has("secret"), true);
+    assert.equal(accessible.size, 4);
+  });
+
+  it("enforces claim and review separately from view", () => {
+    assert.equal(
+      canFolderPermission("design", byId, memberRoles, "claim", {
+        membershipRole: "MEMBER",
+      }),
+      true,
+    );
+    assert.equal(
+      canFolderPermission("design", byId, memberRoles, "review", {
+        membershipRole: "MEMBER",
+      }),
+      false,
+    );
+    assert.equal(
+      canFolderPermission("design", byId, memberRoles, "review", {
+        membershipRole: "EDITOR",
+      }),
+      true,
+    );
+    assert.equal(
+      canFolderPermission("secret", byId, memberRoles, "claim", {
+        membershipRole: "MEMBER",
+      }),
+      false,
+    );
+  });
+
+  it("keeps every task read path checking folder view", () => {
+    const workspace = read("src/app/app/w/[workspaceId]/page.tsx");
+    assert.match(workspace, /folderId: \{ in: countableFolderIds \}/);
+    assert.match(workspace, /accessibleFolderIds\.has\(task\.folderId\)/);
+    assert.match(workspace, /searchTaskRelevance/);
+    assert.match(workspace, /previewAs/);
+
+    const calendar = read("src/lib/calendar-tasks.ts");
+    assert.match(calendar, /taskVisibleOnCalendar/);
+    assert.match(calendar, /toFolderAccessRow/);
+
+    const digest = read("src/lib/weekly-digest.ts");
+    assert.match(digest, /filterTasksByFolderView/);
+
+    const deadlines = read("src/lib/deadline-notifications.ts");
+    assert.match(deadlines, /filterTasksByFolderView/);
+
+    const notifications = read("src/app/app/notifications/page.tsx");
+    assert.match(notifications, /viewerCanSeeFolder/);
+
+    const chat = read("src/app/app/chat/page.tsx");
+    assert.match(chat, /filterTasksByFolderView/);
+
+    const pulse = read("src/app/api/pulse/route.ts");
+    assert.match(pulse, /accessibleFolderIds/);
+
+    const roles = read("src/app/components/workspace-roles-panel.tsx");
+    assert.match(roles, /canView/);
+    assert.match(roles, /canClaim/);
+    assert.match(roles, /canReview/);
+    assert.match(roles, /canAdmin/);
+    assert.match(roles, /Preview as member|setFolderRolePermissionsAction/);
+
+    const preview = read("src/app/components/folder-preview-bar.tsx");
+    assert.match(preview, /Preview as member/);
+
+    const claim = read("src/app/actions/tasks.ts");
+    assert.match(claim, /"claim"/);
+    assert.match(claim, /"review"/);
+  });
+});

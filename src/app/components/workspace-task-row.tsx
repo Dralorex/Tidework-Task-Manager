@@ -85,6 +85,8 @@ export type WorkspaceTaskData = {
   /** False until checklist and history are loaded for an expanded row. */
   detailsLoaded?: boolean;
   unreadDiscussion?: boolean;
+  canClaimFolder?: boolean;
+  canReviewFolder?: boolean;
 };
 
 function dueInputValue(due: Date | string | null) {
@@ -586,6 +588,7 @@ export function WorkspaceTaskRow({
   const isOpenAssigned = task.status === "OPEN" && Boolean(task.assigneeId);
   const assignedToOther = isOpenAssigned && task.assigneeId !== userId;
   const canClaim =
+    task.canClaimFolder !== false &&
     !assignedToOther &&
     (task.status === "OPEN" || (task.status === "CLAIMED" && !task.assigneeId));
   const canCompleteOwn =
@@ -1243,7 +1246,7 @@ export function WorkspaceTaskRow({
                 </p>
               ) : null}
 
-              {task.status === "IN_REVIEW" && canEdit ? (
+              {task.status === "IN_REVIEW" && (task.canReviewFolder ?? canEdit) ? (
                 <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:justify-end">
                   <InlineActionForm
                     className="flex w-full flex-row items-center gap-2 sm:w-auto"

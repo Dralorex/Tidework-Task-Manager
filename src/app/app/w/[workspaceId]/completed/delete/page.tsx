@@ -5,6 +5,7 @@ import { getCurrentUser } from "@/lib/auth";
 import { prisma } from "@/lib/db";
 import { countCompletedInScope } from "@/lib/completed-delete";
 import { canEditContent, requireMembership } from "@/lib/permissions";
+import { assertCanAccessFolder } from "@/lib/folder-access";
 import { openUndoBatches } from "@/lib/undo";
 
 export default async function CompletedDeletePage({
@@ -21,6 +22,16 @@ export default async function CompletedDeletePage({
   const membership = await requireMembership(workspaceId, user.id).catch(() => null);
   if (!membership) notFound();
   if (!canEditContent(membership.role)) redirect(`/app/w/${workspaceId}`);
+
+  if (folderId) {
+    const access = await assertCanAccessFolder({
+      workspaceId,
+      folderId,
+      membershipId: membership.id,
+      membershipRole: membership.role,
+    });
+    if (!access.ok) redirect(`/app/w/${workspaceId}`);
+  }
 
   const folder = folderId
     ? await prisma.folder.findFirst({

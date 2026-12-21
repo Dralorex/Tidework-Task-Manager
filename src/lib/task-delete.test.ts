@@ -18,8 +18,7 @@ describe("task delete path", () => {
     const actions = read("src/app/actions/tasks.ts");
     const deleteFn = actions.slice(actions.indexOf("export async function deleteTaskAction"));
     const undoFn = actions.slice(actions.indexOf("export async function undoDeleteTaskAction"));
-    assert.match(deleteFn, /canEditContent\(membership\.role\)/);
-    assert.match(deleteFn, /requireTaskFolderAccess/);
+    assert.match(deleteFn, /requireFolderAdmin/);
     assert.match(deleteFn, /deletedAt: new Date\(\)/);
     assert.doesNotMatch(
       deleteFn.slice(0, deleteFn.indexOf("export async function undoDeleteTaskAction")),
