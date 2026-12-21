@@ -6,6 +6,7 @@ import {
   baseFeeCents,
   parsePlanId,
   PLANS,
+  SEAT_FREE_INCLUDED,
   seatPortionCents,
   type BillingInterval,
   type PlanId,
@@ -86,7 +87,7 @@ async function seatProduct(stripe: Stripe, taxUse: TaxUse) {
 export async function createCheckoutSubscription(opts: {
   customerId: string;
   workspaceId: string;
-  plan: Exclude<PlanId, "FREE">;
+  plan: PlanId;
   interval: BillingInterval;
   seats: number;
   successUrl: string;
@@ -109,29 +110,31 @@ export async function createCheckoutSubscription(opts: {
   const recurring = { interval: stripeInterval(opts.interval) as "month" | "year" };
 
   const taxUse = opts.taxUse ?? "business";
-  const baseProductId = await planProduct(stripe, opts.plan, taxUse);
   const seatProductId = await seatProduct(stripe, taxUse);
 
   const envPriceKey =
     opts.interval === "MONTHLY"
       ? `STRIPE_PRICE_${opts.plan}_MONTHLY`
       : `STRIPE_PRICE_${opts.plan}_YEARLY`;
-  const envPrice = process.env[envPriceKey]?.trim();
+  const envPrice = opts.plan === "FREE" ? "" : process.env[envPriceKey]?.trim();
 
   const line_items: Stripe.Checkout.SessionCreateParams.LineItem[] = [];
-  if (envPrice) {
-    line_items.push({ price: envPrice, quantity: 1 });
-  } else {
-    line_items.push({
-      quantity: 1,
-      price_data: {
-        currency: "usd",
-        unit_amount: baseCents,
-        recurring,
-        product: baseProductId,
-        tax_behavior: "exclusive",
-      },
-    });
+  if (opts.plan !== "FREE") {
+    if (envPrice) {
+      line_items.push({ price: envPrice, quantity: 1 });
+    } else {
+      const baseProductId = await planProduct(stripe, opts.plan, taxUse);
+      line_items.push({
+        quantity: 1,
+        price_data: {
+          currency: "usd",
+          unit_amount: baseCents,
+          recurring,
+          product: baseProductId,
+          tax_behavior: "exclusive",
+        },
+      });
+    }
   }
   if (seatCents > 0) {
     line_items.push({
@@ -144,6 +147,9 @@ export async function createCheckoutSubscription(opts: {
         tax_behavior: "exclusive",
       },
     });
+  }
+  if (line_items.length === 0) {
+    throw new Error("Free includes 5 people. Add seats before checkout.");
   }
 
   const customerUpdate: Stripe.Checkout.SessionCreateParams.CustomerUpdate = {
@@ -234,8 +240,15 @@ export async function syncSubscriptionToWorkspace(
   }
 
   const items = subscription.items.data;
-  const baseItem = items[0]?.id ?? null;
-  const seatItem = items[1]?.id ?? null;
+  const keepingFreeSeats =
+    (plan ?? "FREE") === "FREE" &&
+    status !== "CANCELED" &&
+    status !== "UNPAID" &&
+    seats > SEAT_FREE_INCLUDED;
+  const baseItem = keepingFreeSeats ? null : (items[0]?.id ?? null);
+  const seatItem = keepingFreeSeats
+    ? (items[0]?.id ?? null)
+    : (items[1]?.id ?? null);
 
   const periodStart = subscription.items.data[0]?.current_period_start
     ? new Date(subscription.items.data[0].current_period_start * 1000)
@@ -248,6 +261,13 @@ export async function syncSubscriptionToWorkspace(
 
   const effectivePlan: PlanId =
     status === "CANCELED" || status === "UNPAID" ? "FREE" : (plan as PlanId) ?? "FREE";
+  const freeCap = PLANS.FREE.maxSeats ?? 10;
+  const storedSeats =
+    effectivePlan === "FREE"
+      ? status === "CANCELED" || status === "UNPAID"
+        ? SEAT_FREE_INCLUDED
+        : Math.min(freeCap, Math.max(SEAT_FREE_INCLUDED, seats))
+      : seats;
 
   const existing = await prisma.workspaceBilling.findUnique({
     where: { workspaceId },
@@ -280,9 +300,9 @@ export async function syncSubscriptionToWorkspace(
     create: {
       workspaceId,
       plan: effectivePlan,
-      interval: effectivePlan === "FREE" ? null : interval,
+      interval: storedSeats > SEAT_FREE_INCLUDED || effectivePlan !== "FREE" ? interval : null,
       status: effectivePlan === "FREE" ? "ACTIVE" : status,
-      seatQuantity: effectivePlan === "FREE" ? 5 : seats,
+      seatQuantity: storedSeats,
       stripeSubscriptionId: subscription.id,
       stripeBaseItemId: baseItem,
       stripeSeatItemId: seatItem,
@@ -293,9 +313,9 @@ export async function syncSubscriptionToWorkspace(
     },
     update: {
       plan: effectivePlan,
-      interval: effectivePlan === "FREE" ? null : interval,
+      interval: storedSeats > SEAT_FREE_INCLUDED || effectivePlan !== "FREE" ? interval : null,
       status: effectivePlan === "FREE" ? "ACTIVE" : status,
-      seatQuantity: effectivePlan === "FREE" ? 5 : seats,
+      seatQuantity: storedSeats,
       stripeSubscriptionId: subscription.id,
       stripeBaseItemId: baseItem,
       stripeSeatItemId: seatItem,
@@ -337,7 +357,7 @@ export async function bumpSubscriptionSeats(
   const stripe = getStripe();
   if (!stripe) throw new Error("Stripe is not configured.");
 
-  if (!billing?.stripeSubscriptionId || billing.plan === "FREE") {
+  if (!billing?.stripeSubscriptionId) {
     throw new Error("Workspace has no paid subscription.");
   }
   if (!billing.interval) throw new Error("Missing billing interval.");
@@ -350,6 +370,10 @@ export async function bumpSubscriptionSeats(
 
   const taxUse = billing.taxUse === "personal" ? "personal" : "business";
   const seatProductId = await seatProduct(stripe, taxUse);
+  const existingSeatItemId =
+    billing.plan === "FREE"
+      ? billing.stripeSeatItemId ?? billing.stripeBaseItemId
+      : billing.stripeSeatItemId;
   const price = await stripe.prices.create({
     currency: "usd",
     unit_amount: Math.max(seatCents, 0),
@@ -361,9 +385,9 @@ export async function bumpSubscriptionSeats(
     metadata: { workspaceId, seats: String(seats) },
   });
 
-  if (billing.stripeSeatItemId) {
+  if (existingSeatItemId) {
     if (seatCents <= 0) {
-      await stripe.subscriptionItems.del(billing.stripeSeatItemId, {
+      await stripe.subscriptionItems.del(existingSeatItemId, {
         proration_behavior: "create_prorations",
       });
       await prisma.workspaceBilling.update({
@@ -371,10 +395,11 @@ export async function bumpSubscriptionSeats(
         data: {
           seatQuantity: seats,
           stripeSeatItemId: null,
+          ...(billing.plan === "FREE" ? { stripeBaseItemId: null } : {}),
         },
       });
     } else {
-      await stripe.subscriptionItems.update(billing.stripeSeatItemId, {
+      await stripe.subscriptionItems.update(existingSeatItemId, {
         price: price.id,
         quantity: 1,
         proration_behavior: "create_prorations",
@@ -587,9 +612,52 @@ async function priceForAmount(
 }
 
 /** Edit the workspace's one subscription. Decreases wait until period end. */
+async function retargetFreeSeatProduct(
+  stripe: Stripe,
+  billing: {
+    workspaceId: string;
+    stripeSubscriptionId: string | null;
+    stripeSeatItemId: string | null;
+    stripeBaseItemId: string | null;
+    seatQuantity: number;
+    interval: string | null;
+    taxUse: string;
+  },
+) {
+  const itemId = billing.stripeSeatItemId ?? billing.stripeBaseItemId;
+  if (!billing.stripeSubscriptionId || !itemId) return;
+  const interval: BillingInterval = billing.interval === "YEARLY" ? "YEARLY" : "MONTHLY";
+  const taxUse: TaxUse = billing.taxUse === "personal" ? "personal" : "business";
+  const seatCents =
+    interval === "YEARLY"
+      ? seatPortionCents(billing.seatQuantity) * 10
+      : seatPortionCents(billing.seatQuantity);
+  if (seatCents <= 0) return;
+  const seatProductId = await seatProduct(stripe, taxUse);
+  const price = await priceForAmount(stripe, seatProductId, seatCents, interval, {
+    workspaceId: billing.workspaceId,
+    seats: String(billing.seatQuantity),
+    taxUse,
+  });
+  await stripe.subscriptionItems.update(itemId, {
+    price: price.id,
+    proration_behavior: "none",
+  });
+  await stripe.subscriptions.update(billing.stripeSubscriptionId, {
+    metadata: {
+      workspaceId: billing.workspaceId,
+      plan: "FREE",
+      seats: String(billing.seatQuantity),
+      interval,
+      taxUse,
+    },
+  });
+}
+
+/** Edit the workspace's one subscription. Decreases wait until period end. */
 export async function applySubscriptionChange(opts: {
   workspaceId: string;
-  nextPlan: Exclude<PlanId, "FREE">;
+  nextPlan: PlanId;
   nextSeats: number;
   /** True when personal vs business changed and the current subscription must follow. */
   taxUseChanged?: boolean;
@@ -600,8 +668,33 @@ export async function applySubscriptionChange(opts: {
   const billing = await prisma.workspaceBilling.findUnique({
     where: { workspaceId: opts.workspaceId },
   });
-  if (!billing?.stripeSubscriptionId || billing.plan === "FREE") {
+  if (
+    !billing?.stripeSubscriptionId ||
+    (billing.plan === "FREE" && opts.nextPlan !== "FREE")
+  ) {
     return { mode: "checkout" as const };
+  }
+
+  if (opts.nextPlan === "FREE") {
+    if (billing.plan !== "FREE") return { mode: "checkout" as const };
+    const cap = PLANS.FREE.maxSeats ?? 10;
+    const nextSeats = Math.min(cap, Math.max(SEAT_FREE_INCLUDED, opts.nextSeats));
+    if (nextSeats > billing.seatQuantity) {
+      await bumpSubscriptionSeats(opts.workspaceId, nextSeats);
+    } else if (nextSeats < billing.seatQuantity) {
+      await prisma.workspaceBilling.update({
+        where: { workspaceId: opts.workspaceId },
+        data: {
+          pendingPlan: null,
+          pendingSeatQuantity: nextSeats,
+          pendingEffectiveAt: billing.currentPeriodEnd ?? new Date(),
+        },
+      });
+      if (opts.taxUseChanged) await retargetFreeSeatProduct(stripe, billing);
+    } else if (opts.taxUseChanged) {
+      await retargetFreeSeatProduct(stripe, billing);
+    }
+    return { mode: "updated" as const };
   }
 
   const interval = billing.interval ?? "MONTHLY";
@@ -830,17 +923,52 @@ export async function applyDueBillingChanges() {
           interval,
         },
       });
+    } else if (stripe && billing.stripeSubscriptionId && billing.plan === "FREE") {
+      const freeSeatCents = seatPortionCents(nextSeats);
+      if (freeSeatCents <= 0) {
+        await stripe.subscriptions.cancel(billing.stripeSubscriptionId);
+      } else {
+        const itemId = billing.stripeSeatItemId ?? billing.stripeBaseItemId;
+        if (itemId) {
+          const interval = billing.interval ?? "MONTHLY";
+          const dueTaxUse = billing.taxUse === "personal" ? "personal" : "business";
+          const amount =
+            interval === "YEARLY" ? freeSeatCents * 10 : freeSeatCents;
+          const seatProductId = await seatProduct(stripe, dueTaxUse);
+          const seatPrice = await priceForAmount(
+            stripe,
+            seatProductId,
+            amount,
+            interval,
+            { workspaceId: billing.workspaceId, seats: String(nextSeats) },
+          );
+          await stripe.subscriptionItems.update(itemId, {
+            price: seatPrice.id,
+            proration_behavior: "none",
+          });
+        }
+      }
     }
 
+    const releasedFreeSeats =
+      billing.plan === "FREE" && seatPortionCents(nextSeats) <= 0;
     await prisma.workspaceBilling.update({
       where: { id: billing.id },
       data: {
         plan: nextPlan === "FREE" ? billing.plan : nextPlan,
-        seatQuantity: nextSeats,
+        seatQuantity: releasedFreeSeats ? SEAT_FREE_INCLUDED : nextSeats,
         pendingPlan: null,
         pendingSeatQuantity: null,
         pendingEffectiveAt: null,
-        stripeSeatItemId: nextSeats <= 5 ? null : billing.stripeSeatItemId,
+        stripeSeatItemId:
+          releasedFreeSeats || nextSeats <= 5 ? null : billing.stripeSeatItemId,
+        ...(releasedFreeSeats
+          ? {
+              stripeSubscriptionId: null,
+              stripeBaseItemId: null,
+              interval: null,
+            }
+          : {}),
       },
     });
     processed += 1;

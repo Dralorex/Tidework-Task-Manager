@@ -13,7 +13,7 @@ import { PageInfoTip } from "@/app/components/page-info-tip";
 import { formatUsdFromCents, PLANS, type PlanId } from "@/lib/plans";
 import { taxLabel, type TaxUse } from "@/lib/tax-place";
 
-const CHOICES: PlanId[] = ["TEAM", "BUSINESS", "ENTERPRISE"];
+const PAID_CHOICES: PlanId[] = ["TEAM", "BUSINESS", "ENTERPRISE"];
 
 function taxExtra(cents: number | null, country: string): string {
   if (cents == null || cents <= 0) return "";
@@ -49,9 +49,9 @@ export function WorkspaceBillingEditor({
   locationDetected,
   taxUse: initialTaxUse,
 }: Props) {
-  const [plan, setPlan] = useState<PlanId>(
-    currentPlan === "FREE" ? "TEAM" : currentPlan,
-  );
+  const choices: PlanId[] =
+    currentPlan === "FREE" ? ["FREE", ...PAID_CHOICES] : PAID_CHOICES;
+  const [plan, setPlan] = useState<PlanId>(currentPlan);
   const [seats, setSeats] = useState(Math.max(currentSeats, memberCount, 5));
   const [locCountry, setLocCountry] = useState(country);
   const [locRegion, setLocRegion] = useState(region);
@@ -306,13 +306,20 @@ export function WorkspaceBillingEditor({
         <p className="text-sm text-[#0A3D45]/70">
           People 1–5 are included. A plan can be taken with no extra seats.
           You currently have {memberCount} {memberCount === 1 ? "member" : "members"}.
+          {currentPlan === "FREE"
+            ? " On Free, seats 6–10 are $2.50 each. An 11th person needs Team."
+            : ""}
         </p>
         <div className="flex flex-wrap gap-2">
-          {CHOICES.map((choice) => (
+          {choices.map((choice) => (
             <button
               key={choice}
               type="button"
-              onClick={() => setPlan(choice)}
+              onClick={() => {
+                setPlan(choice);
+                const cap = PLANS[choice].maxSeats;
+                if (cap != null) setSeats((current) => Math.min(current, cap));
+              }}
               className={
                 plan === choice ? "tide-btn-primary text-sm" : "tide-btn-secondary text-sm"
               }
@@ -331,6 +338,11 @@ export function WorkspaceBillingEditor({
             onChange={(event) => setSeats(Number(event.target.value))}
             className="tide-input mt-1 w-28"
           />
+          {plan === "FREE" ? (
+            <span className="mt-1 block text-xs text-[#0A3D45]/60">
+              Seats 6–10 are $2.50 each. The Free tools stay the same.
+            </span>
+          ) : null}
         </label>
         {plan === "ENTERPRISE" ? (
           <label className="flex items-center gap-2 text-sm text-[#0A3D45]">
@@ -368,7 +380,7 @@ export function WorkspaceBillingEditor({
         </fieldset>
         <div className="flex flex-wrap gap-2">
           <button type="button" className="tide-btn-primary text-sm" onClick={apply} disabled={pending}>
-            Checkout
+            {plan === "FREE" && seats <= 5 ? "Save" : "Checkout"}
           </button>
           {quoting ? (
             <span className="self-center text-xs text-[#0A3D45]/60">Updating total…</span>
