@@ -293,6 +293,8 @@ export async function acceptInviteAction(
   ]);
 
   await handleBirthdayOnWorkspaceJoin(user.id, invite.workspaceId);
+  const { syncWorkspaceGroupMembers } = await import("@/lib/workspace-group-chats");
+  await syncWorkspaceGroupMembers(invite.workspaceId);
 
   revalidatePath("/app", "layout");
   revalidatePath("/app/notifications");
@@ -393,7 +395,10 @@ export async function leaveWorkspaceAction(
   }
 
   await prisma.membership.delete({ where: { id: membership.id } });
+  const { syncWorkspaceGroupMembers } = await import("@/lib/workspace-group-chats");
+  await syncWorkspaceGroupMembers(workspaceId);
   revalidatePath("/app");
+  revalidatePath("/app/chat");
   touched(workspaceId);
   return { ok: true, resetUrl: "/app" };
 }
@@ -489,7 +494,10 @@ export async function kickMemberAction(
   }
 
   await prisma.membership.delete({ where: { id: target.id } });
+  const { syncWorkspaceGroupMembers } = await import("@/lib/workspace-group-chats");
+  await syncWorkspaceGroupMembers(workspaceId);
   revalidatePath("/app");
+  revalidatePath("/app/chat");
   touched(workspaceId);
   return { ok: true };
 }
