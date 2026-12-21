@@ -19,6 +19,10 @@ import {
 } from "@/lib/email-verification";
 import { sendEmail } from "@/lib/mail";
 import { isValidEmail, isValidNickname, isValidUsername, normalizeNickname, normalizeUsername } from "@/lib/utils";
+import {
+  PASSWORD_RESET_RETRY_MESSAGE,
+  passwordResetPublicResult,
+} from "@/lib/password-reset";
 
 export type ActionResult =
   | {
@@ -203,61 +207,59 @@ export async function requestPasswordResetAction(
   const identifier = String(formData.get("identifier") ?? "").trim();
   if (!identifier) return { ok: false, error: "Enter your username or email." };
 
-  const user = identifier.includes("@")
-    ? await prisma.user.findFirst({
-        where: { email: identifier.toLowerCase(), deletedAt: null },
-      })
-    : await prisma.user.findFirst({
-        where: {
-          username: normalizeUsername(identifier),
-          deletedAt: null,
-        },
-      });
+  try {
+    const user = identifier.includes("@")
+      ? await prisma.user.findFirst({
+          where: { email: identifier.toLowerCase(), deletedAt: null },
+        })
+      : await prisma.user.findFirst({
+          where: {
+            username: normalizeUsername(identifier),
+            deletedAt: null,
+          },
+        });
 
-  // Always look successful for unknown users (no account enumeration).
-  if (!user) return { ok: true, emailed: true };
+    // Unknown accounts and username-only accounts get the same public result.
+    if (passwordResetPublicResult(user) === "neutral" || !user?.email) {
+      return { ok: true, emailed: true };
+    }
 
-  if (!user.email) {
-    return {
-      ok: false,
-      error:
-        "No email on this account — add one in settings, or ask a workspace admin for help.",
-    };
+    const code = generateEmailCode();
+    await prisma.passwordResetToken.deleteMany({ where: { userId: user.id } });
+    await prisma.passwordResetToken.create({
+      data: {
+        token: code,
+        userId: user.id,
+        expiresAt: new Date(Date.now() + 1000 * 60 * 15),
+      },
+    });
+
+    const content = passwordResetEmail({ username: user.username, code });
+    const sent = await sendEmail({
+      to: user.email,
+      subject: content.subject,
+      html: content.html,
+      text: content.text,
+    });
+
+    if (!sent.ok) {
+      return {
+        ok: false,
+        error: sent.error || "Couldn’t send the reset email. Try again in a moment.",
+      };
+    }
+
+    // In local/dev without RESEND_API_KEY, surface the code so resets still work.
+    // Never leak it outside non-production, even if RESEND_API_KEY is
+    // accidentally missing on a live deploy.
+    if (sent.mocked && process.env.NODE_ENV !== "production") {
+      return { ok: true, emailed: false, resetCode: code };
+    }
+
+    return { ok: true, emailed: true };
+  } catch {
+    return { ok: false, error: PASSWORD_RESET_RETRY_MESSAGE };
   }
-
-  const code = generateEmailCode();
-  await prisma.passwordResetToken.deleteMany({ where: { userId: user.id } });
-  await prisma.passwordResetToken.create({
-    data: {
-      token: code,
-      userId: user.id,
-      expiresAt: new Date(Date.now() + 1000 * 60 * 15),
-    },
-  });
-
-  const content = passwordResetEmail({ username: user.username, code });
-  const sent = await sendEmail({
-    to: user.email,
-    subject: content.subject,
-    html: content.html,
-    text: content.text,
-  });
-
-  if (!sent.ok) {
-    return {
-      ok: false,
-      error: sent.error || "Couldn’t send the reset email. Try again in a moment.",
-    };
-  }
-
-  // In local/dev without RESEND_API_KEY, surface the code so resets still work.
-  // Never leak it outside non-production, even if RESEND_API_KEY is
-  // accidentally missing on a live deploy.
-  if (sent.mocked && process.env.NODE_ENV !== "production") {
-    return { ok: true, emailed: false, resetCode: code };
-  }
-
-  return { ok: true, emailed: true };
 }
 
 export async function resetPasswordAction(
