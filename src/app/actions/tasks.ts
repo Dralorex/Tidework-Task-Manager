@@ -29,7 +29,9 @@ import { personLabel } from "@/lib/utils";
 import { parseTagNames } from "@/lib/tags";
 import { isTaskPriority } from "@/lib/urgency";
 import { markWorkspaceActivity } from "@/lib/workspace-activity";
-import { parseDateOnly } from "@/lib/calendar-date";
+import { parseDateOnly, zonedDayKey } from "@/lib/calendar-date";
+import { parseQuickAddDate } from "@/lib/quick-add-date";
+import { resolveUserTimeZone } from "@/lib/user-timezone";
 
 function touched(workspaceId: string) {
   revalidatePath(`/app/w/${workspaceId}`);
@@ -425,10 +427,16 @@ export async function createTaskAction(
     };
   }
 
-  const name = String(formData.get("name") ?? "").trim();
+  const typedName = String(formData.get("name") ?? "").trim();
   const description = String(formData.get("description") ?? "").trim();
   const priority = String(formData.get("priority") ?? "MEDIUM") as TaskPriority;
   const dueRaw = String(formData.get("dueDate") ?? "").trim();
+  const timeZone = await resolveUserTimeZone(user.timeZone);
+  const quickAdd = dueRaw
+    ? { name: typedName, dueKey: null }
+    : parseQuickAddDate(typedName, zonedDayKey(new Date(), timeZone));
+  const name = quickAdd.name;
+  const resolvedDueRaw = dueRaw || quickAdd.dueKey || "";
   const assignTo = String(formData.get("assignTo") ?? "").trim();
   const tagNames = parseTagNames(String(formData.get("tags") ?? ""));
 
@@ -512,11 +520,11 @@ export async function createTaskAction(
       error: "Pick at least one month day for monthly recurrence.",
     };
   }
-  if (cadence && !dueRaw) {
+  if (cadence && !resolvedDueRaw) {
     return { ok: false, error: "Recurring tasks need a first due date." };
   }
-  const dueDate = dueRaw ? parseDateOnly(dueRaw) : null;
-  if (dueRaw && !dueDate) {
+  const dueDate = resolvedDueRaw ? parseDateOnly(resolvedDueRaw) : null;
+  if (resolvedDueRaw && !dueDate) {
     return { ok: false, error: "Pick a valid due date." };
   }
 

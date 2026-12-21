@@ -179,7 +179,7 @@ export function GuidedCreateTaskForm({
           name="name"
           data-onboarding="task-name"
           required
-          placeholder="Task Name"
+          placeholder="Task name, or add a date like Friday 9am"
           className={`tide-input ${blinkClass(showNameBlink)}`}
           value={taskName}
           onFocus={() => setNameClicked(true)}
