@@ -1,8 +1,10 @@
 "use client";
 
-import { useActionState, useEffect, useRef } from "react";
+import { useActionState, useState } from "react";
 import { useFormStatus } from "react-dom";
+import { useRouter } from "next/navigation";
 import type { ActionResult } from "@/app/actions/auth";
+import { showAppToast } from "@/app/components/app-toast";
 import { enterAdvancesFocus } from "@/lib/form-keyboard";
 
 export type { ActionResult };
@@ -87,24 +89,44 @@ export function InlineActionForm({
   /** Called after a successful action result (e.g. reset local fields). */
   onSuccess?: () => void;
 }) {
-  const [state, formAction] = useActionState(action, null);
-  const handledSuccess = useRef<ActionResult | null>(null);
+  const router = useRouter();
+  const [pending, setPending] = useState(false);
+  const [state, setState] = useState<ActionResult | null>(null);
   const submitBase =
     submitVariant === "primary"
       ? "tide-btn-primary text-sm"
       : "tide-btn-secondary text-sm";
 
-  useEffect(() => {
-    if (!state?.ok || !onSuccess) return;
-    if (handledSuccess.current === state) return;
-    handledSuccess.current = state;
-    onSuccess();
-  }, [state, onSuccess]);
+  async function onSubmit(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (pending) return;
+    const form = event.currentTarget;
+    const formData = new FormData(form);
+    setPending(true);
+    try {
+      const result = await action(null, formData);
+      setState(result);
+      if (result && !result.ok) {
+        showAppToast(result.error, "error");
+        return;
+      }
+      form.reset();
+      showAppToast(successMessage ?? "Saved.");
+      onSuccess?.();
+      router.refresh();
+    } catch {
+      const message = "Something went wrong. Try again.";
+      setState({ ok: false, error: message });
+      showAppToast(message, "error");
+    } finally {
+      setPending(false);
+    }
+  }
 
   return (
     <form
       className={className ?? "flex flex-col gap-3"}
-      action={formAction}
+      onSubmit={onSubmit}
       onKeyDown={enterAdvancesFocus}
     >
       {children}
@@ -114,10 +136,13 @@ export function InlineActionForm({
       {state && state.ok && successMessage ? (
         <p className="text-sm text-[#0A3D45]/75">{successMessage}</p>
       ) : null}
-      <SubmitButton
-        label={submitLabel}
-        className={`${submitBase} ${submitClassName ?? ""}`.trim()}
-      />
+      <button
+        type="submit"
+        disabled={pending}
+        className={`${submitBase} ${submitClassName ?? ""} disabled:opacity-60`.trim()}
+      >
+        {pending ? "Working…" : submitLabel}
+      </button>
     </form>
   );
 }

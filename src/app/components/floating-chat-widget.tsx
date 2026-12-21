@@ -10,6 +10,7 @@ import {
   type FloatingChatThread,
 } from "@/app/actions/floating-chat";
 import { sendMessageAction } from "@/app/actions/social";
+import { markLocalChatOnline } from "@/app/components/chat-presence";
 import { MarkChatSeen } from "@/app/components/mark-chat-seen";
 import {
   useAblyClient,
@@ -409,6 +410,7 @@ export function FloatingChatWidget({
     requestAnimationFrame(() => composerRef.current?.focus());
 
     setSending(true);
+    markLocalChatOnline(thread.id);
     try {
       const fd = new FormData();
       fd.set("groupId", thread.id);
@@ -668,10 +670,10 @@ export function FloatingChatWidget({
                     />
                     <button
                       type="submit"
-                      disabled={!draft.trim()}
+                      disabled={sending || !draft.trim()}
                       className="tide-btn-secondary !px-3 !py-2 text-sm disabled:opacity-60"
                     >
-                      Send
+                      {sending ? "Sending…" : "Send"}
                     </button>
                   </form>
                 )}

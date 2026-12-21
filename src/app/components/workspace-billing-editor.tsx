@@ -9,9 +9,10 @@ import {
   redeemPlanCodeAction,
   saveBillingLocationAction,
 } from "@/app/actions/billing";
+import { showAppToast } from "@/app/components/app-toast";
 import { PageInfoTip } from "@/app/components/page-info-tip";
 import {
-  checkoutSeatError,
+  checkoutQuoteError,
   formatUsdFromCents,
   PLANS,
   seatCapLabel,
@@ -135,21 +136,14 @@ export function WorkspaceBillingEditor({
     return () => window.clearTimeout(timer);
   }, [workspaceId, locCountry, locRegion]);
 
+  const seatError = checkoutQuoteError(plan, seats, memberCount);
+  const checkoutBlocked = Boolean(seatError);
+
   useEffect(() => {
-    if (!Number.isFinite(seats) || seats < 5) {
-      setQuoting(false);
-      return;
-    }
-    const seatError = checkoutSeatError(plan, seats, memberCount);
-    if (seatError) {
-      setQuote(null);
-      setQuoting(false);
-      setQuoteError(seatError);
-      return;
-    }
+    if (seatError) return;
     let cancel = false;
-    setQuoting(true);
     const timer = window.setTimeout(() => {
+      setQuoting(true);
       void previewBillingChangeAction({
         workspaceId,
         plan,
@@ -173,7 +167,7 @@ export function WorkspaceBillingEditor({
       cancel = true;
       window.clearTimeout(timer);
     };
-  }, [workspaceId, plan, seats, memberCount, locCountry, locRegion, taxUse]);
+  }, [workspaceId, plan, seats, memberCount, locCountry, locRegion, taxUse, seatError]);
 
   function apply() {
     setError(null);
@@ -189,18 +183,23 @@ export function WorkspaceBillingEditor({
       try {
         result = await applyWorkspaceBillingAction(null, fd);
       } catch {
-        setError("The payment page could not be opened. Try Checkout again.");
+        const message = "The payment page could not be opened. Try Checkout again.";
+        setError(message);
+        showAppToast(message, "error");
         return;
       }
       if (!result.ok) {
         setError(result.error);
+        showAppToast(result.error, "error");
         return;
       }
       if (result.url) {
         window.location.href = result.url;
         return;
       }
-      setNote(result.message ?? "Updated.");
+      const message = result.message ?? "Updated.";
+      setNote(message);
+      showAppToast(message);
       router.refresh();
     });
   }
@@ -216,10 +215,12 @@ export function WorkspaceBillingEditor({
       const result = await redeemPlanCodeAction(null, fd);
       if (!result.ok) {
         setCodeError(result.error);
+        showAppToast(result.error, "error");
         return;
       }
       setCode("");
       setCodeJustApplied(true);
+      showAppToast("Code applied.");
       router.refresh();
     });
   }
@@ -391,14 +392,19 @@ export function WorkspaceBillingEditor({
           </label>
         </fieldset>
         <div className="flex flex-wrap gap-2">
-          <button type="button" className="tide-btn-primary text-sm" onClick={apply} disabled={pending}>
+          <button
+            type="button"
+            className="tide-btn-primary text-sm"
+            onClick={apply}
+            disabled={pending || checkoutBlocked || quoting}
+          >
             {plan === "FREE" && seats <= 5 ? "Save" : "Checkout"}
           </button>
-          {quoting ? (
+          {quoting && !checkoutBlocked ? (
             <span className="self-center text-xs text-[#0A3D45]/60">Updating total…</span>
           ) : null}
         </div>
-        {quote ? (
+        {quote && !checkoutBlocked ? (
           <dl className="space-y-1 text-sm text-[#0A3D45]">
             <div className="flex justify-between gap-3">
               <dt>Due today</dt>
@@ -416,12 +422,12 @@ export function WorkspaceBillingEditor({
             </div>
           </dl>
         ) : null}
-        {quote?.deferredNote ? (
+        {quote?.deferredNote && !checkoutBlocked ? (
           <p className="text-sm text-[#0A3D45]/80">{quote.deferredNote}</p>
         ) : null}
-        {quoteError ? (
+        {seatError || quoteError ? (
           <p className="text-sm text-[#E85D4C]" role="alert">
-            {quoteError}
+            {seatError ?? quoteError}
           </p>
         ) : null}
       </section>

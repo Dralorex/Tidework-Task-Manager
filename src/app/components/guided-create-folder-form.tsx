@@ -69,6 +69,7 @@ export function GuidedCreateFolderForm({
       action={createFolderAction}
       submitLabel="Add folder"
       submitClassName={blinkClass(blink("folder-submit"))}
+      onSuccess={() => setName("")}
     >
       <input type="hidden" name="workspaceId" value={workspaceId} />
       {parentId ? <input type="hidden" name="parentId" value={parentId} /> : null}

@@ -16,6 +16,10 @@ import {
 import { TaskStatusSections } from "@/app/components/task-status-sections";
 import type { UrgencyChipPrefs } from "@/app/components/task-ui";
 import type { FolderMoveOption } from "@/lib/folder-tree";
+import {
+  TASK_UPDATED_EVENT,
+  type TaskLivePatch,
+} from "@/lib/task-live-update";
 
 const UNDO_MS = 10000;
 
@@ -72,9 +76,25 @@ export function WorkspaceTaskList({
 }) {
   const router = useRouter();
   const [hiddenIds, setHiddenIds] = useState<string[]>([]);
+  const [livePatches, setLivePatches] = useState<Record<string, TaskLivePatch>>(
+    {},
+  );
   const [undoNotice, setUndoNotice] = useState<UndoNotice | null>(null);
   const [undoError, setUndoError] = useState<string | null>(null);
   const [pending, startTransition] = useTransition();
+
+  useEffect(() => {
+    function onUpdated(event: Event) {
+      const detail = (event as CustomEvent<TaskLivePatch>).detail;
+      if (!detail || detail.workspaceId !== workspaceId) return;
+      setLivePatches((current) => ({
+        ...current,
+        [detail.taskId]: { ...current[detail.taskId], ...detail },
+      }));
+    }
+    window.addEventListener(TASK_UPDATED_EVENT, onUpdated);
+    return () => window.removeEventListener(TASK_UPDATED_EVENT, onUpdated);
+  }, [workspaceId]);
 
   useEffect(() => {
     function onDeleted(event: Event) {
@@ -106,11 +126,32 @@ export function WorkspaceTaskList({
     return () => window.clearTimeout(timer);
   }, [undoNotice]);
 
-  const visibleTasks = tasks.filter((task) => !hiddenIds.includes(task.id));
+  const visibleTasks = tasks
+    .filter((task) => !hiddenIds.includes(task.id))
+    .map((task) => {
+      const patch = livePatches[task.id];
+      if (!patch) return task;
+      const nameCaughtUp = patch.name == null || patch.name === task.name;
+      const statusCaughtUp =
+        patch.status == null || patch.status === task.status;
+      if (nameCaughtUp && statusCaughtUp) return task;
+      return {
+        ...task,
+        name: patch.name ?? task.name,
+        status: patch.status ?? task.status,
+        lastSendBackReason:
+          patch.lastSendBackReason === undefined
+            ? task.lastSendBackReason
+            : patch.lastSendBackReason,
+      };
+    });
   const { sortMode, setSortMode, modes, sorted } = useChipAwareTaskSort(
     visibleTasks,
     urgencyChips,
   );
+  const reviewTasks = reviewOnly
+    ? sorted.filter((task) => task.status === "IN_REVIEW")
+    : sorted;
 
   function undoNoticeAction() {
     if (!undoNotice) return;
@@ -154,7 +195,7 @@ export function WorkspaceTaskList({
       />
 
       {reviewOnly ? (
-        sorted.length === 0 ? (
+        reviewTasks.length === 0 ? (
           <Link
             href={reviewEmptyHref ?? `/app/w/${workspaceId}`}
             className="text-sm font-medium text-[color:var(--tide-mid)] underline-offset-2 hover:underline"
@@ -163,7 +204,7 @@ export function WorkspaceTaskList({
           </Link>
         ) : (
           <ul className="space-y-3">
-            {sorted.map((task) => (
+            {reviewTasks.map((task) => (
               <WorkspaceTaskRow
                 key={task.id}
                 workspaceId={workspaceId}

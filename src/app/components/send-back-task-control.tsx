@@ -3,6 +3,8 @@
 import { useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { reviewTaskAction } from "@/app/actions/tasks";
+import { showAppToast } from "@/app/components/app-toast";
+import { publishTaskLiveUpdate } from "@/lib/task-live-update";
 
 export function SendBackTaskControl({
   workspaceId,
@@ -29,10 +31,18 @@ export function SendBackTaskControl({
       const result = await reviewTaskAction(null, fd);
       if (result && !result.ok) {
         setError(result.error);
+        showAppToast(result.error, "error");
         return;
       }
       setOpen(false);
       setReason("");
+      publishTaskLiveUpdate({
+        workspaceId,
+        taskId,
+        status: "CLAIMED",
+        lastSendBackReason: reason.trim(),
+      });
+      showAppToast("Sent back.");
       router.refresh();
     });
   }

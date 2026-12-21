@@ -42,6 +42,8 @@ import type { FolderMoveOption } from "@/lib/folder-tree";
 import type { TaskPriority, TaskStatus } from "@/generated/prisma/client";
 import { PRIORITY_LABELS, TASK_PRIORITIES } from "@/lib/urgency";
 import { dateOnlyKey, formatDateOnly } from "@/lib/calendar-date";
+import { publishTaskLiveUpdate } from "@/lib/task-live-update";
+import { showAppToast } from "@/app/components/app-toast";
 
 type Person = {
   id: string;
@@ -153,8 +155,15 @@ function TaskEditorMenu({
       const result = await updateTaskAction(null, fd);
       if (result && !result.ok) {
         setError(result.error);
+        showAppToast(result.error, "error");
         return;
       }
+      publishTaskLiveUpdate({
+        workspaceId,
+        taskId: task.id,
+        name: name.trim(),
+      });
+      showAppToast("Task updated.");
       close();
       router.refresh();
     });
@@ -700,6 +709,44 @@ export function WorkspaceTaskRow({
     });
   }
 
+  function addChecklistItem(e: React.FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    const form = e.currentTarget;
+    const label = String(new FormData(form).get("label") ?? "").trim();
+    if (!label) return;
+    setChecklistError(null);
+    startChecklistTransition(async () => {
+      const fd = new FormData();
+      fd.set("workspaceId", workspaceId);
+      fd.set("taskId", task.id);
+      fd.set("label", label);
+      try {
+        const result = await addChecklistItemAction(null, fd);
+        if (result && !result.ok) {
+          setChecklistError(result.error);
+          showAppToast(result.error, "error");
+          return;
+        }
+      } catch {
+        setChecklistError("Couldn’t add that checklist item.");
+        showAppToast("Couldn’t add that checklist item.", "error");
+        return;
+      }
+      form.reset();
+      setDetail((current) => ({
+        checklistItems: [
+          ...(current?.checklistItems ?? task.checklistItems ?? []),
+          { id: `pending-${label}`, label, done: false },
+        ],
+        activities: current?.activities ?? task.activities ?? [],
+        comments: current?.comments ?? [],
+        canDiscuss: current?.canDiscuss ?? false,
+      }));
+      showAppToast("Checklist item added.");
+      reloadChecklist();
+    });
+  }
+
   function toggleChecklistItem(itemId: string) {
     setChecklistError(null);
     startChecklistTransition(async () => {
@@ -991,25 +1038,24 @@ export function WorkspaceTaskRow({
                     ))}
                   </ul>
                   {canChecklist ? (
-                    <InlineActionForm
+                    <form
                       className="mt-3 flex flex-col gap-2 sm:flex-row sm:items-center"
-                      action={addChecklistItemAction}
-                      submitLabel="Add item"
-                      onSuccess={reloadChecklist}
+                      onSubmit={addChecklistItem}
                     >
-                      <input
-                        type="hidden"
-                        name="workspaceId"
-                        value={workspaceId}
-                      />
-                      <input type="hidden" name="taskId" value={task.id} />
                       <input
                         name="label"
                         required
                         placeholder="Checklist step"
                         className="tide-input text-sm"
                       />
-                    </InlineActionForm>
+                      <button
+                        type="submit"
+                        disabled={checklistPending}
+                        className="tide-btn-secondary text-sm disabled:opacity-60"
+                      >
+                        {checklistPending ? "Working…" : "Add item"}
+                      </button>
+                    </form>
                   ) : null}
                   {checklistError ? (
                     <p className="mt-2 text-xs text-[#9b2f22]">{checklistError}</p>

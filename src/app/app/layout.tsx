@@ -18,6 +18,7 @@ import { personLabel } from "@/lib/utils";
 import { parseQuickSettings } from "@/lib/quick-settings";
 import { SettingsReturnMemory } from "@/app/components/settings-return-memory";
 import { TimezoneSync } from "@/app/components/timezone-sync";
+import { AppToastHost } from "@/app/components/app-toast";
 
 export default async function AppSectionLayout({
   children,
@@ -68,6 +69,7 @@ export default async function AppSectionLayout({
         <PushNavigateListener />
         <WebPushPrompt />
         <TimezoneSync />
+        <AppToastHost />
       </RealtimeProvider>
     </div>
   );

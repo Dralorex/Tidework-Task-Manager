@@ -174,6 +174,18 @@ export function checkoutSeatError(
   return null;
 }
 
+/** Quote and Checkout stay off for zero seats, a short seat count, or a plan cap. */
+export function checkoutQuoteError(
+  plan: PlanId,
+  seats: number,
+  memberCount: number,
+) {
+  if (!Number.isFinite(seats) || seats < 1) {
+    return "Enter at least 1 seat.";
+  }
+  return checkoutSeatError(plan, Math.floor(seats), memberCount);
+}
+
 export const PLAN_IDS: PlanId[] = ["FREE", "TEAM", "BUSINESS", "ENTERPRISE"];
 
 export const SEAT_PRICE_TIERS = [

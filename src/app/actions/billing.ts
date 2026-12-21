@@ -22,6 +22,7 @@ import {
 } from "@/lib/promo-codes";
 import { getWorkspaceEntitlements } from "@/lib/entitlements";
 import {
+  checkoutQuoteError,
   checkoutSeatError,
   formatUsdFromCents,
   parsePlanId,
@@ -335,9 +336,9 @@ export async function previewBillingChangeAction(input: {
   const billing = await prisma.workspaceBilling.findUnique({
     where: { workspaceId: input.workspaceId },
   });
-  const seats = Math.max(5, Math.floor(input.seats));
-  const seatError = checkoutSeatError(input.plan, seats, ent.memberCount);
+  const seatError = checkoutQuoteError(input.plan, input.seats, ent.memberCount);
   if (seatError) return { ok: false as const, error: seatError };
+  const seats = Math.max(5, Math.floor(input.seats));
   const foreverComp = Boolean(billing?.compAllPlans && !billing.discountEndsAt);
   if (foreverComp) {
     const until = billing?.discountEndsAt
@@ -480,7 +481,7 @@ export async function applyWorkspaceBillingAction(
 ): Promise<BillingActionResult> {
   const workspaceId = String(formData.get("workspaceId") ?? "").trim();
   const plan = parsePlanId(String(formData.get("plan") ?? ""));
-  const seats = Math.max(5, Math.floor(Number(formData.get("seats") ?? 5)));
+  const seats = Math.floor(Number(formData.get("seats") ?? 0));
   const autoClose = String(formData.get("autoClose") ?? "") === "on";
   if (!workspaceId || !plan) {
     return { ok: false, error: "Pick a plan." };
@@ -492,8 +493,9 @@ export async function applyWorkspaceBillingAction(
     return { ok: false, error: "Only the workspace owner can change billing." };
   }
   const ent = await getWorkspaceEntitlements(workspaceId);
-  const seatError = checkoutSeatError(plan, seats, ent.memberCount);
+  const seatError = checkoutQuoteError(plan, seats, ent.memberCount);
   if (seatError) return { ok: false, error: seatError };
+  const billedSeats = Math.max(5, seats);
   const priorBilling = await prisma.workspaceBilling.findUnique({
     where: { workspaceId },
     select: { taxUse: true },
@@ -519,7 +521,7 @@ export async function applyWorkspaceBillingAction(
     if (siblings.length > 1) {
       return {
         ok: true,
-        url: `/app/w/${workspaceId}/enterprise/combine?plan=${plan}&seats=${seats}`,
+        url: `/app/w/${workspaceId}/enterprise/combine?plan=${plan}&seats=${billedSeats}`,
         message: "Combine the Enterprise workspaces before this plan change.",
       };
     }
@@ -532,7 +534,7 @@ export async function applyWorkspaceBillingAction(
         plan,
         status: "ACTIVE",
         interval: "MONTHLY",
-        seatQuantity: seats,
+        seatQuantity: billedSeats,
         pendingPlan: null,
         pendingSeatQuantity: null,
         pendingEffectiveAt: null,
@@ -550,7 +552,7 @@ export async function applyWorkspaceBillingAction(
 
   if (
     plan === "FREE" &&
-    seats <= SEAT_FREE_INCLUDED &&
+    billedSeats <= SEAT_FREE_INCLUDED &&
     !billing?.stripeSubscriptionId
   ) {
     revalidatePath(`/app/w/${workspaceId}`);
@@ -575,7 +577,7 @@ export async function applyWorkspaceBillingAction(
     applied = await applySubscriptionChange({
       workspaceId,
       nextPlan: plan,
-      nextSeats: seats,
+      nextSeats: billedSeats,
       taxUseChanged,
     });
   } catch (err) {
@@ -652,7 +654,7 @@ export async function applyWorkspaceBillingAction(
       workspaceId,
       plan: paidPlan,
       interval: "MONTHLY",
-      seats,
+      seats: billedSeats,
       successUrl,
       cancelUrl,
       skipTax,
