@@ -40,7 +40,7 @@ export default async function AppSectionLayout({
   const ablyEnabled = isAblyConfigured();
 
   return (
-    <div className="tide-wave-bg min-h-screen">
+    <div className="tide-wave-bg app-shell min-h-screen">
       {!ablyEnabled ? <LiveRefresh intervalMs={45_000} /> : null}
       <RealtimeProvider
         userId={user.id}
