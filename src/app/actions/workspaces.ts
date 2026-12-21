@@ -494,6 +494,46 @@ export async function kickMemberAction(
   return { ok: true };
 }
 
+/** Owner chooses which reviewers still have to send claimed work for approval. */
+export async function updateApprovalRequiredAction(
+  _prev: ActionResult | null,
+  formData: FormData,
+): Promise<ActionResult> {
+  const user = await requireUser();
+  const workspaceId = String(formData.get("workspaceId") ?? "");
+  const membership = await requireMembership(workspaceId, user.id);
+  if (!isOwnerOnlyAction(membership.role)) {
+    return { ok: false, error: "Only the owner can choose who sends work for approval." };
+  }
+
+  const requiredIds = new Set(
+    formData
+      .getAll("mustSendApproval")
+      .map((value) => String(value).trim())
+      .filter(Boolean),
+  );
+
+  const members = await prisma.membership.findMany({
+    where: { workspaceId },
+    select: { id: true, userId: true, role: true },
+  });
+
+  await prisma.$transaction(
+    members.map((member) =>
+      prisma.membership.update({
+        where: { id: member.id },
+        data: {
+          mustSendApproval:
+            member.role !== "MEMBER" && requiredIds.has(member.userId),
+        },
+      }),
+    ),
+  );
+
+  touched(workspaceId);
+  return { ok: true };
+}
+
 export async function updateUrgencyChipPrefsAction(
   _prev: ActionResult | null,
   formData: FormData,

@@ -142,6 +142,7 @@ export function TaskStatusSections({
   workspaceId,
   userId,
   canEdit,
+  mustSendApproval = false,
   isRoot = false,
   folderId = null,
   tasks,
@@ -159,6 +160,7 @@ export function TaskStatusSections({
   workspaceId: string;
   userId: string;
   canEdit: boolean;
+  mustSendApproval?: boolean;
   /** When true (All Tasks), rows show the task’s folder path. */
   isRoot?: boolean;
   /** Limits the Completed menu to this folder and its children. */
@@ -222,6 +224,7 @@ export function TaskStatusSections({
                   workspaceId={workspaceId}
                   userId={userId}
                   canEdit={canEdit}
+                  mustSendApproval={mustSendApproval}
                   isRoot={isRoot}
                   task={task}
                   publicTagOptions={publicTagOptions}

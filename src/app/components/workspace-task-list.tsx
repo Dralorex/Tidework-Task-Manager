@@ -17,7 +17,7 @@ import { TaskStatusSections } from "@/app/components/task-status-sections";
 import type { UrgencyChipPrefs } from "@/app/components/task-ui";
 import type { FolderMoveOption } from "@/lib/folder-tree";
 
-const UNDO_MS = 8000;
+const UNDO_MS = 10000;
 
 type UndoNotice = {
   kind: "delete" | "complete";
@@ -30,6 +30,7 @@ export function WorkspaceTaskList({
   workspaceId,
   userId,
   canEdit,
+  mustSendApproval = false,
   isRoot,
   folderId = null,
   tasks,
@@ -49,6 +50,7 @@ export function WorkspaceTaskList({
   workspaceId: string;
   userId: string;
   canEdit: boolean;
+  mustSendApproval?: boolean;
   isRoot: boolean;
   folderId?: string | null;
   tasks: WorkspaceTaskData[];
@@ -165,6 +167,7 @@ export function WorkspaceTaskList({
                 workspaceId={workspaceId}
                 userId={userId}
                 canEdit={canEdit}
+                mustSendApproval={mustSendApproval}
                 isRoot={isRoot}
                 task={task}
                 publicTagOptions={publicTagOptions}
@@ -185,6 +188,7 @@ export function WorkspaceTaskList({
         workspaceId={workspaceId}
         userId={userId}
         canEdit={canEdit}
+        mustSendApproval={mustSendApproval}
         isRoot={isRoot}
         folderId={isRoot ? null : folderId}
         tasks={sorted}
@@ -204,22 +208,42 @@ export function WorkspaceTaskList({
       {undoNotice ? (
         <div
           role="status"
-          className="fixed bottom-4 left-1/2 z-[220] flex w-[min(28rem,calc(100%-2rem))] -translate-x-1/2 items-center justify-between gap-3 rounded-xl border border-[color:var(--panel-border)] bg-[color:var(--menu-bg)] px-4 py-3 shadow-lg"
+          className="fixed bottom-4 left-1/2 z-[220] w-[min(28rem,calc(100%-2rem))] -translate-x-1/2 overflow-hidden rounded-xl border border-[color:var(--panel-border)] bg-[color:var(--menu-bg)] shadow-lg"
         >
-          <p className="min-w-0 text-sm text-[#0A3D45]">
-            {undoNotice.kind === "complete" ? "Completed" : "Deleted"} “{undoNotice.name}”.
-            {undoError ? (
-              <span className="mt-1 block text-xs text-[#9b2f22]">{undoError}</span>
-            ) : null}
-          </p>
-          <button
-            type="button"
-            className="tide-btn-secondary shrink-0 text-xs"
-            disabled={pending}
-            onClick={undoNoticeAction}
-          >
-            {pending ? "Undoing…" : "Undo"}
-          </button>
+          <div className="flex items-center justify-between gap-3 px-4 py-3">
+            <p className="min-w-0 text-sm text-[#0A3D45]">
+              {undoNotice.kind === "complete" ? "Completed" : "Deleted"} “{undoNotice.name}”.
+              {undoError ? (
+                <span className="mt-1 block text-xs text-[#9b2f22]">{undoError}</span>
+              ) : null}
+            </p>
+            <div className="flex shrink-0 items-center gap-2">
+              <button
+                type="button"
+                className="tide-btn-secondary text-xs"
+                disabled={pending}
+                onClick={undoNoticeAction}
+              >
+                {pending ? "Undoing…" : "Undo"}
+              </button>
+              <button
+                type="button"
+                className="text-xs font-semibold text-[#0A3D45]/70 underline-offset-2 hover:underline"
+                disabled={pending}
+                onClick={() => {
+                  setUndoError(null);
+                  setUndoNotice(null);
+                }}
+              >
+                Skip
+              </button>
+            </div>
+          </div>
+          <div
+            key={`${undoNotice.kind}:${undoNotice.taskId}`}
+            className="rowgon-undo-countdown h-1 bg-[color:var(--tide-mid)]"
+            aria-hidden
+          />
         </div>
       ) : null}
     </div>

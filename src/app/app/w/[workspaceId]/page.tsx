@@ -16,6 +16,7 @@ import {
   WorkspaceSoftNavShell,
 } from "@/app/components/workspace-soft-nav-shell";
 import { WorkspaceTaskList } from "@/app/components/workspace-task-list";
+import { ApprovalRequiredSettings } from "@/app/components/approval-required-settings";
 import { inviteMemberAction } from "@/app/actions/workspaces";
 import { FriendInvitePicker } from "@/app/components/friend-invite-picker";
 import { PendingInvitesDropdown } from "@/app/components/pending-invites-dropdown";
@@ -699,6 +700,7 @@ export default async function WorkspacePage({
     canInvite && ui.sidebarInvite ? { id: "invite", label: "Invite" } : null,
     canManageRoles && ui.sidebarRoles ? { id: "roles", label: "Roles" } : null,
     canManageRoles ? { id: "urgency", label: "Urgency Chips" } : null,
+    isOwner ? { id: "approval", label: "Approval" } : null,
     canManageRoles ? { id: "defaults", label: "Interface Defaults" } : null,
     user.showInterfaceTogglesInWorkspace
       ? { id: "mine", label: "My Interface" }
@@ -925,6 +927,17 @@ export default async function WorkspacePage({
                 canManage={canManageRoles}
               />
             ),
+            approval: isOwner ? (
+              <ApprovalRequiredSettings
+                workspaceId={workspaceId}
+                members={workspaceMembers.map((member) => ({
+                  userId: member.userId,
+                  label: personLabel(member.user),
+                  role: member.role,
+                  mustSendApproval: member.mustSendApproval,
+                }))}
+              />
+            ) : null,
             urgency: (
               <UrgencyChipSettings
                 workspaceId={workspaceId}
@@ -1093,6 +1106,7 @@ export default async function WorkspacePage({
               workspaceId={workspaceId}
               userId={user.id}
               canEdit={canEdit}
+              mustSendApproval={membership.mustSendApproval}
               isRoot={listIsRoot}
               folderId={listIsRoot ? null : currentFolder?.id}
               tasks={tasks.map((task) => ({

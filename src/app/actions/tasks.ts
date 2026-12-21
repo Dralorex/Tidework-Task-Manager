@@ -1158,7 +1158,7 @@ export async function completeOwnTaskAction(
   const taskId = String(formData.get("taskId") ?? "");
 
   const membership = await requireMembership(workspaceId, user.id);
-  if (!canEditContent(membership.role)) {
+  if (!canEditContent(membership.role) || membership.mustSendApproval) {
     return { ok: false, error: "Send this task for review instead." };
   }
 

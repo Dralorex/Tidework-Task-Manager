@@ -31,7 +31,9 @@ describe("task delete path", () => {
     const list = read("src/app/components/workspace-task-list.tsx");
     assert.match(list, /rowgon-task-deleted/);
     assert.match(list, /Undo/);
-    assert.match(list, /8000/);
+    assert.match(list, /10000/);
+    assert.match(list, /Skip/);
+    assert.match(list, /rowgon-undo-countdown/);
     const undoComplete = actions.slice(
       actions.indexOf("export async function undoCompleteTaskAction"),
     );

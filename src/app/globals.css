@@ -900,6 +900,22 @@ body {
   pointer-events: none;
 }
 
+@keyframes rowgon-undo-countdown {
+  from { transform: scaleX(1); }
+  to { transform: scaleX(0); }
+}
+
+.rowgon-undo-countdown {
+  transform-origin: left center;
+  animation: rowgon-undo-countdown 10s linear forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rowgon-undo-countdown {
+    animation: none;
+  }
+}
+
 @keyframes rowgon-settle {
   from { transform: scale(0.98); }
   to { transform: scale(1); }

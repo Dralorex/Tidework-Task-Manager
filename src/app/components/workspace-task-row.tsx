@@ -546,6 +546,7 @@ export function WorkspaceTaskRow({
   task,
   userId,
   canEdit,
+  mustSendApproval = false,
   isRoot,
   publicTagOptions = [],
   privateTagOptions = [],
@@ -561,6 +562,7 @@ export function WorkspaceTaskRow({
   task: WorkspaceTaskData;
   userId: string;
   canEdit: boolean;
+  mustSendApproval?: boolean;
   isRoot: boolean;
   publicTagOptions?: string[];
   privateTagOptions?: string[];
@@ -580,6 +582,7 @@ export function WorkspaceTaskRow({
     (task.status === "OPEN" || (task.status === "CLAIMED" && !task.assigneeId));
   const canCompleteOwn =
     canEdit &&
+    !mustSendApproval &&
     task.assigneeId === userId &&
     (task.status === "CLAIMED" || task.status === "OPEN");
   const canReadyForReview =
