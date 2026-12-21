@@ -49,7 +49,8 @@ import { canEditContent, canManagePeople, isOwnerOnlyAction } from "@/lib/permis
 import { compareTasksByUrgency } from "@/lib/urgency";
 import { utcStartOfDay, zonedDayKey } from "@/lib/calendar-date";
 import { resolveUserTimeZone } from "@/lib/user-timezone";
-import { personLabel, searchRelevance } from "@/lib/utils";
+import { personLabel } from "@/lib/utils";
+import { searchTaskRelevance } from "@/lib/task-search";
 import { parseTagNames } from "@/lib/tags";
 import { TagFilterField } from "@/app/components/tag-filter-field";
 import { WorkspacePulseStrip } from "@/app/components/workspace-pulse-strip";
@@ -78,6 +79,7 @@ const personSelect = {
 
 const taskInclude = {
   assignee: { select: personSelect },
+  createdBy: { select: personSelect },
   folder: { select: { id: true, name: true } },
   lastUnclaimedBy: { select: personSelect },
   lastSentBackBy: { select: personSelect },
@@ -393,7 +395,7 @@ export default async function WorkspacePage({
     tasks = tasks
       .map((t) => ({
         task: t,
-        relevance: q ? searchRelevance(q, t.name) : 1,
+        relevance: q ? searchTaskRelevance(q, t) : 1,
       }))
       .filter(({ task, relevance }) => {
         if (q && relevance <= 0) return false;
@@ -817,7 +819,7 @@ export default async function WorkspacePage({
             <input
               name="q"
               defaultValue={q}
-              placeholder="Search names…"
+              placeholder="Search tasks, tags, folders, people…"
               className="tide-input min-w-[12rem]"
             />
             <TagFilterField tags={searchTagOptions} defaultValue={tagFilterRaw} />
