@@ -7,7 +7,14 @@ import { getCurrentUser } from "@/lib/auth";
 import { prisma } from "@/lib/db";
 import { getWorkspaceEntitlements } from "@/lib/entitlements";
 import { isOwnerOnlyAction, requireMembership } from "@/lib/permissions";
-import { PLANS, type PlanId } from "@/lib/plans";
+import {
+  chatStorageLabel,
+  PLANS,
+  seatCapLabel,
+  seatLadderSummary,
+  taskHistoryLabel,
+  type PlanId,
+} from "@/lib/plans";
 import { percentDiscountActive } from "@/lib/promo-code";
 import { parseTaxUse } from "@/lib/tax-place";
 import { getStorageSnapshot } from "@/lib/storage-usage";
@@ -94,6 +101,27 @@ export default async function WorkspaceBillingPage({
           allowance={storage.chatAllowance}
         />
       </div>
+      <section className="tide-panel mt-6 p-4 text-sm text-[#0A3D45]/75">
+        <h2 className="font-[family-name:var(--font-display)] text-xl text-[#0A3D45]">
+          Seats and storage
+        </h2>
+        <p className="mt-2">{seatLadderSummary()}</p>
+        <p className="mt-2">
+          {ent.definition.name}: {seatCapLabel(ent.plan)}. Free can buy seats
+          6–10 and stay on Free. An 11th person needs Team.
+        </p>
+        <p className="mt-2">
+          Task history adds 8 MB for each billed seat. At 5 seats,{" "}
+          {ent.definition.name} includes {taskHistoryLabel(ent.plan)}. Workspace
+          chat storage is {chatStorageLabel(ent.plan)}. Chat file sharing is
+          coming.
+        </p>
+        <p className="mt-2">
+          <Link href="/pricing" className="underline underline-offset-2">
+            Compare plans
+          </Link>
+        </p>
+      </section>
       {ent.plan === "ENTERPRISE" ? (
         <p className="mt-4 text-sm">
           <Link

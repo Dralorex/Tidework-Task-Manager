@@ -10,7 +10,14 @@ import {
   saveBillingLocationAction,
 } from "@/app/actions/billing";
 import { PageInfoTip } from "@/app/components/page-info-tip";
-import { checkoutSeatError, formatUsdFromCents, PLANS, type PlanId } from "@/lib/plans";
+import {
+  checkoutSeatError,
+  formatUsdFromCents,
+  PLANS,
+  seatCapLabel,
+  seatLadderSummary,
+  type PlanId,
+} from "@/lib/plans";
 import { taxLabel, type TaxUse } from "@/lib/tax-place";
 
 const PAID_CHOICES: PlanId[] = ["TEAM", "BUSINESS", "ENTERPRISE"];
@@ -304,10 +311,11 @@ export function WorkspaceBillingEditor({
           Plan and seats
         </h2>
         <p className="text-sm text-[#0A3D45]/70">
-          People 1–5 are included. A plan can be taken with no extra seats.
-          You currently have {memberCount} {memberCount === 1 ? "member" : "members"}.
-          {currentPlan === "FREE"
-            ? " On Free, seats 6–10 are $2.50 each. An 11th person needs Team."
+          {seatLadderSummary()} {seatCapLabel(plan)}. A plan can be taken with
+          no extra seats. You currently have {memberCount}{" "}
+          {memberCount === 1 ? "member" : "members"}.
+          {plan === "FREE"
+            ? " On Free, seats 6–10 are $2.50 each, so 10 people on Free is $12.50/mo. An 11th person needs Team."
             : ""}
         </p>
         <div className="flex flex-wrap gap-2">

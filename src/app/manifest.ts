@@ -5,7 +5,7 @@ export default function manifest(): MetadataRoute.Manifest {
     name: "Rowgon Task Manager",
     short_name: "Rowgon",
     description:
-      "Nested folders, urgency that pulls due tasks up, friends, and private chats.",
+      "Team tasks with claim, review, nested folders, and urgency sorting.",
     start_url: "/app",
     display: "standalone",
     background_color: "#FDFBF5",

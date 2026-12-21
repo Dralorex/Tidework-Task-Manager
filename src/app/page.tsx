@@ -1,7 +1,15 @@
 import Link from "next/link";
-import { BrandLockup } from "@/app/components/brand-mark";
-import { getCurrentUser } from "@/lib/auth";
 import { redirect } from "next/navigation";
+import { PlanCards, PricingLink } from "@/app/components/plan-cards";
+import { ProductPreview } from "@/app/components/product-preview";
+import { PublicNav } from "@/app/components/public-nav";
+import { getCurrentUser } from "@/lib/auth";
+import {
+  formatUsdFromCents,
+  monthlyTotalCents,
+  PLANS,
+  seatLadderSummary,
+} from "@/lib/plans";
 
 export default async function HomePage() {
   const user = await getCurrentUser();
@@ -19,36 +27,85 @@ export default async function HomePage() {
       />
 
       <div className="relative mx-auto flex min-h-screen max-w-5xl flex-col px-6 pb-16 pt-8">
-        <nav className="flex items-center justify-between animate-tide-rise">
-          <BrandLockup size="lg" />
-          <div className="flex items-center gap-3">
-            <Link href="/login" className="text-sm font-semibold text-[#0A3D45]/80 hover:text-[#0A3D45]">
-              Sign in
-            </Link>
-            <Link href="/signup" className="tide-btn-primary text-sm">
-              Get started
-            </Link>
-          </div>
-        </nav>
+        <PublicNav />
 
-        <section className="flex flex-1 flex-col justify-center gap-8 py-16 md:max-w-2xl">
-          <p className="animate-tide-swell text-[#0A3D45]">
-            <BrandLockup size="hero" />
+        <section className="mt-12 max-w-3xl">
+          <p className="text-sm font-semibold uppercase tracking-wide text-[#0A3D45]/60">
+            Team tasks for a solo operator or a company
           </p>
-          <h1 className="animate-tide-rise-delay max-w-xl font-[family-name:var(--font-display)] text-2xl font-medium leading-snug text-[#0A3D45]/90 sm:text-3xl">
-            Work with the tide.
+          <h1 className="mt-3 font-[family-name:var(--font-display)] text-4xl font-medium leading-tight text-[#0A3D45] sm:text-5xl">
+            Claim the work, check it, and approve it.
           </h1>
-          <p className="animate-tide-rise-delay-2 max-w-lg text-lg text-[#0A3D45]/75">
-            Nest folders, claim work, and let urgency pull the next due task to the top —
-            with friends, reviews, and chats that stay in the right circle.
+          <p className="mt-4 max-w-2xl text-lg text-[#0A3D45]/75">
+            Rowgon is a workspace for teams. People pick up tasks, do the work,
+            submit it for review, and a reviewer approves it. Nested folders and
+            urgency sorting keep the next task obvious.
           </p>
-          <div className="animate-tide-rise-delay-2 flex flex-wrap gap-3">
+          <div className="mt-6 flex flex-wrap gap-3">
             <Link href="/signup" className="tide-btn-primary">
               Get started
             </Link>
-            <Link href="/login" className="tide-btn-secondary">
-              I already have an account
-            </Link>
+            <PricingLink />
+          </div>
+        </section>
+
+        <section className="mt-12 grid gap-4 md:grid-cols-2">
+          <article className="tide-panel p-5">
+            <h2 className="font-[family-name:var(--font-display)] text-2xl text-[#0A3D45]">
+              Claim, do, submit, review, approve
+            </h2>
+            <p className="mt-2 text-sm text-[#0A3D45]/75">
+              Work is picked up and checked. Completion and review notes stay
+              with the task.
+            </p>
+          </article>
+          <article className="tide-panel p-5">
+            <h2 className="font-[family-name:var(--font-display)] text-2xl text-[#0A3D45]">
+              Folders and custom roles
+            </h2>
+            <p className="mt-2 text-sm text-[#0A3D45]/75">
+              Nest folders, then set who can view, claim, and review in each
+              folder.
+            </p>
+          </article>
+          <article className="tide-panel p-5">
+            <h2 className="font-[family-name:var(--font-display)] text-2xl text-[#0A3D45]">
+              Urgency sorting
+            </h2>
+            <p className="mt-2 text-sm text-[#0A3D45]/75">
+              Priority and due date combine into a score, so the next task rises
+              to the top.
+            </p>
+          </article>
+          <article className="tide-panel p-5">
+            <h2 className="font-[family-name:var(--font-display)] text-2xl text-[#0A3D45]">
+              Price
+            </h2>
+            <p className="mt-2 text-sm text-[#0A3D45]/75">
+              Free is {formatUsdFromCents(PLANS.FREE.baseMonthlyCents)}. Team is{" "}
+              {formatUsdFromCents(PLANS.TEAM.baseMonthlyCents)}/mo, Business is{" "}
+              {formatUsdFromCents(PLANS.BUSINESS.baseMonthlyCents)}/mo, and
+              Enterprise is {formatUsdFromCents(PLANS.ENTERPRISE.baseMonthlyCents)}
+              /mo. Each plan includes 5 seats.
+            </p>
+          </article>
+        </section>
+
+        <section className="mt-12">
+          <ProductPreview />
+        </section>
+
+        <section className="mt-12">
+          <h2 className="font-[family-name:var(--font-display)] text-3xl text-[#0A3D45]">
+            Plans
+          </h2>
+          <p className="mt-2 max-w-3xl text-sm text-[#0A3D45]/75">
+            {seatLadderSummary()} Free can buy seats 6–10 and stay on Free. Ten
+            people on Free is {formatUsdFromCents(monthlyTotalCents("FREE", 10))}
+            /mo. An 11th person needs Team.
+          </p>
+          <div className="mt-5">
+            <PlanCards />
           </div>
         </section>
       </div>

@@ -882,7 +882,7 @@ export default async function WorkspacePage({
             invite: (
               <ChatSidebarSection
                 title="Invite"
-                description="Invite a friend by username, or type an email. They’ll get a link to join this workspace."
+                description="Invite a teammate by username, or type an email. They’ll get a link to join this workspace."
               >
                 <InlineActionForm
                   className="flex flex-col gap-2"
