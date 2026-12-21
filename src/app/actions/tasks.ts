@@ -1279,6 +1279,57 @@ export async function undoCompleteTaskAction(
   return { ok: true };
 }
 
+/** Reviewers can put a completed task back in progress. */
+export async function reopenCompletedTaskAction(
+  _prev: ActionResult | null,
+  formData: FormData,
+): Promise<ActionResult> {
+  const user = await requireUser();
+  const workspaceId = String(formData.get("workspaceId") ?? "");
+  const taskId = String(formData.get("taskId") ?? "");
+
+  const membership = await requireMembership(workspaceId, user.id);
+  if (!canEditContent(membership.role)) {
+    return { ok: false, error: "Only editors and above can reopen a completed task." };
+  }
+
+  const task = await prisma.task.findFirst({
+    where: { id: taskId, workspaceId, deletedAt: null },
+  });
+  if (!task || task.status !== "DONE") {
+    return { ok: false, error: "That task isn’t completed." };
+  }
+
+  const denied = await requireTaskFolderAccess(
+    workspaceId,
+    membership.id,
+    task.folderId,
+    membership.role,
+  );
+  if (denied) return denied;
+
+  await prisma.task.update({
+    where: { id: taskId },
+    data: {
+      status: task.assigneeId ? "CLAIMED" : "OPEN",
+      completedAt: null,
+      completionComment: null,
+    },
+  });
+
+  await recordTaskActivity({
+    taskId,
+    actorId: user.id,
+    type: "reopened",
+    message: `${personLabel(user)} reopened this task`,
+  });
+  await syncCalendarForTask(taskId);
+  touched(workspaceId);
+  revalidatePath("/app/calendar");
+  revalidatePath("/app", "layout");
+  return { ok: true };
+}
+
 export async function completeTaskAction(
   _prev: ActionResult | null,
   formData: FormData,

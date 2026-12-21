@@ -26,6 +26,7 @@ import {
   deleteTaskAction,
   forceUnclaimTaskAction,
   moveTaskToFolderAction,
+  reopenCompletedTaskAction,
   reviewTaskAction,
   toggleChecklistItemForm,
   updateTaskAction,
@@ -1059,6 +1060,17 @@ export function WorkspaceTaskRow({
                     />
                   ))}
                 </div>
+              ) : null}
+
+              {isDone && canEdit ? (
+                <InlineActionForm
+                  className="flex flex-col gap-2"
+                  action={reopenCompletedTaskAction}
+                  submitLabel="Reopen"
+                >
+                  <input type="hidden" name="workspaceId" value={workspaceId} />
+                  <input type="hidden" name="taskId" value={task.id} />
+                </InlineActionForm>
               ) : null}
 
               {canCompleteOwn ? (
