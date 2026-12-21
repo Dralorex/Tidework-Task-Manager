@@ -374,6 +374,8 @@ export default async function WorkspacePage({
     new Set([...publicTagOptions, ...privateTagOptions]),
   ).sort((a, b) => a.localeCompare(b));
 
+  const urgencyNow = new Date();
+  const urgencyTimeZone = await resolveUserTimeZone(user.timeZone);
   tasks = tasks
     .map((t) => ({
       ...t,
@@ -383,7 +385,9 @@ export default async function WorkspacePage({
           (tt.tag.creatorId === user.id && t.assigneeId === user.id),
       ),
     }))
-    .sort(compareTasksByUrgency);
+    .sort((a, b) =>
+      compareTasksByUrgency(a, b, urgencyNow, urgencyTimeZone),
+    );
 
   if (q || tagFilters.length > 0) {
     tasks = tasks
@@ -400,7 +404,11 @@ export default async function WorkspacePage({
         }
         return true;
       })
-      .sort((a, b) => b.relevance - a.relevance || compareTasksByUrgency(a.task, b.task))
+      .sort(
+        (a, b) =>
+          b.relevance - a.relevance ||
+          compareTasksByUrgency(a.task, b.task, urgencyNow, urgencyTimeZone),
+      )
       .map(({ task }) => task);
   }
 

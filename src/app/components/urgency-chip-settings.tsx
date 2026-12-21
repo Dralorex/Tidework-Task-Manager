@@ -54,7 +54,7 @@ export function UrgencyChipSettings({
     <div className="tide-panel p-4">
       <ChatSidebarSection
         title="Urgency chips"
-        description="Choose which priority chips appear on task rows. Faces show level names; hover shows /100 scores. Total = Base + Date (capped at 100)."
+        description="Choose which priority chips appear on task rows. Faces show level names; hover shows Base + Date = Total."
       >
         <ul className="space-y-2 text-sm text-[color:var(--tide-deep)]">
           <li>

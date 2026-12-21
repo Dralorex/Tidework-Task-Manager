@@ -7,11 +7,12 @@ import {
 } from "@/lib/calendar-date";
 
 /**
- * Urgency on a 0–100 scale:
+ * Urgency:
  * - Base: manual priority (10–80, eight levels × 10)
  * - Date: due pressure (0–90) via cubic ease-in toward the due date
- * - Total: clamp(Base + Date, 100) — near deadlines, Date can force Critical
- *   even from Minimal base (~2 days out).
+ * - Total: Base + Date, uncapped, so a Critical overdue task still ranks
+ *   above a Minimal overdue task. Near deadlines, Date can still force the
+ *   Critical band even from a Minimal base (~2 days out).
  */
 
 export const PRIORITY_WEIGHT: Record<TaskPriority, number> = {
@@ -38,7 +39,7 @@ export const PRIORITY_LABELS: Record<TaskPriority, string> = {
 
 export const TASK_PRIORITIES = Object.keys(PRIORITY_WEIGHT) as TaskPriority[];
 
-/** Max Date contribution on the /100 scale. */
+/** Max Date contribution. */
 export const DATE_MAX = 90;
 /** Days ahead where Date pressure starts rising from ~0. */
 export const DATE_HORIZON_DAYS = 28;
@@ -121,7 +122,7 @@ export function urgencyParts(
 ) {
   const base = priorityBase(priority);
   const date = duePressure(dueDate, now, timeZone);
-  const total = Math.min(100, base + date);
+  const total = base + date;
   return { base, date, total };
 }
 
@@ -136,7 +137,7 @@ export function urgencyScore(
 
 export type UrgencyLevel = "critical" | "high" | "medium" | "low" | "calm";
 
-/** Map Total /100 onto visual urgency bands. */
+/** Map Total onto visual urgency bands. Critical starts at 80. */
 export function urgencyLevel(score: number): UrgencyLevel {
   if (score >= 80) return "critical";
   if (score >= 60) return "high";
@@ -185,15 +186,19 @@ export function urgencyTag(level: UrgencyLevel): string {
 }
 
 export function formatBaseHover(base: number): string {
-  return `Priority level: ${base}/100`;
+  return `Priority level: ${base}`;
 }
 
 export function formatDateHover(date: number): string {
-  return `Date pressure: ${date}/100`;
+  return `Date pressure: ${date}`;
 }
 
-export function formatTotalHover(total: number): string {
-  return `Total urgency: ${total}/100`;
+export function formatTotalHover(
+  total: number,
+  parts?: { base: number; date: number },
+): string {
+  if (!parts) return `Total urgency: ${total}`;
+  return `Total ${total} = Base ${parts.base} + Date ${parts.date}`;
 }
 
 /** Notify when Date pressure reaches “Soon” (~7 days on the curve). */
@@ -201,8 +206,10 @@ export const DEADLINE_NOTIFY_DATE_MIN = 38;
 
 export function compareTasksByUrgency<
   T extends { priority: TaskPriority; dueDate: Date | null; createdAt: Date },
->(a: T, b: T, now = new Date()): number {
-  const scoreDiff = urgencyScore(b.priority, b.dueDate, now) - urgencyScore(a.priority, a.dueDate, now);
+>(a: T, b: T, now = new Date(), timeZone?: string): number {
+  const scoreDiff =
+    urgencyScore(b.priority, b.dueDate, now, timeZone) -
+    urgencyScore(a.priority, a.dueDate, now, timeZone);
   if (scoreDiff !== 0) return scoreDiff;
   if (a.dueDate && b.dueDate) {
     const dueDiff = a.dueDate.getTime() - b.dueDate.getTime();
@@ -216,33 +223,33 @@ export type TaskSortMode = "total" | "base" | "due";
 
 export function compareTasksByBase<
   T extends { priority: TaskPriority; dueDate: Date | null; createdAt: Date },
->(a: T, b: T): number {
+>(a: T, b: T, now = new Date(), timeZone?: string): number {
   const baseDiff = priorityBase(b.priority) - priorityBase(a.priority);
   if (baseDiff !== 0) return baseDiff;
-  return compareTasksByUrgency(a, b);
+  return compareTasksByUrgency(a, b, now, timeZone);
 }
 
 /** Soonest due first; tasks with no due date sink. */
 export function compareTasksByDueDate<
   T extends { priority: TaskPriority; dueDate: Date | null; createdAt: Date },
->(a: T, b: T): number {
+>(a: T, b: T, now = new Date(), timeZone?: string): number {
   if (a.dueDate && b.dueDate) {
     const dueDiff = a.dueDate.getTime() - b.dueDate.getTime();
     if (dueDiff !== 0) return dueDiff;
   } else if (a.dueDate) return -1;
   else if (b.dueDate) return 1;
-  return compareTasksByUrgency(a, b);
+  return compareTasksByUrgency(a, b, now, timeZone);
 }
 
 export function compareTasksBySortMode<
   T extends { priority: TaskPriority; dueDate: Date | null; createdAt: Date },
->(mode: TaskSortMode, a: T, b: T, now = new Date()): number {
+>(mode: TaskSortMode, a: T, b: T, now = new Date(), timeZone?: string): number {
   switch (mode) {
     case "base":
-      return compareTasksByBase(a, b);
+      return compareTasksByBase(a, b, now, timeZone);
     case "due":
-      return compareTasksByDueDate(a, b);
+      return compareTasksByDueDate(a, b, now, timeZone);
     default:
-      return compareTasksByUrgency(a, b, now);
+      return compareTasksByUrgency(a, b, now, timeZone);
   }
 }
