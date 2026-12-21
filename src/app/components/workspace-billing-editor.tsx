@@ -10,7 +10,7 @@ import {
   saveBillingLocationAction,
 } from "@/app/actions/billing";
 import { PageInfoTip } from "@/app/components/page-info-tip";
-import { formatUsdFromCents, PLANS, type PlanId } from "@/lib/plans";
+import { checkoutSeatError, formatUsdFromCents, PLANS, type PlanId } from "@/lib/plans";
 import { taxLabel, type TaxUse } from "@/lib/tax-place";
 
 const CHOICES: PlanId[] = ["TEAM", "BUSINESS", "ENTERPRISE"];
@@ -133,11 +133,11 @@ export function WorkspaceBillingEditor({
       setQuoting(false);
       return;
     }
-    const cap = PLANS[plan].maxSeats;
-    if (cap != null && seats > cap) {
+    const seatError = checkoutSeatError(plan, seats, memberCount);
+    if (seatError) {
       setQuote(null);
       setQuoting(false);
-      setQuoteError(`${PLANS[plan].name} allows up to ${cap} seats.`);
+      setQuoteError(seatError);
       return;
     }
     let cancel = false;
@@ -166,7 +166,7 @@ export function WorkspaceBillingEditor({
       cancel = true;
       window.clearTimeout(timer);
     };
-  }, [workspaceId, plan, seats, locCountry, locRegion, taxUse]);
+  }, [workspaceId, plan, seats, memberCount, locCountry, locRegion, taxUse]);
 
   function apply() {
     setError(null);
@@ -237,7 +237,7 @@ export function WorkspaceBillingEditor({
       <section className="tide-panel space-y-3 p-4">
         <h2 className="flex items-center gap-2 font-[family-name:var(--font-display)] text-xl text-[#0A3D45]">
           Code
-          <PageInfoTip text="Enter a known code. It will show you the discount and how many months it will last." />
+          <PageInfoTip text="Enter a known code. It will show the discount, and whether it lasts for a set number of months or does not end by months." />
         </h2>
         <div className="flex flex-wrap gap-2">
           <input
@@ -312,7 +312,15 @@ export function WorkspaceBillingEditor({
             <button
               key={choice}
               type="button"
-              onClick={() => setPlan(choice)}
+              onClick={() => {
+                setPlan(choice);
+                const cap = PLANS[choice].maxSeats;
+                setSeats((current) => {
+                  const covered = Math.max(current, memberCount, 5);
+                  if (cap != null && memberCount <= cap) return Math.min(covered, cap);
+                  return covered;
+                });
+              }}
               className={
                 plan === choice ? "tide-btn-primary text-sm" : "tide-btn-secondary text-sm"
               }
@@ -325,7 +333,7 @@ export function WorkspaceBillingEditor({
           Seats
           <input
             type="number"
-            min={5}
+            min={Math.max(5, memberCount)}
             max={max ?? undefined}
             value={seats}
             onChange={(event) => setSeats(Number(event.target.value))}

@@ -405,6 +405,58 @@ export async function stripeCouponForCheckout(workspaceId: string) {
   return couponId;
 }
 
+/**
+ * An older coupon can still carry the last redeem day. A workspace that
+ * already redeemed keeps its discount, so checkout gets a fresh coupon
+ * without that cutoff.
+ */
+export async function replaceExpiredCheckoutCoupon(workspaceId: string) {
+  const billing = await prisma.workspaceBilling.findUnique({
+    where: { workspaceId },
+    select: {
+      discountEndsAt: true,
+      discountPercent: true,
+      compAllPlans: true,
+    },
+  });
+  if (!billing || !percentDiscountActive(billing)) return null;
+  const redemption = await prisma.promoRedemption.findFirst({
+    where: { workspaceId },
+    orderBy: { redeemedAt: "desc" },
+    select: { promoCodeId: true },
+  });
+  if (!redemption) return null;
+  const promo = await prisma.promoCode.findUnique({
+    where: { id: redemption.promoCodeId },
+  });
+  if (!promo) return null;
+  const stripe = getStripe();
+  if (!stripe) return null;
+  try {
+    const coupon = await stripe.coupons.create({
+      percent_off: promo.discountPercent,
+      name: `${promo.discountPercent}% ${promo.code}`.slice(0, 40),
+      duration: promo.durationMonths > 0 ? "repeating" : "forever",
+      ...(promo.durationMonths > 0
+        ? { duration_in_months: promo.durationMonths }
+        : {}),
+      metadata: {
+        promoCodeId: promo.id,
+        code: promo.code,
+        workspaceId,
+      },
+    });
+    await prisma.workspaceBilling.update({
+      where: { workspaceId },
+      data: { stripeCouponId: coupon.id },
+    });
+    return coupon.id;
+  } catch (err) {
+    console.error("[billing:coupon-replace]", err);
+    return null;
+  }
+}
+
 async function ensureStripeCoupon(promoId: string) {
   const promo = await prisma.promoCode.findUnique({ where: { id: promoId } });
   if (!promo) return null;

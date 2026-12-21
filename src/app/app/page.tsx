@@ -76,7 +76,7 @@ export default async function AppHomePage() {
                 key={m.id}
                 href={`/app/w/${m.workspaceId}`}
                 pending="sheen"
-                className="tide-panel relative block border border-[#0A3D45]/10 bg-white/50 p-5 opacity-90 transition hover:opacity-100"
+                className="tide-panel relative block p-5 opacity-90 transition hover:opacity-100"
               >
                 <p className="font-[family-name:var(--font-display)] text-xl text-[#0A3D45]">
                   {m.workspace.name}

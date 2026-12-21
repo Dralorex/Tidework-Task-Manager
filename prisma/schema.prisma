@@ -929,7 +929,7 @@ model PromoCode {
   discountPercent     Int       @default(100)
   /** Monthly bills the discount covers. 0 means it does not expire by months. */
   durationMonths      Int       @default(1)
-  /** Last moment a workspace can redeem this code. Null means no last day. */
+  /** Last moment of the Denver day a workspace can redeem this code. Null means no last day. */
   expiresAt           DateTime?
   active              Boolean   @default(true)
   /** Set when an admin turns the code off. The row and its uses stay. */
