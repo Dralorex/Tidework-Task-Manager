@@ -3,6 +3,7 @@
 import { revalidatePath } from "next/cache";
 import { requireUser } from "@/lib/auth";
 import { prisma } from "@/lib/db";
+import { assertCanAccessFolder } from "@/lib/folder-access";
 import { canEditContent, requireMembership } from "@/lib/permissions";
 import type { ActionResult } from "@/app/actions/auth";
 import {
@@ -363,37 +364,44 @@ export async function moveCalendarItemAction(
     return { ok: true };
   }
 
-  // task — recordId is CalendarEvent id
-  const cal = await prisma.calendarEvent.findFirst({
-    where: { id: recordId, userId: user.id },
-    include: { task: true },
+  // task — recordId is the task id
+  const task = await prisma.task.findFirst({
+    where: { id: recordId, deletedAt: null },
   });
-  if (!cal) return { ok: false, error: "Task event not found." };
+  if (!task) return { ok: false, error: "Task event not found." };
 
   const membership = await prisma.membership.findUnique({
     where: {
       workspaceId_userId: {
-        workspaceId: cal.task.workspaceId,
+        workspaceId: task.workspaceId,
         userId: user.id,
       },
     },
   });
   if (!membership) return { ok: false, error: "Forbidden." };
 
-  const isAssignee = cal.task.assigneeId === user.id;
+  const folderAccess = await assertCanAccessFolder({
+    workspaceId: task.workspaceId,
+    folderId: task.folderId,
+    membershipId: membership.id,
+    membershipRole: membership.role,
+  });
+  if (!folderAccess.ok) return folderAccess;
+
+  const isAssignee = task.assigneeId === user.id;
   if (!isAssignee && !canEditContent(membership.role)) {
     return { ok: false, error: "You can only move tasks you’re assigned to." };
   }
 
   await prisma.task.update({
-    where: { id: cal.taskId },
+    where: { id: task.id },
     data: { dueDate: date },
   });
   const { syncCalendarForTask } = await import("@/lib/calendar");
-  await syncCalendarForTask(cal.taskId);
+  await syncCalendarForTask(task.id);
 
   revalidatePath("/app/calendar");
-  revalidatePath(`/app/w/${cal.task.workspaceId}`);
+  revalidatePath(`/app/w/${task.workspaceId}`);
   return { ok: true };
 }
 
