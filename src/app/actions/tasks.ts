@@ -1139,6 +1139,62 @@ export async function forceUnclaimTaskAction(
   return { ok: true };
 }
 
+/** Finish a claimed task in one step when the claimer is also allowed to review. */
+export async function completeOwnTaskAction(
+  _prev: ActionResult | null,
+  formData: FormData,
+): Promise<ActionResult> {
+  const user = await requireUser();
+  const workspaceId = String(formData.get("workspaceId") ?? "");
+  const taskId = String(formData.get("taskId") ?? "");
+
+  const membership = await requireMembership(workspaceId, user.id);
+  if (!canEditContent(membership.role)) {
+    return { ok: false, error: "Send this task for review instead." };
+  }
+
+  const task = await prisma.task.findFirst({
+    where: { id: taskId, workspaceId, deletedAt: null },
+  });
+  if (!task) return { ok: false, error: "Task not found." };
+  const denied = await requireTaskFolderAccess(
+    workspaceId,
+    membership.id,
+    task.folderId,
+    membership.role,
+  );
+  if (denied) return denied;
+  if (task.assigneeId !== user.id) {
+    return { ok: false, error: "Only the person who claimed this task can complete it." };
+  }
+  if (task.status !== "CLAIMED" && task.status !== "OPEN") {
+    return { ok: false, error: "This task isn’t ready to complete." };
+  }
+
+  await prisma.task.update({
+    where: { id: taskId },
+    data: {
+      status: "DONE",
+      completedAt: new Date(),
+      lastSendBackReason: null,
+      lastSentBackById: null,
+    },
+  });
+
+  await recordTaskActivity({
+    taskId,
+    actorId: user.id,
+    type: "approved",
+    message: `${personLabel(user)} completed this task`,
+  });
+  await spawnNextRecurringTask(taskId, "complete");
+  await syncCalendarForTask(taskId);
+  touched(workspaceId);
+  revalidatePath("/app/calendar");
+  revalidatePath("/app", "layout");
+  return { ok: true };
+}
+
 export async function completeTaskAction(
   _prev: ActionResult | null,
   formData: FormData,

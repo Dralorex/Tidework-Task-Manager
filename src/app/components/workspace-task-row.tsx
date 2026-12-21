@@ -21,6 +21,7 @@ import {
   assignTaskAction,
   removeTaskTagAction,
   claimTaskAction,
+  completeOwnTaskAction,
   completeTaskAction,
   deleteTaskAction,
   forceUnclaimTaskAction,
@@ -576,7 +577,12 @@ export function WorkspaceTaskRow({
   const canClaim =
     !assignedToOther &&
     (task.status === "OPEN" || (task.status === "CLAIMED" && !task.assigneeId));
+  const canCompleteOwn =
+    canEdit &&
+    task.assigneeId === userId &&
+    (task.status === "CLAIMED" || task.status === "OPEN");
   const canReadyForReview =
+    !canCompleteOwn &&
     task.assigneeId === userId &&
     (task.status === "CLAIMED" || task.status === "OPEN");
   const canChecklist = task.assigneeId === userId && task.status === "CLAIMED";
@@ -985,6 +991,23 @@ export function WorkspaceTaskRow({
               : "flex max-w-full shrink-0 flex-col items-end gap-2"
           }
         >
+          {!expanded && canCompleteOwn ? (
+            <div
+              className="flex flex-wrap items-center justify-end gap-2"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <InlineActionForm
+                className="flex flex-row items-center gap-2"
+                action={completeOwnTaskAction}
+                submitLabel="Complete"
+                submitVariant="primary"
+              >
+                <input type="hidden" name="workspaceId" value={workspaceId} />
+                <input type="hidden" name="taskId" value={task.id} />
+              </InlineActionForm>
+            </div>
+          ) : null}
+
           {!expanded && canClaim ? (
             <div
               className="flex flex-wrap items-center justify-end gap-2"
@@ -1029,6 +1052,18 @@ export function WorkspaceTaskRow({
                     />
                   ))}
                 </div>
+              ) : null}
+
+              {canCompleteOwn ? (
+                <InlineActionForm
+                  className="flex flex-col gap-2"
+                  action={completeOwnTaskAction}
+                  submitLabel="Complete"
+                  submitVariant="primary"
+                >
+                  <input type="hidden" name="workspaceId" value={workspaceId} />
+                  <input type="hidden" name="taskId" value={task.id} />
+                </InlineActionForm>
               ) : null}
 
               {canReadyForReview ? (
