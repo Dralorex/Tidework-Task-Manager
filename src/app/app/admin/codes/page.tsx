@@ -11,6 +11,7 @@ function accountsForCode(
     userId: string | null;
     redeemedUsername: string;
     workspaceName: string;
+    redeemedAt: Date;
     user: {
       username: string;
       nickname: string | null;
@@ -21,19 +22,35 @@ function accountsForCode(
 ) {
   const grouped = new Map<
     string,
-    { key: string; account: string; count: number; workspaces: string[] }
+    {
+      key: string;
+      account: string;
+      count: number;
+      workspaces: string[];
+      uses: { workspace: string; redeemedAt: string }[];
+    }
   >();
   for (const row of redemptions) {
     const key = row.userId ?? `name:${row.redeemedUsername}`;
     const account = row.user
       ? personLabel(row.user)
       : row.redeemedUsername || "Unknown account";
-    const current = grouped.get(key) ?? { key, account, count: 0, workspaces: [] };
+    const current = grouped.get(key) ?? {
+      key,
+      account,
+      count: 0,
+      workspaces: [],
+      uses: [],
+    };
     current.account = account;
     current.count += 1;
     if (row.workspaceName && !current.workspaces.includes(row.workspaceName)) {
       current.workspaces.push(row.workspaceName);
     }
+    current.uses.push({
+      workspace: row.workspaceName,
+      redeemedAt: row.redeemedAt.toISOString(),
+    });
     grouped.set(key, current);
   }
   return [...grouped.values()];
@@ -46,7 +63,6 @@ export default async function AdminCodesPage() {
 
   const codes = await prisma.promoCode.findMany({
     orderBy: { createdAt: "desc" },
-    take: 100,
     include: {
       redemptions: {
         orderBy: { redeemedAt: "desc" },
@@ -77,9 +93,9 @@ export default async function AdminCodesPage() {
         characters. Max uses and uses per person of 0, or an empty box, mean
         unlimited. Leaving one unlimited does not lift the others. The code
         stops when the first limit is reached. Monthly duration of 0, or an
-        empty box, means the discount does not end by months. After the last
-        day to redeem, the code stops working. Its uses and dates stay in the
-        list.
+        empty box, means the discount does not end by months. The last day to
+        redeem stays open through that day in Denver. After that, the code
+        stops working. Its uses and dates stay in the list.
       </p>
       <div className="mt-4 text-sm">
         <Link href="/app/moderation/avatars" className="text-[#0A3D45]/70 underline underline-offset-2">

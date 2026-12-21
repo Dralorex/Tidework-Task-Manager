@@ -155,6 +155,25 @@ export function isPaidPlan(plan: PlanId): boolean {
   return plan !== "FREE";
 }
 
+/** Checkout must cover everyone already in the workspace and stay inside the plan cap. */
+export function checkoutSeatError(
+  plan: PlanId,
+  seats: number,
+  memberCount: number,
+) {
+  const max = PLANS[plan].maxSeats;
+  if (max != null && memberCount > max) {
+    return `${PLANS[plan].name} allows up to ${max} people. Remove members or choose a higher plan.`;
+  }
+  if (seats < memberCount) {
+    return `Seats must cover the ${memberCount} people already in this workspace.`;
+  }
+  if (max != null && seats > max) {
+    return `${PLANS[plan].name} allows up to ${max} seats.`;
+  }
+  return null;
+}
+
 export function parsePlanId(value: string | null | undefined): PlanId | null {
   if (!value) return null;
   const v = value.toUpperCase();

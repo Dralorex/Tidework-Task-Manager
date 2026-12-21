@@ -15,9 +15,14 @@ import { estimateTaxCents } from "@/lib/billing-tax";
 import { isVatCountry, normalizeCountry, parseTaxUse } from "@/lib/tax-place";
 import { siblingWorkspaces } from "@/lib/enterprise-workspaces";
 import { discountedCents, discountMonthsLeft, percentDiscountActive } from "@/lib/promo-code";
-import { redeemAllPlansCode, stripeCouponForCheckout } from "@/lib/promo-codes";
+import {
+  redeemAllPlansCode,
+  replaceExpiredCheckoutCoupon,
+  stripeCouponForCheckout,
+} from "@/lib/promo-codes";
 import { getWorkspaceEntitlements } from "@/lib/entitlements";
 import {
+  checkoutSeatError,
   formatUsdFromCents,
   parsePlanId,
   SEAT_FREE_INCLUDED,
@@ -202,13 +207,8 @@ export async function startWorkspaceCheckoutAction(
 
   const ent = await getWorkspaceEntitlements(workspaceId);
   const seats = Math.max(ent.memberCount, 5);
-  const max = PLANS[plan].maxSeats;
-  if (max != null && seats > max) {
-    return {
-      ok: false,
-      error: `${PLANS[plan].name} allows up to ${max} seats. Remove members or choose a higher plan.`,
-    };
-  }
+  const seatError = checkoutSeatError(plan, seats, ent.memberCount);
+  if (seatError) return { ok: false, error: seatError };
 
   const customerResult = await ensureStripeCustomerAction(null, formData);
   if (!customerResult.ok || !customerResult.customerId) {
@@ -258,8 +258,36 @@ export async function startWorkspaceCheckoutAction(
       message: `Checkout for ${PLANS[plan].name} · ${formatUsdFromCents(totalPeriodCents(plan, seats, interval))}/${interval === "YEARLY" ? "year" : "mo"} (seats beyond 5: ${formatUsdFromCents(seatPortionCents(seats))}/mo equivalent).`,
     };
   } catch (err) {
-    const message = err instanceof Error ? err.message : "Checkout failed.";
+    let message = err instanceof Error ? err.message : "Checkout failed.";
     console.error("[billing:checkout]", message);
+    if (couponExpired(message)) {
+      const replaced = await replaceExpiredCheckoutCoupon(workspaceId);
+      if (replaced) {
+        try {
+          const session = await createCheckoutSubscription({
+            customerId: customerResult.customerId,
+            workspaceId,
+            plan,
+            interval,
+            couponId: replaced,
+            seats,
+            successUrl: `${base}/app/w/${workspaceId}?billing=success`,
+            cancelUrl: `${base}/app/w/${workspaceId}?billing=cancel`,
+            collectVatId: isVatCountry(couponBilling?.billingCountry ?? ""),
+            taxUse: parseTaxUse(String(formData.get("taxUse") ?? couponBilling?.taxUse ?? "")),
+          });
+          if (session.url) {
+            return {
+              ok: true,
+              url: session.url,
+              message: `Checkout for ${PLANS[plan].name} · ${formatUsdFromCents(totalPeriodCents(plan, seats, interval))}/${interval === "YEARLY" ? "year" : "mo"} (seats beyond 5: ${formatUsdFromCents(seatPortionCents(seats))}/mo equivalent).`,
+            };
+          }
+        } catch (retryErr) {
+          message = retryErr instanceof Error ? retryErr.message : message;
+        }
+      }
+    }
     return { ok: false, error: message };
   }
 }
@@ -308,10 +336,8 @@ export async function previewBillingChangeAction(input: {
     where: { workspaceId: input.workspaceId },
   });
   const seats = Math.max(5, Math.floor(input.seats));
-  const max = PLANS[input.plan].maxSeats;
-  if (max != null && seats > max) {
-    return { ok: false as const, error: `${PLANS[input.plan].name} allows up to ${max} seats.` };
-  }
+  const seatError = checkoutSeatError(input.plan, seats, ent.memberCount);
+  if (seatError) return { ok: false as const, error: seatError };
   const foreverComp = Boolean(billing?.compAllPlans && !billing.discountEndsAt);
   if (foreverComp) {
     const until = billing?.discountEndsAt
@@ -460,16 +486,14 @@ export async function applyWorkspaceBillingAction(
     return { ok: false, error: "Pick a plan." };
   }
   const paidPlan = plan;
-  const max = PLANS[plan].maxSeats;
-  if (max != null && seats > max) {
-    return { ok: false, error: `${PLANS[plan].name} allows up to ${max} seats.` };
-  }
   try {
     await requireOwner(workspaceId);
   } catch {
     return { ok: false, error: "Only the workspace owner can change billing." };
   }
-  await getWorkspaceEntitlements(workspaceId);
+  const ent = await getWorkspaceEntitlements(workspaceId);
+  const seatError = checkoutSeatError(plan, seats, ent.memberCount);
+  if (seatError) return { ok: false, error: seatError };
   const priorBilling = await prisma.workspaceBilling.findUnique({
     where: { workspaceId },
     select: { taxUse: true },
@@ -664,11 +688,15 @@ export async function applyWorkspaceBillingAction(
       });
       couponId = await stripeCouponForCheckout(workspaceId);
     }
+    if (couponExpired(message)) {
+      couponId = await replaceExpiredCheckoutCoupon(workspaceId);
+    }
     if (
       fullDiscount ||
       message.toLowerCase().includes("tax") ||
       missingStripeResource(message, "customer") ||
-      missingStripeResource(message, "coupon")
+      missingStripeResource(message, "coupon") ||
+      couponExpired(message)
     ) {
       try {
         const session = await openCheckout(true, couponId, customerId);
@@ -689,6 +717,11 @@ function stripeErrorMessage(err: unknown): string {
 
 function missingStripeResource(message: string, noun: string): boolean {
   return message.toLowerCase().includes(`no such ${noun}`);
+}
+
+function couponExpired(message: string) {
+  const text = message.toLowerCase();
+  return text.includes("coupon") && text.includes("expired");
 }
 
 export async function revalidateBillingPaths(workspaceId: string) {

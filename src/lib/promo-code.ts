@@ -74,23 +74,76 @@ export function firstCodeLimit(input: {
   return null;
 }
 
-/** Stripe fields for the limits that are actually set. Unlimited values are left off. */
+const DENVER = "America/Denver";
+
+function denverClock(date: Date) {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: DENVER,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hourCycle: "h23",
+  }).formatToParts(date);
+  const read = (type: Intl.DateTimeFormatPartTypes) =>
+    Number(parts.find((part) => part.type === type)?.value);
+  return {
+    year: read("year"),
+    month: read("month"),
+    day: read("day"),
+    hour: read("hour"),
+    minute: read("minute"),
+    second: read("second"),
+  };
+}
+
+/** Last moment of that calendar day in Denver, including the last millisecond. */
+export function endOfDenverDay(isoDate: string) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(isoDate)) return null;
+  const [year, month, day] = isoDate.split("-").map(Number);
+  if (!year || !month || !day) return null;
+  let utc = Date.UTC(year, month - 1, day, 23, 59, 59, 999);
+  for (let i = 0; i < 4; i += 1) {
+    const shown = denverClock(new Date(utc));
+    const shownAsUtc = Date.UTC(
+      shown.year,
+      shown.month - 1,
+      shown.day,
+      shown.hour,
+      shown.minute,
+      shown.second,
+      999,
+    );
+    const wanted = Date.UTC(year, month - 1, day, 23, 59, 59, 999);
+    const diff = wanted - shownAsUtc;
+    if (diff === 0) break;
+    utc += diff;
+  }
+  const ends = new Date(utc);
+  return Number.isNaN(ends.getTime()) ? null : ends;
+}
+
+/**
+ * Stripe fields for the limits that belong on the coupon.
+ * The last day to redeem is enforced when the code is used, so a workspace
+ * that already redeemed can still check out after that day.
+ * Unlimited values are left off.
+ */
 export function stripeCouponLimitFields(promo: {
   durationMonths: number;
   maxRedemptions: number;
-  expiresAt: Date | null;
 }) {
   const fields: {
     duration: "repeating" | "forever";
     duration_in_months?: number;
     max_redemptions?: number;
-    redeem_by?: number;
   } = {
     duration: promo.durationMonths > 0 ? "repeating" : "forever",
   };
   if (promo.durationMonths > 0) fields.duration_in_months = promo.durationMonths;
   if (promo.maxRedemptions > 0) fields.max_redemptions = promo.maxRedemptions;
-  if (promo.expiresAt) fields.redeem_by = Math.floor(promo.expiresAt.getTime() / 1000);
   return fields;
 }
 

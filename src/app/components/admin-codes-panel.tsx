@@ -15,7 +15,13 @@ export type AdminCodeRow = {
   maxRedemptions: number;
   maxPerUser: number;
   redemptionCount: number;
-  accounts: { key: string; account: string; count: number; workspaces: string[] }[];
+  accounts: {
+    key: string;
+    account: string;
+    count: number;
+    workspaces: string[];
+    uses: { workspace: string; redeemedAt: string }[];
+  }[];
   active: boolean;
   expiresAt: string | null;
   deactivatedAt: string | null;
@@ -295,9 +301,12 @@ export function AdminCodesPanel({ codes }: { codes: AdminCodeRow[] }) {
                             <li key={account.key}>
                               {account.account} has used it {account.count}{" "}
                               {account.count === 1 ? "time" : "times"}
-                              {account.workspaces.length > 0
-                                ? ` · ${account.workspaces.join(", ")}`
-                                : ""}
+                              {account.uses.map((use) => (
+                                <span key={`${account.key}-${use.redeemedAt}-${use.workspace}`}>
+                                  {" "}
+                                  · {use.workspace || "Workspace"} on {denverDate(use.redeemedAt)}
+                                </span>
+                              ))}
                             </li>
                           ))}
                         </ul>

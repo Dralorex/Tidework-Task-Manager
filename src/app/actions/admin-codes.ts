@@ -3,17 +3,12 @@
 import { revalidatePath } from "next/cache";
 import { requireUser } from "@/lib/auth";
 import { isPlatformAdmin } from "@/lib/platform-admin";
+import { endOfDenverDay } from "@/lib/promo-code";
 import { createDiscountCode, deactivatePromoCode } from "@/lib/promo-codes";
 
 export type AdminCodeResult =
   | { ok: true; message: string }
   | { ok: false; error: string };
-
-function endOfUtcDay(isoDate: string) {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(isoDate)) return null;
-  const ends = new Date(`${isoDate}T23:59:59.999Z`);
-  return Number.isNaN(ends.getTime()) ? null : ends;
-}
 
 export async function createAdminCodeAction(
   _prev: AdminCodeResult | null,
@@ -24,7 +19,7 @@ export async function createAdminCodeAction(
     return { ok: false, error: "Only a site admin can create plan codes." };
   }
   const expiresRaw = String(formData.get("expiresOn") ?? "").trim();
-  const expiresAt = expiresRaw ? endOfUtcDay(expiresRaw) : null;
+  const expiresAt = expiresRaw ? endOfDenverDay(expiresRaw) : null;
   if (expiresRaw && !expiresAt) {
     return { ok: false, error: "Use a real end date." };
   }
