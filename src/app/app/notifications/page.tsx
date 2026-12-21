@@ -69,6 +69,8 @@ function typeLabel(type: string) {
       return "Approved";
     case "TASK_REOPENED":
       return "Reopened";
+    case "TASK_MENTION":
+      return "Mention";
     case "BIRTHDAY_SHARE_PROMPT":
       return "Birthday";
     case "WORKSPACE_BIRTHDAY_REQUEST":
@@ -336,6 +338,13 @@ export default async function NotificationsPage() {
                     ]
                       .filter(Boolean)
                       .join("&")}`
+                  : n.type === "TASK_MENTION" && meta.workspaceId
+                    ? `/app/w/${meta.workspaceId}?${[
+                        meta.folderId ? `folder=${meta.folderId}` : "",
+                        meta.taskId ? `task=${meta.taskId}` : "",
+                      ]
+                        .filter(Boolean)
+                        .join("&")}`
                   : n.type === "TASK_REVIEW" ||
                       n.type === "TASK_APPROVED" ||
                       n.type === "TASK_REOPENED"

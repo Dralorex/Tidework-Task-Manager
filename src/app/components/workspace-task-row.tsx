@@ -33,6 +33,11 @@ import {
 } from "@/app/actions/tasks";
 import { personLabel } from "@/lib/utils";
 import { loadTaskDetailAction } from "@/app/actions/task-detail";
+import { markTaskDiscussionReadAction } from "@/app/actions/task-comments";
+import {
+  TaskDiscussion,
+  type TaskCommentView,
+} from "@/app/components/task-discussion";
 import type { FolderMoveOption } from "@/lib/folder-tree";
 import type { TaskPriority, TaskStatus } from "@/generated/prisma/client";
 import { PRIORITY_LABELS, TASK_PRIORITIES } from "@/lib/urgency";
@@ -79,6 +84,7 @@ export type WorkspaceTaskData = {
   activities: { id: string; message: string; createdAt: Date | string; type: string }[];
   /** False until checklist and history are loaded for an expanded row. */
   detailsLoaded?: boolean;
+  unreadDiscussion?: boolean;
 };
 
 function dueInputValue(due: Date | string | null) {
@@ -546,6 +552,7 @@ export function WorkspaceTaskRow({
   task,
   userId,
   canEdit,
+  canModerateDiscussion = false,
   mustSendApproval = false,
   isRoot,
   publicTagOptions = [],
@@ -562,6 +569,7 @@ export function WorkspaceTaskRow({
   task: WorkspaceTaskData;
   userId: string;
   canEdit: boolean;
+  canModerateDiscussion?: boolean;
   mustSendApproval?: boolean;
   isRoot: boolean;
   publicTagOptions?: string[];
@@ -602,11 +610,19 @@ export function WorkspaceTaskRow({
   const [detail, setDetail] = useState<{
     checklistItems: WorkspaceTaskData["checklistItems"];
     activities: WorkspaceTaskData["activities"];
+    comments: TaskCommentView[];
+    canDiscuss: boolean;
   } | null>(
     task.detailsLoaded
-      ? { checklistItems: task.checklistItems, activities: task.activities }
+      ? {
+          checklistItems: task.checklistItems,
+          activities: task.activities,
+          comments: [],
+          canDiscuss: false,
+        }
       : null,
   );
+  const [unreadDiscussion, setUnreadDiscussion] = useState(Boolean(task.unreadDiscussion));
   const rowRef = useRef<HTMLLIElement>(null);
   const checklist = detail?.checklistItems ?? task.checklistItems ?? [];
   const activities = detail?.activities ?? task.activities ?? [];
@@ -655,7 +671,14 @@ export function WorkspaceTaskRow({
       setDetail({
         checklistItems: result.checklistItems,
         activities: result.activities,
+        comments: result.comments,
+        canDiscuss: result.canDiscuss,
       });
+      if (result.canDiscuss) {
+        void markTaskDiscussionReadAction(task.id).then(() => {
+          if (!cancel) setUnreadDiscussion(false);
+        });
+      }
     });
     return () => {
       cancel = true;
@@ -668,6 +691,8 @@ export function WorkspaceTaskRow({
       setDetail({
         checklistItems: result.checklistItems,
         activities: result.activities,
+        comments: result.comments,
+        canDiscuss: result.canDiscuss,
       });
     });
   }
@@ -696,6 +721,8 @@ export function WorkspaceTaskRow({
             item.id === itemId ? { ...item, done: !item.done } : item,
           ),
           activities: current?.activities ?? task.activities ?? [],
+          comments: current?.comments ?? [],
+          canDiscuss: current?.canDiscuss ?? false,
         };
       });
       reloadChecklist();
@@ -772,6 +799,11 @@ export function WorkspaceTaskRow({
             <h3 className="min-w-0 break-words text-lg font-semibold text-[#0A3D45]">
               {task.name}
             </h3>
+            {unreadDiscussion ? (
+              <span className="rounded-full bg-[#E85D4C] px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-white">
+                New comment
+              </span>
+            ) : null}
             {isDone ? (
               <span
                 className="urgency-chip urgency-chip-neutral rounded-md px-2 py-0.5 text-[11px] font-semibold uppercase tracking-wide"
@@ -984,6 +1016,16 @@ export function WorkspaceTaskRow({
                     send for review.
                   </p>
                 </div>
+              ) : null}
+
+              {detail?.canDiscuss ? (
+                <TaskDiscussion
+                  taskId={task.id}
+                  userId={userId}
+                  canModerate={canModerateDiscussion}
+                  comments={detail.comments}
+                  onChanged={reloadChecklist}
+                />
               ) : null}
 
               {showTaskHistory ? (

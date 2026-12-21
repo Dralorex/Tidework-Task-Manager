@@ -30,6 +30,7 @@ export function WorkspaceTaskList({
   workspaceId,
   userId,
   canEdit,
+  canModerateDiscussion = false,
   mustSendApproval = false,
   isRoot,
   folderId = null,
@@ -50,6 +51,7 @@ export function WorkspaceTaskList({
   workspaceId: string;
   userId: string;
   canEdit: boolean;
+  canModerateDiscussion?: boolean;
   mustSendApproval?: boolean;
   isRoot: boolean;
   folderId?: string | null;
@@ -167,6 +169,7 @@ export function WorkspaceTaskList({
                 workspaceId={workspaceId}
                 userId={userId}
                 canEdit={canEdit}
+                canModerateDiscussion={canModerateDiscussion}
                 mustSendApproval={mustSendApproval}
                 isRoot={isRoot}
                 task={task}
@@ -188,6 +191,7 @@ export function WorkspaceTaskList({
         workspaceId={workspaceId}
         userId={userId}
         canEdit={canEdit}
+        canModerateDiscussion={canModerateDiscussion}
         mustSendApproval={mustSendApproval}
         isRoot={isRoot}
         folderId={isRoot ? null : folderId}

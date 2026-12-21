@@ -52,6 +52,7 @@ import { utcStartOfDay, zonedDayKey } from "@/lib/calendar-date";
 import { resolveUserTimeZone } from "@/lib/user-timezone";
 import { personLabel } from "@/lib/utils";
 import { searchTaskRelevance } from "@/lib/task-search";
+import { taskDiscussionUnread } from "@/lib/task-discussion";
 import { parseTagNames } from "@/lib/tags";
 import { TagFilterField } from "@/app/components/tag-filter-field";
 import { WorkspacePulseStrip } from "@/app/components/workspace-pulse-strip";
@@ -376,6 +377,28 @@ export default async function WorkspacePage({
   const searchTagOptions = Array.from(
     new Set([...publicTagOptions, ...privateTagOptions]),
   ).sort((a, b) => a.localeCompare(b));
+
+  const discussionTaskIds = tasks.map((task) => task.id);
+  const [discussionComments, discussionReads] =
+    discussionTaskIds.length === 0
+      ? [[], []]
+      : await Promise.all([
+          prisma.taskComment.findMany({
+            where: { taskId: { in: discussionTaskIds }, deletedAt: null },
+            select: { taskId: true, authorId: true, createdAt: true, deletedAt: true },
+          }),
+          prisma.taskCommentRead.findMany({
+            where: { userId: user.id, taskId: { in: discussionTaskIds } },
+            select: { taskId: true, lastReadAt: true },
+          }),
+        ]);
+  const readAtByTask = new Map(discussionReads.map((row) => [row.taskId, row.lastReadAt]));
+  const commentsByTask = new Map<string, typeof discussionComments>();
+  for (const comment of discussionComments) {
+    const list = commentsByTask.get(comment.taskId) ?? [];
+    list.push(comment);
+    commentsByTask.set(comment.taskId, list);
+  }
 
   const urgencyNow = new Date();
   const urgencyTimeZone = await resolveUserTimeZone(user.timeZone);
@@ -1106,6 +1129,7 @@ export default async function WorkspacePage({
               workspaceId={workspaceId}
               userId={user.id}
               canEdit={canEdit}
+              canModerateDiscussion={canManagePeople(membership.role)}
               mustSendApproval={membership.mustSendApproval}
               isRoot={listIsRoot}
               folderId={listIsRoot ? null : currentFolder?.id}
@@ -1122,6 +1146,11 @@ export default async function WorkspacePage({
                 activities:
                   task.id === focusTaskId ? (focusedDetail?.activities ?? []) : [],
                 detailsLoaded: task.id === focusTaskId && Boolean(focusedDetail),
+                unreadDiscussion: taskDiscussionUnread({
+                  viewerId: user.id,
+                  lastReadAt: readAtByTask.get(task.id) ?? null,
+                  comments: commentsByTask.get(task.id) ?? [],
+                }),
               }))}
               focusTaskId={taskMissing ? undefined : focusTaskId || undefined}
               listVersion={Date.now()}

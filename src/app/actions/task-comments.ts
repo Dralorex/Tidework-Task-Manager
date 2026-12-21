@@ -1,0 +1,224 @@
+"use server";
+
+import { revalidatePath } from "next/cache";
+import { requireUser } from "@/lib/auth";
+import { pushAlertInboxForUsers } from "@/lib/ably-server";
+import { prisma } from "@/lib/db";
+import { assertCanAccessFolder } from "@/lib/folder-access";
+import { parseMentions } from "@/lib/mentions";
+import { canManagePeople, requireMembership } from "@/lib/permissions";
+import { getStorageSnapshot } from "@/lib/storage-usage";
+import { normalizeTaskComment } from "@/lib/task-discussion";
+import { personLabel } from "@/lib/utils";
+import type { ActionResult } from "@/app/actions/auth";
+
+const MAX_COMMENT_CHARS = 4000;
+
+async function requireCommentTask(taskId: string, userId: string) {
+  const task = await prisma.task.findFirst({
+    where: { id: taskId, deletedAt: null },
+    select: { id: true, workspaceId: true, folderId: true, name: true },
+  });
+  if (!task) return { ok: false as const, error: "Task not found." };
+
+  const membership = await requireMembership(task.workspaceId, userId);
+  const access = await assertCanAccessFolder({
+    workspaceId: task.workspaceId,
+    folderId: task.folderId,
+    membershipId: membership.id,
+    membershipRole: membership.role,
+  });
+  if (!access.ok) return access;
+  return { ok: true as const, task, membership };
+}
+
+async function notifyMentions(opts: {
+  body: string;
+  authorId: string;
+  workspaceId: string;
+  taskId: string;
+  folderId: string;
+  taskName: string;
+  authorLabel: string;
+}) {
+  const mentions = parseMentions(opts.body);
+  if (mentions.length === 0) return;
+
+  const members = await prisma.membership.findMany({
+    where: { workspaceId: opts.workspaceId },
+    include: { user: { select: { id: true, username: true } } },
+  });
+
+  const mentioned = new Set<string>();
+  for (const member of members) {
+    if (member.userId === opts.authorId) continue;
+    const hit = mentions.some((mention) => {
+      if (mention.kind === "everyone") return true;
+      if (mention.kind === "role") return member.role === mention.roleName;
+      return member.user.username.toLowerCase() === mention.username;
+    });
+    if (!hit) continue;
+    const access = await assertCanAccessFolder({
+      workspaceId: opts.workspaceId,
+      folderId: opts.folderId,
+      membershipId: member.id,
+      membershipRole: member.role,
+    });
+    if (access.ok) mentioned.add(member.userId);
+  }
+
+  if (mentioned.size === 0) return;
+  const userIds = [...mentioned];
+  await prisma.notification.createMany({
+    data: userIds.map((userId) => ({
+      userId,
+      type: "TASK_MENTION",
+      title: "Mentioned in a task",
+      body: `${opts.authorLabel} mentioned you on “${opts.taskName}”.`,
+      meta: JSON.stringify({
+        workspaceId: opts.workspaceId,
+        taskId: opts.taskId,
+        folderId: opts.folderId,
+      }),
+    })),
+  });
+  await pushAlertInboxForUsers(userIds, {
+    title: "Mentioned in a task",
+    body: `${opts.authorLabel} mentioned you on “${opts.taskName}”.`,
+    url: `/app/w/${opts.workspaceId}?folder=${opts.folderId}&task=${opts.taskId}`,
+    tag: `task-comment-${opts.taskId}`,
+  });
+}
+
+function touch(workspaceId: string) {
+  revalidatePath(`/app/w/${workspaceId}`);
+  revalidatePath("/app/notifications");
+}
+
+export async function postTaskCommentAction(
+  _prev: ActionResult | null,
+  formData: FormData,
+): Promise<ActionResult> {
+  const user = await requireUser();
+  const taskId = String(formData.get("taskId") ?? "");
+  const body = normalizeTaskComment(String(formData.get("body") ?? ""));
+  if (!body) return { ok: false, error: "Write a comment first." };
+  if (body.length > MAX_COMMENT_CHARS) {
+    return { ok: false, error: "That comment is too long." };
+  }
+
+  const access = await requireCommentTask(taskId, user.id);
+  if (!access.ok) return access;
+
+  const snap = await getStorageSnapshot(access.task.workspaceId);
+  if (snap.taskBytes + Buffer.byteLength(body) > snap.taskAllowance) {
+    return { ok: false, error: "Task storage is full. Free up some storage before adding comments." };
+  }
+
+  await prisma.taskComment.create({
+    data: { taskId, authorId: user.id, body },
+  });
+  await prisma.taskCommentRead.upsert({
+    where: { userId_taskId: { userId: user.id, taskId } },
+    create: { userId: user.id, taskId, lastReadAt: new Date() },
+    update: { lastReadAt: new Date() },
+  });
+  await notifyMentions({
+    body,
+    authorId: user.id,
+    workspaceId: access.task.workspaceId,
+    taskId,
+    folderId: access.task.folderId,
+    taskName: access.task.name,
+    authorLabel: personLabel(user),
+  });
+  touch(access.task.workspaceId);
+  return { ok: true };
+}
+
+export async function editTaskCommentAction(
+  _prev: ActionResult | null,
+  formData: FormData,
+): Promise<ActionResult> {
+  const user = await requireUser();
+  const commentId = String(formData.get("commentId") ?? "");
+  const body = normalizeTaskComment(String(formData.get("body") ?? ""));
+  if (!body) return { ok: false, error: "Write a comment first." };
+  if (body.length > MAX_COMMENT_CHARS) {
+    return { ok: false, error: "That comment is too long." };
+  }
+
+  const comment = await prisma.taskComment.findFirst({
+    where: { id: commentId, deletedAt: null },
+  });
+  if (!comment) return { ok: false, error: "Comment not found." };
+  if (comment.authorId !== user.id) {
+    return { ok: false, error: "You can only edit your own comments." };
+  }
+
+  const access = await requireCommentTask(comment.taskId, user.id);
+  if (!access.ok) return access;
+
+  const extra = Buffer.byteLength(body) - Buffer.byteLength(comment.body);
+  if (extra > 0) {
+    const snap = await getStorageSnapshot(access.task.workspaceId);
+    if (snap.taskBytes + extra > snap.taskAllowance) {
+      return { ok: false, error: "Task storage is full. Free up some storage before editing comments." };
+    }
+  }
+
+  await prisma.taskComment.update({
+    where: { id: comment.id },
+    data: { body },
+  });
+  await notifyMentions({
+    body,
+    authorId: user.id,
+    workspaceId: access.task.workspaceId,
+    taskId: comment.taskId,
+    folderId: access.task.folderId,
+    taskName: access.task.name,
+    authorLabel: personLabel(user),
+  });
+  touch(access.task.workspaceId);
+  return { ok: true };
+}
+
+export async function deleteTaskCommentAction(
+  _prev: ActionResult | null,
+  formData: FormData,
+): Promise<ActionResult> {
+  const user = await requireUser();
+  const commentId = String(formData.get("commentId") ?? "");
+  const comment = await prisma.taskComment.findFirst({
+    where: { id: commentId, deletedAt: null },
+  });
+  if (!comment) return { ok: false, error: "Comment not found." };
+
+  const access = await requireCommentTask(comment.taskId, user.id);
+  if (!access.ok) return access;
+
+  const canDeleteAny = canManagePeople(access.membership.role);
+  if (comment.authorId !== user.id && !canDeleteAny) {
+    return { ok: false, error: "You can only delete your own comments." };
+  }
+
+  await prisma.taskComment.update({
+    where: { id: comment.id },
+    data: { deletedAt: new Date(), body: "" },
+  });
+  touch(access.task.workspaceId);
+  return { ok: true };
+}
+
+export async function markTaskDiscussionReadAction(taskId: string) {
+  const user = await requireUser();
+  const access = await requireCommentTask(taskId, user.id);
+  if (!access.ok) return access;
+  await prisma.taskCommentRead.upsert({
+    where: { userId_taskId: { userId: user.id, taskId } },
+    create: { userId: user.id, taskId, lastReadAt: new Date() },
+    update: { lastReadAt: new Date() },
+  });
+  return { ok: true as const };
+}

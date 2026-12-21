@@ -142,6 +142,7 @@ export function TaskStatusSections({
   workspaceId,
   userId,
   canEdit,
+  canModerateDiscussion = false,
   mustSendApproval = false,
   isRoot = false,
   folderId = null,
@@ -160,6 +161,7 @@ export function TaskStatusSections({
   workspaceId: string;
   userId: string;
   canEdit: boolean;
+  canModerateDiscussion?: boolean;
   mustSendApproval?: boolean;
   /** When true (All Tasks), rows show the task’s folder path. */
   isRoot?: boolean;
@@ -224,6 +226,7 @@ export function TaskStatusSections({
                   workspaceId={workspaceId}
                   userId={userId}
                   canEdit={canEdit}
+                  canModerateDiscussion={canModerateDiscussion}
                   mustSendApproval={mustSendApproval}
                   isRoot={isRoot}
                   task={task}

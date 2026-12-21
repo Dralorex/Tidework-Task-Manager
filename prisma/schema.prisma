@@ -144,6 +144,8 @@ model User {
   groupsCreated         ChatGroup[]          @relation("GroupCreator")
   workspaceRoleSeens    WorkspaceRoleSeen[]
   taskActivities        TaskActivity[]       @relation("TaskActivityActor")
+  taskComments          TaskComment[]        @relation("TaskCommentAuthor")
+  taskCommentReads      TaskCommentRead[]
   messageMentions       MessageMention[]     @relation("MentionedUser")
   storedObjects         StoredObject[]
   avatarModerationEvents AvatarModerationEvent[]
@@ -492,6 +494,8 @@ model Task {
   rememberedPrivateTags RememberedPrivateTag[]
   activities     TaskActivity[]
   checklistItems TaskChecklistItem[]
+  comments       TaskComment[]
+  commentReads   TaskCommentRead[]
 
   @@index([workspaceId])
   @@index([folderId])
@@ -527,6 +531,33 @@ model TaskChecklistItem {
   task Task @relation(fields: [taskId], references: [id], onDelete: Cascade)
 
   @@index([taskId])
+}
+
+/** Plain-text task discussion. Never deleted by chat retention. */
+model TaskComment {
+  id        String    @id @default(cuid())
+  taskId    String
+  authorId  String
+  body      String
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+
+  task   Task @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  author User @relation("TaskCommentAuthor", fields: [authorId], references: [id], onDelete: Cascade)
+
+  @@index([taskId, createdAt])
+}
+
+model TaskCommentRead {
+  userId     String
+  taskId     String
+  lastReadAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  task Task @relation(fields: [taskId], references: [id], onDelete: Cascade)
+
+  @@id([userId, taskId])
 }
 
 model Tag {
