@@ -12,6 +12,7 @@ export async function loadTaskDetailAction(taskId: string) {
       select: {
         id: true,
         workspaceId: true,
+        deletedAt: true,
         checklistItems: { orderBy: { sortOrder: "asc" } },
         activities: {
           orderBy: { createdAt: "desc" },
@@ -20,7 +21,7 @@ export async function loadTaskDetailAction(taskId: string) {
         },
       },
     });
-    if (!task) return { ok: false as const, error: "Task not found." };
+    if (!task || task.deletedAt) return { ok: false as const, error: "Task not found." };
     await requireMembership(task.workspaceId, user.id);
     return {
       ok: true as const,

@@ -249,6 +249,7 @@ export async function getRoleActivityUnread(
         workspaceId,
         folderId: { in: folderIds },
         createdAt: { gt: lastSeenAt },
+        deletedAt: null,
         // Don't count tasks the user created themselves as "new for them".
         createdById: { not: userId },
       },

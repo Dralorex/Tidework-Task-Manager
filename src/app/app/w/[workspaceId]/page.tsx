@@ -406,7 +406,7 @@ export default async function WorkspacePage({
   let taskMissing = false;
   if (focusTaskId && !tasks.some((task) => task.id === focusTaskId)) {
     const found = await prisma.task.findFirst({
-      where: { id: focusTaskId, workspaceId },
+      where: { id: focusTaskId, workspaceId, deletedAt: null },
       select: { folderId: true },
     });
     if (found && found.folderId && sp.folder !== found.folderId && !inbox) {
@@ -423,7 +423,7 @@ export default async function WorkspacePage({
   } | null = null;
   if (focusTaskId && !taskMissing) {
     focusedDetail = await prisma.task.findFirst({
-      where: { id: focusTaskId, workspaceId },
+      where: { id: focusTaskId, workspaceId, deletedAt: null },
       select: taskDetailInclude,
     });
   }

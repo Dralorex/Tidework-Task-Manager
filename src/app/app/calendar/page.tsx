@@ -78,11 +78,11 @@ export default async function CalendarPage({
     scope === "personal" && enabledWorkspaceIds.length > 0
       ? {
           userId: user.id,
-          task: { workspaceId: { in: enabledWorkspaceIds } },
+          task: { workspaceId: { in: enabledWorkspaceIds }, deletedAt: null },
         }
       : scope === "workspace" && selectedWorkspaceIds.length > 0
         ? {
-            task: { workspaceId: { in: selectedWorkspaceIds } },
+            task: { workspaceId: { in: selectedWorkspaceIds }, deletedAt: null },
           }
         : null;
 

@@ -71,7 +71,9 @@ export async function spawnNextRecurringTask(
   reason: "complete" | "due",
 ) {
   const task = await prisma.task.findUnique({ where: { id: taskId } });
-  if (!task?.recurrenceCadence || !task.recurrenceSpawnMode) return null;
+  if (!task || task.deletedAt || !task.recurrenceCadence || !task.recurrenceSpawnMode) {
+    return null;
+  }
 
   const mode = task.recurrenceSpawnMode as SpawnMode;
   if (mode !== "both" && mode !== reason) return null;
@@ -91,6 +93,7 @@ export async function spawnNextRecurringTask(
       recurrenceSeriesId: seriesId,
       dueDate,
       status: { not: "DONE" },
+      deletedAt: null,
     },
   });
   if (existing) return existing;

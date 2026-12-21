@@ -30,7 +30,6 @@ import {
   updateTaskAction,
 } from "@/app/actions/tasks";
 import { personLabel } from "@/lib/utils";
-import { confirmDelete } from "@/lib/confirm";
 import { loadTaskDetailAction } from "@/app/actions/task-detail";
 import type { FolderMoveOption } from "@/lib/folder-tree";
 import type { TaskPriority, TaskStatus } from "@/generated/prisma/client";
@@ -97,9 +96,9 @@ function TaskEditorMenu({
   moveOptions?: FolderMoveOption[];
 }) {
   const [open, setOpen] = useState(false);
-  const [panel, setPanel] = useState<"menu" | "edit" | "forceUnclaim" | "move">(
-    "menu",
-  );
+  const [panel, setPanel] = useState<
+    "menu" | "edit" | "forceUnclaim" | "move" | "confirmDelete"
+  >("menu");
   const [name, setName] = useState(task.name);
   const [description, setDescription] = useState(task.description);
   const [priority, setPriority] = useState<TaskPriority>(task.priority);
@@ -170,18 +169,27 @@ function TaskEditorMenu({
   }
 
   function removeTask() {
-    if (!confirmDelete(`task “${task.name}”`)) return;
     setError(null);
     startTransition(async () => {
       const fd = new FormData();
       fd.set("workspaceId", workspaceId);
       fd.set("taskId", task.id);
-      const result = await deleteTaskAction(null, fd);
-      if (result && !result.ok) {
-        setError(result.error);
+      try {
+        const result = await deleteTaskAction(null, fd);
+        if (result && !result.ok) {
+          setError(result.error);
+          return;
+        }
+      } catch {
+        setError("Couldn’t delete that task.");
         return;
       }
       close();
+      window.dispatchEvent(
+        new CustomEvent("rowgon-task-deleted", {
+          detail: { taskId: task.id, workspaceId, name: task.name },
+        }),
+      );
       router.refresh();
     });
   }
@@ -270,7 +278,10 @@ function TaskEditorMenu({
             role="menuitem"
             className={menuItemClass(true)}
             disabled={pending}
-            onClick={removeTask}
+            onClick={() => {
+              setError(null);
+              setPanel("confirmDelete");
+            }}
           >
             Delete
           </button>
@@ -278,6 +289,39 @@ function TaskEditorMenu({
             <p className="px-3 py-2 text-xs text-[#9b2f22]">{error}</p>
           ) : null}
         </>
+      ) : null}
+
+      {panel === "confirmDelete" ? (
+        <div className="space-y-2 px-3 py-2">
+          <p className="text-xs font-semibold text-[#0A3D45]">
+            Delete task “{task.name}”?
+          </p>
+          <p className="text-xs text-[#0A3D45]/65">
+            It leaves every task list. You can undo this for a few seconds.
+          </p>
+          {error ? <p className="text-xs text-[#9b2f22]">{error}</p> : null}
+          <div className="flex gap-2">
+            <button
+              type="button"
+              className="tide-btn-secondary text-xs"
+              disabled={pending}
+              onClick={() => {
+                setPanel("menu");
+                setError(null);
+              }}
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              className="tide-btn-primary text-xs"
+              disabled={pending}
+              onClick={removeTask}
+            >
+              {pending ? "Deleting…" : "Delete"}
+            </button>
+          </div>
+        </div>
       ) : null}
 
       {panel === "move" ? (
@@ -626,6 +670,8 @@ export function WorkspaceTaskRow({
   return (
     <li
       ref={rowRef}
+      data-task-id={task.id}
+      data-task-name={task.name}
       className={`tide-panel relative overflow-hidden p-4 pl-5 transition ${
         expanded ? "pb-20 sm:pb-4" : "cursor-pointer"
       }`}
