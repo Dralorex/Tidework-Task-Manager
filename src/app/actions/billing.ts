@@ -25,6 +25,7 @@ import {
   checkoutSeatError,
   formatUsdFromCents,
   parsePlanId,
+  SEAT_FREE_INCLUDED,
   seatPortionCents,
   totalPeriodCents,
   type BillingInterval,
@@ -481,8 +482,8 @@ export async function applyWorkspaceBillingAction(
   const plan = parsePlanId(String(formData.get("plan") ?? ""));
   const seats = Math.max(5, Math.floor(Number(formData.get("seats") ?? 5)));
   const autoClose = String(formData.get("autoClose") ?? "") === "on";
-  if (!workspaceId || !plan || plan === "FREE") {
-    return { ok: false, error: "Pick a paid plan." };
+  if (!workspaceId || !plan) {
+    return { ok: false, error: "Pick a plan." };
   }
   const paidPlan = plan;
   try {
@@ -544,6 +545,19 @@ export async function applyWorkspaceBillingAction(
     return {
       ok: true,
       message: `${PLANS[plan].name} is on. This workspace stays free.`,
+    };
+  }
+
+  if (
+    plan === "FREE" &&
+    seats <= SEAT_FREE_INCLUDED &&
+    !billing?.stripeSubscriptionId
+  ) {
+    revalidatePath(`/app/w/${workspaceId}`);
+    revalidatePath(`/app/w/${workspaceId}/billing`);
+    return {
+      ok: true,
+      message: "Free includes 5 people. Seats 6–10 are $2.50 each.",
     };
   }
 

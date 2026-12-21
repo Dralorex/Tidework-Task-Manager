@@ -48,7 +48,8 @@ export function quoteBillingChange(opts: {
     "MONTHLY",
   );
   const firstCharge =
-    opts.currentPlan === "FREE" || !opts.periodEnd;
+    !opts.periodEnd ||
+    (opts.currentPlan === "FREE" && seatPortionCents(opts.currentSeats) === 0);
   if (firstCharge) {
     return {
       dueTodayCents: nextRenewalCents,
