@@ -429,7 +429,8 @@ export async function createTaskAction(
 
   const typedName = String(formData.get("name") ?? "").trim();
   const description = String(formData.get("description") ?? "").trim();
-  const priority = String(formData.get("priority") ?? "MEDIUM") as TaskPriority;
+  const priorityRaw = String(formData.get("priority") ?? "").trim();
+  const priority = (priorityRaw || "MEDIUM") as TaskPriority;
   const dueRaw = String(formData.get("dueDate") ?? "").trim();
   const timeZone = await resolveUserTimeZone(user.timeZone);
   const quickAdd = dueRaw

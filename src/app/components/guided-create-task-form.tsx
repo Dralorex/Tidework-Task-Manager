@@ -195,7 +195,6 @@ export function GuidedCreateTaskForm({
 
         <select
           name="priority"
-          required
           value={priority}
           aria-label="Priority Level"
           className={`tide-input ${!priority ? "tide-input-hint" : ""} ${blinkClass(blink("priority"))}`}
@@ -206,9 +205,7 @@ export function GuidedCreateTaskForm({
             }
           }}
         >
-          <option value="" disabled>
-            Priority Level
-          </option>
+          <option value="">Priority (Medium)</option>
           {TASK_PRIORITIES.map((p) => (
             <option key={p} value={p}>
               {PRIORITY_LABELS[p]}
@@ -480,9 +477,10 @@ export function GuidedCreateTaskForm({
       {active && step === "priority" ? (
         <OnboardingPrompt
           title="Priority"
-          body="Pick how urgent this task is. Priority drives the urgency chips and sort order."
+          body="Optional. Leave Medium, or pick how urgent this task is. Priority drives the urgency chips and sort order."
           actionLabel="Pick Priority"
           onAction={() => focusOnboardingStep("priority")}
+          onNext={() => setStep("description")}
         />
       ) : null}
       {active && step === "description" ? (
