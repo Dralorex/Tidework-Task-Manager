@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useState, useTransition } from "react";
-import { undoDeleteTaskAction } from "@/app/actions/tasks";
+import { undoCompleteTaskAction, undoDeleteTaskAction } from "@/app/actions/tasks";
 import {
   TaskSortControls,
   useChipAwareTaskSort,
@@ -19,7 +19,8 @@ import type { FolderMoveOption } from "@/lib/folder-tree";
 
 const UNDO_MS = 8000;
 
-type DeletedTaskNotice = {
+type UndoNotice = {
+  kind: "delete" | "complete";
   taskId: string;
   workspaceId: string;
   name: string;
@@ -67,22 +68,32 @@ export function WorkspaceTaskList({
 }) {
   const router = useRouter();
   const [hiddenIds, setHiddenIds] = useState<string[]>([]);
-  const [undoNotice, setUndoNotice] = useState<DeletedTaskNotice | null>(null);
+  const [undoNotice, setUndoNotice] = useState<UndoNotice | null>(null);
   const [undoError, setUndoError] = useState<string | null>(null);
   const [pending, startTransition] = useTransition();
 
   useEffect(() => {
     function onDeleted(event: Event) {
-      const detail = (event as CustomEvent<DeletedTaskNotice>).detail;
+      const detail = (event as CustomEvent<Omit<UndoNotice, "kind">>).detail;
       if (!detail || detail.workspaceId !== workspaceId) return;
       setHiddenIds((current) =>
         current.includes(detail.taskId) ? current : [...current, detail.taskId],
       );
       setUndoError(null);
-      setUndoNotice(detail);
+      setUndoNotice({ ...detail, kind: "delete" });
+    }
+    function onCompleted(event: Event) {
+      const detail = (event as CustomEvent<Omit<UndoNotice, "kind">>).detail;
+      if (!detail || detail.workspaceId !== workspaceId) return;
+      setUndoError(null);
+      setUndoNotice({ ...detail, kind: "complete" });
     }
     window.addEventListener("rowgon-task-deleted", onDeleted);
-    return () => window.removeEventListener("rowgon-task-deleted", onDeleted);
+    window.addEventListener("rowgon-task-completed", onCompleted);
+    return () => {
+      window.removeEventListener("rowgon-task-deleted", onDeleted);
+      window.removeEventListener("rowgon-task-completed", onCompleted);
+    };
   }, [workspaceId]);
 
   useEffect(() => {
@@ -97,7 +108,7 @@ export function WorkspaceTaskList({
     urgencyChips,
   );
 
-  function undoDelete() {
+  function undoNoticeAction() {
     if (!undoNotice) return;
     const notice = undoNotice;
     setUndoError(null);
@@ -106,16 +117,25 @@ export function WorkspaceTaskList({
       fd.set("workspaceId", notice.workspaceId);
       fd.set("taskId", notice.taskId);
       try {
-        const result = await undoDeleteTaskAction(null, fd);
+        const result =
+          notice.kind === "complete"
+            ? await undoCompleteTaskAction(null, fd)
+            : await undoDeleteTaskAction(null, fd);
         if (result && !result.ok) {
           setUndoError(result.error);
           return;
         }
       } catch {
-        setUndoError("Couldn’t restore that task.");
+        setUndoError(
+          notice.kind === "complete"
+            ? "Couldn’t undo that completion."
+            : "Couldn’t restore that task.",
+        );
         return;
       }
-      setHiddenIds((current) => current.filter((id) => id !== notice.taskId));
+      if (notice.kind === "delete") {
+        setHiddenIds((current) => current.filter((id) => id !== notice.taskId));
+      }
       setUndoNotice(null);
       router.refresh();
     });
@@ -187,7 +207,7 @@ export function WorkspaceTaskList({
           className="fixed bottom-4 left-1/2 z-[220] flex w-[min(28rem,calc(100%-2rem))] -translate-x-1/2 items-center justify-between gap-3 rounded-xl border border-[color:var(--panel-border)] bg-[color:var(--menu-bg)] px-4 py-3 shadow-lg"
         >
           <p className="min-w-0 text-sm text-[#0A3D45]">
-            Deleted “{undoNotice.name}”.
+            {undoNotice.kind === "complete" ? "Completed" : "Deleted"} “{undoNotice.name}”.
             {undoError ? (
               <span className="mt-1 block text-xs text-[#9b2f22]">{undoError}</span>
             ) : null}
@@ -196,9 +216,9 @@ export function WorkspaceTaskList({
             type="button"
             className="tide-btn-secondary shrink-0 text-xs"
             disabled={pending}
-            onClick={undoDelete}
+            onClick={undoNoticeAction}
           >
-            {pending ? "Restoring…" : "Undo"}
+            {pending ? "Undoing…" : "Undo"}
           </button>
         </div>
       ) : null}

@@ -1195,6 +1195,90 @@ export async function completeOwnTaskAction(
   return { ok: true };
 }
 
+/** Put a just-completed task back, including a review approval, for a short window. */
+export async function undoCompleteTaskAction(
+  _prev: ActionResult | null,
+  formData: FormData,
+): Promise<ActionResult> {
+  const user = await requireUser();
+  const workspaceId = String(formData.get("workspaceId") ?? "");
+  const taskId = String(formData.get("taskId") ?? "");
+
+  const membership = await requireMembership(workspaceId, user.id);
+  if (!canEditContent(membership.role)) {
+    return { ok: false, error: "Only editors and above can undo a completion." };
+  }
+
+  const task = await prisma.task.findFirst({
+    where: { id: taskId, workspaceId, deletedAt: null },
+  });
+  if (!task || task.status !== "DONE" || !task.completedAt) {
+    return { ok: false, error: "That task is no longer completed." };
+  }
+  if (Date.now() - task.completedAt.getTime() > 15_000) {
+    return { ok: false, error: "Undo is no longer available." };
+  }
+
+  const denied = await requireTaskFolderAccess(
+    workspaceId,
+    membership.id,
+    task.folderId,
+    membership.role,
+  );
+  if (denied) return denied;
+
+  const reviewed = Boolean(task.completionComment);
+  const restoredStatus = reviewed
+    ? "IN_REVIEW"
+    : task.assigneeId
+      ? "CLAIMED"
+      : "OPEN";
+
+  await prisma.task.update({
+    where: { id: taskId },
+    data: {
+      status: restoredStatus,
+      completedAt: null,
+    },
+  });
+
+  if (task.recurrenceCadence) {
+    const seriesId = task.recurrenceSeriesId ?? task.id;
+    const spawned = await prisma.task.findMany({
+      where: {
+        workspaceId,
+        recurrenceSeriesId: seriesId,
+        id: { not: taskId },
+        status: "OPEN",
+        deletedAt: null,
+        createdAt: { gte: task.completedAt },
+      },
+      select: { id: true },
+    });
+    if (spawned.length > 0) {
+      await prisma.task.updateMany({
+        where: { id: { in: spawned.map((row) => row.id) } },
+        data: { deletedAt: new Date() },
+      });
+      for (const row of spawned) {
+        await syncCalendarForTask(row.id);
+      }
+    }
+  }
+
+  await recordTaskActivity({
+    taskId,
+    actorId: user.id,
+    type: "completion_undone",
+    message: `${personLabel(user)} undid the completion`,
+  });
+  await syncCalendarForTask(taskId);
+  touched(workspaceId);
+  revalidatePath("/app/calendar");
+  revalidatePath("/app", "layout");
+  return { ok: true };
+}
+
 export async function completeTaskAction(
   _prev: ActionResult | null,
   formData: FormData,

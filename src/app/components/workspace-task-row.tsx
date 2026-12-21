@@ -1001,6 +1001,13 @@ export function WorkspaceTaskRow({
                 action={completeOwnTaskAction}
                 submitLabel="Complete"
                 submitVariant="primary"
+                onSuccess={() => {
+                  window.dispatchEvent(
+                    new CustomEvent("rowgon-task-completed", {
+                      detail: { taskId: task.id, workspaceId, name: task.name },
+                    }),
+                  );
+                }}
               >
                 <input type="hidden" name="workspaceId" value={workspaceId} />
                 <input type="hidden" name="taskId" value={task.id} />
@@ -1060,6 +1067,13 @@ export function WorkspaceTaskRow({
                   action={completeOwnTaskAction}
                   submitLabel="Complete"
                   submitVariant="primary"
+                  onSuccess={() => {
+                    window.dispatchEvent(
+                      new CustomEvent("rowgon-task-completed", {
+                        detail: { taskId: task.id, workspaceId, name: task.name },
+                      }),
+                    );
+                  }}
                 >
                   <input type="hidden" name="workspaceId" value={workspaceId} />
                   <input type="hidden" name="taskId" value={task.id} />
@@ -1140,6 +1154,13 @@ export function WorkspaceTaskRow({
                     className="flex w-full flex-row items-center gap-2 sm:w-auto"
                     action={reviewTaskAction}
                     submitLabel="Approve"
+                    onSuccess={() => {
+                      window.dispatchEvent(
+                        new CustomEvent("rowgon-task-completed", {
+                          detail: { taskId: task.id, workspaceId, name: task.name },
+                        }),
+                      );
+                    }}
                   >
                     <input
                       type="hidden"
