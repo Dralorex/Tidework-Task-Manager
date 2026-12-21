@@ -27,6 +27,8 @@ import type { ActionResult } from "@/app/actions/auth";
 import {
   assertCanAddMember,
   assertCanCreateFreeWorkspace,
+  countPendingWorkspaceInvites,
+  getWorkspaceEntitlements,
 } from "@/lib/entitlements";
 import { recountSeatsAfterMembershipChange } from "@/lib/seat-recount";
 import { isPaidPlan, SEAT_FREE_INCLUDED } from "@/lib/plans";
@@ -97,7 +99,10 @@ export async function inviteMemberAction(
     };
   }
 
-  const seatGate = await assertCanAddMember(workspaceId);
+  const pendingInviteCount = await countPendingWorkspaceInvites(workspaceId);
+  const entitlements = await getWorkspaceEntitlements(workspaceId);
+  const reservedCount = entitlements.memberCount + pendingInviteCount;
+  const seatGate = await assertCanAddMember(workspaceId, reservedCount);
   if (!seatGate.ok) {
     return { ok: false, error: seatGate.error };
   }
@@ -106,13 +111,13 @@ export async function inviteMemberAction(
     seatGate.ok &&
     (isPaidPlan(seatGate.ent.plan) ||
       seatGate.ent.seatQuantity > SEAT_FREE_INCLUDED) &&
-    seatGate.ent.memberCount >= seatGate.ent.seatQuantity
+    reservedCount >= seatGate.ent.seatQuantity
   ) {
     try {
       await recountSeatsAfterMembershipChange(workspaceId);
-      // recount bumps to current memberCount; invitee not yet a member — bump +1
+      // recount bumps to current memberCount; pending invites are not members yet.
       const { bumpSubscriptionSeats } = await import("@/lib/billing-sync");
-      await bumpSubscriptionSeats(workspaceId, seatGate.ent.memberCount + 1);
+      await bumpSubscriptionSeats(workspaceId, reservedCount + 1);
     } catch (err) {
       const message =
         err instanceof Error ? err.message : "Could not add a billed seat.";

@@ -80,6 +80,11 @@ import {
 } from "@/lib/folder-tree";
 import { syncDueRecurrences } from "@/lib/recurrence";
 import { getWorkspaceEntitlements } from "@/lib/entitlements";
+import {
+  inviteSeatWarning,
+  planMaxSeats,
+  seatUsageLabel,
+} from "@/lib/invite-seats";
 
 const personSelect = {
   id: true,
@@ -584,7 +589,11 @@ export default async function WorkspacePage({
     getRoleActivityUnread(viewer.userId, workspaceId, userRoleIds),
     canInvite
       ? prisma.invite.findMany({
-          where: { workspaceId, status: "PENDING" },
+          where: {
+            workspaceId,
+            status: "PENDING",
+            expiresAt: { gt: now },
+          },
           orderBy: { createdAt: "desc" },
         })
       : Promise.resolve([]),
@@ -771,6 +780,25 @@ export default async function WorkspacePage({
     showDate: workspace.showUrgencyDate,
     showTotal: workspace.showUrgencyTotal,
   };
+
+  const pendingInviteCount = canInvite
+    ? pendingInvites.length
+    : await prisma.invite.count({
+        where: {
+          workspaceId,
+          status: "PENDING",
+          expiresAt: { gt: now },
+        },
+      });
+  const seatInput = {
+    plan: entitlements.plan,
+    memberCount: entitlements.memberCount,
+    pendingInviteCount,
+    seatQuantity: entitlements.seatQuantity,
+    maxSeats: planMaxSeats(entitlements.plan),
+  };
+  const seatUsage = seatUsageLabel(seatInput);
+  const seatWarning = inviteSeatWarning(seatInput);
 
   const atSeatCap =
     entitlements.definition.maxSeats != null &&
@@ -990,6 +1018,12 @@ export default async function WorkspacePage({
                 title="Invite"
                 description="Invite a teammate by username, or type an email. They’ll get a link to join this workspace."
               >
+                <p className="text-xs text-[#0A3D45]/70">{seatUsage}</p>
+                {seatWarning ? (
+                  <p className="rounded-lg bg-[#E85D4C]/12 px-3 py-2 text-xs text-[#9b2f22]">
+                    {seatWarning}
+                  </p>
+                ) : null}
                 <InlineActionForm
                   className="flex flex-col gap-2"
                   action={inviteMemberAction}
@@ -1079,6 +1113,8 @@ export default async function WorkspacePage({
                 members={memberRows}
                 viewerRole={membership.role}
                 workspaceRoles={roleOptions}
+                seatUsage={seatUsage}
+                seatWarning={seatWarning}
               />
             ),
           }}

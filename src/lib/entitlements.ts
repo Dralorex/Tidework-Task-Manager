@@ -7,6 +7,11 @@ import {
   type PlanDefinition,
   isPaidPlan,
 } from "@/lib/plans";
+import {
+  FREE_INCLUDED_SEAT_UPSELL,
+  FREE_PLAN_SEAT_CAP,
+  inviteSeatCap,
+} from "@/lib/invite-seats";
 import type { BillingStatus, PlanId as DbPlanId } from "@/generated/prisma/client";
 
 export type WorkspaceEntitlements = {
@@ -109,16 +114,25 @@ export async function getWorkspaceEntitlements(
 
 /** Effective full-access seat allowance right now. */
 export function effectiveSeatCap(ent: WorkspaceEntitlements): number {
-  const billed =
-    ent.plan === "FREE"
-      ? Math.max(ent.seatQuantity, SEAT_FREE_INCLUDED)
-      : ent.seatQuantity;
-  const planMax = ent.caps.maxSeats;
-  if (planMax == null) return billed;
-  return Math.min(planMax, billed);
+  return inviteSeatCap(ent.plan, ent.seatQuantity, ent.caps.maxSeats);
 }
 
-export async function assertCanAddMember(workspaceId: string): Promise<
+export async function countPendingWorkspaceInvites(
+  workspaceId: string,
+): Promise<number> {
+  return prisma.invite.count({
+    where: {
+      workspaceId,
+      status: "PENDING",
+      expiresAt: { gt: new Date() },
+    },
+  });
+}
+
+export async function assertCanAddMember(
+  workspaceId: string,
+  reservedCount?: number,
+): Promise<
   | { ok: true; ent: WorkspaceEntitlements }
   | { ok: false; error: string; upgradeHint?: PlanId }
 > {
@@ -130,14 +144,15 @@ export async function assertCanAddMember(workspaceId: string): Promise<
         "Billing is past due. Update the payment method in Billing to invite people.",
     };
   }
+  const occupied = reservedCount ?? ent.memberCount;
   const cap = effectiveSeatCap(ent);
-  if (ent.memberCount >= cap) {
-    if (ent.caps.maxSeats != null && ent.memberCount >= ent.caps.maxSeats) {
+  if (occupied >= cap) {
+    if (ent.caps.maxSeats != null && occupied >= ent.caps.maxSeats) {
       return {
         ok: false,
         error:
           ent.plan === "FREE"
-            ? "Free allows 10 people. Upgrade to Team to add more."
+            ? FREE_PLAN_SEAT_CAP
             : `This plan allows up to ${ent.caps.maxSeats} seats. Upgrade the plan to add more people.`,
         upgradeHint:
           ent.plan === "FREE"
@@ -150,8 +165,7 @@ export async function assertCanAddMember(workspaceId: string): Promise<
     if (ent.plan === "FREE" && ent.seatQuantity <= SEAT_FREE_INCLUDED) {
       return {
         ok: false,
-        error:
-          "Free includes 5 people. Buy up to 5 more seats on Billing for $2.50 each, or upgrade to Team.",
+        error: FREE_INCLUDED_SEAT_UPSELL,
         upgradeHint: "TEAM",
       };
     }
