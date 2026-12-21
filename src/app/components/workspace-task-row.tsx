@@ -28,7 +28,7 @@ import {
   moveTaskToFolderAction,
   reopenCompletedTaskAction,
   reviewTaskAction,
-  toggleChecklistItemForm,
+  toggleChecklistItemAction,
   updateTaskAction,
 } from "@/app/actions/tasks";
 import { personLabel } from "@/lib/utils";
@@ -593,6 +593,8 @@ export function WorkspaceTaskRow({
       ? "Claim assignment"
       : "Claim Task";
   const [expanded, setExpanded] = useState(autoOpen);
+  const [checklistError, setChecklistError] = useState<string | null>(null);
+  const [checklistPending, startChecklistTransition] = useTransition();
   const [historyOpen, setHistoryOpen] = useState(false);
   const [detail, setDetail] = useState<{
     checklistItems: WorkspaceTaskData["checklistItems"];
@@ -656,6 +658,46 @@ export function WorkspaceTaskRow({
       cancel = true;
     };
   }, [expanded, task.id, listVersion]);
+
+  function reloadChecklist() {
+    void loadTaskDetailAction(task.id).then((result) => {
+      if (!result.ok) return;
+      setDetail({
+        checklistItems: result.checklistItems,
+        activities: result.activities,
+      });
+    });
+  }
+
+  function toggleChecklistItem(itemId: string) {
+    setChecklistError(null);
+    startChecklistTransition(async () => {
+      const fd = new FormData();
+      fd.set("workspaceId", workspaceId);
+      fd.set("taskId", task.id);
+      fd.set("itemId", itemId);
+      try {
+        const result = await toggleChecklistItemAction(null, fd);
+        if (result && !result.ok) {
+          setChecklistError(result.error);
+          return;
+        }
+      } catch {
+        setChecklistError("Couldn’t save that checkmark.");
+        return;
+      }
+      setDetail((current) => {
+        const items = current?.checklistItems ?? task.checklistItems ?? [];
+        return {
+          checklistItems: items.map((item) =>
+            item.id === itemId ? { ...item, done: !item.done } : item,
+          ),
+          activities: current?.activities ?? task.activities ?? [],
+        };
+      });
+      reloadChecklist();
+    });
+  }
 
   function expandFromEmptySpace(e: React.MouseEvent) {
     if (expanded) return;
@@ -869,19 +911,11 @@ export function WorkspaceTaskRow({
                         className="flex items-center gap-2 text-sm text-[#0A3D45]"
                       >
                         {canChecklist ? (
-                          <form
-                            action={toggleChecklistItemForm}
-                            className="flex min-w-0 flex-1 items-center gap-2"
-                          >
-                            <input
-                              type="hidden"
-                              name="workspaceId"
-                              value={workspaceId}
-                            />
-                            <input type="hidden" name="taskId" value={task.id} />
-                            <input type="hidden" name="itemId" value={item.id} />
+                          <div className="flex min-w-0 flex-1 items-center gap-2">
                             <button
-                              type="submit"
+                              type="button"
+                              disabled={checklistPending}
+                              onClick={() => toggleChecklistItem(item.id)}
                               className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-md border text-sm ${
                                 item.done
                                   ? "border-[#3DBEAB] bg-[#3DBEAB]/25 text-[#0A3D45]"
@@ -902,7 +936,7 @@ export function WorkspaceTaskRow({
                             >
                               {item.label}
                             </span>
-                          </form>
+                          </div>
                         ) : (
                           <span
                             className={
@@ -923,6 +957,7 @@ export function WorkspaceTaskRow({
                       className="mt-3 flex flex-col gap-2 sm:flex-row sm:items-center"
                       action={addChecklistItemAction}
                       submitLabel="Add item"
+                      onSuccess={reloadChecklist}
                     >
                       <input
                         type="hidden"
@@ -938,9 +973,12 @@ export function WorkspaceTaskRow({
                       />
                     </InlineActionForm>
                   ) : null}
+                  {checklistError ? (
+                    <p className="mt-2 text-xs text-[#9b2f22]">{checklistError}</p>
+                  ) : null}
                   <p className="mt-2 text-[11px] text-[#0A3D45]/45">
-                    Checkmarks stay local — no admin ping until you send for
-                    review.
+                    Checkmarks are saved on this task. No admin ping until you
+                    send for review.
                   </p>
                 </div>
               ) : null}

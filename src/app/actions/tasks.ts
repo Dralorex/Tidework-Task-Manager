@@ -1590,10 +1590,6 @@ export async function toggleChecklistItemAction(
   return toggleChecklistItemCore(formData);
 }
 
-export async function toggleChecklistItemForm(formData: FormData): Promise<void> {
-  await toggleChecklistItemCore(formData);
-}
-
 async function toggleChecklistItemCore(formData: FormData): Promise<ActionResult> {
   const user = await requireUser();
   const workspaceId = String(formData.get("workspaceId") ?? "");
@@ -1629,7 +1625,7 @@ async function toggleChecklistItemCore(formData: FormData): Promise<ActionResult
     data: { done: !item.done },
   });
 
-  // Local checkmarks only — no admin notifications.
+  // Saved on the task. Checking an item does not notify reviewers.
   touched(workspaceId);
   return { ok: true };
 }
