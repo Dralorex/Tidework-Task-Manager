@@ -48,7 +48,12 @@ import {
 
 type Scope = "personal" | "workspace";
 type View = "list" | "month";
-export type CalendarKind = "personal" | "task" | "workspace" | "birthday";
+export type CalendarKind =
+  | "personal"
+  | "task"
+  | "workspace"
+  | "birthday"
+  | "payment";
 type EventAction = (
   previous: ActionResult | null,
   formData: FormData,
@@ -99,9 +104,20 @@ const KIND_META: Record<
     chip: "bg-[#e0b56a]/35 text-[#6b4a12]",
     bar: "bg-[#e0b56a]",
   },
+  payment: {
+    label: "Payment",
+    chip: "bg-[#1F7A8C]/18 text-[#0A3D45]",
+    bar: "bg-[#1F7A8C]",
+  },
 };
 
-const ALL_KINDS: CalendarKind[] = ["personal", "task", "workspace", "birthday"];
+const ALL_KINDS: CalendarKind[] = [
+  "personal",
+  "task",
+  "workspace",
+  "birthday",
+  "payment",
+];
 
 function toggleKind(current: CalendarKind[], kind: CalendarKind) {
   if (current.includes(kind)) {
@@ -551,7 +567,7 @@ function EventRow({
               <div className="mt-4 flex flex-wrap items-center gap-4">
                 {event.href ? (
                   <Link href={event.href} className="tide-btn-secondary text-sm">
-                    Open task
+                    {event.kind === "payment" ? "Open billing" : "Open task"}
                   </Link>
                 ) : null}
                 {canEdit ? (
@@ -702,7 +718,7 @@ export function CalendarBoard({
   function moveEvent(eventId: string, toDay: string) {
     const event = localEvents.find((e) => e.id === eventId);
     if (!event || !event.canMove) return;
-    if (event.kind === "birthday") return;
+    if (event.kind === "birthday" || event.kind === "payment") return;
     const fromDay = eventDateKey(event, timeZone);
     if (fromDay === toDay) return;
 
@@ -871,7 +887,7 @@ export function CalendarBoard({
         <div>
           <h1 className="flex items-center gap-2 font-[family-name:var(--font-display)] text-4xl text-[#0A3D45]">
             Calendar
-            <PageInfoTip text="Keep claimed work, plans, and shared birthdays on one tide chart." />
+            <PageInfoTip text="Keep claimed work, plans, shared birthdays, and the next payment on one tide chart." />
           </h1>
         </div>
         <div className="flex flex-wrap items-center gap-2">

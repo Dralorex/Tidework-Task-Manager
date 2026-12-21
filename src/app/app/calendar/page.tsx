@@ -5,7 +5,9 @@ import {
 } from "@/app/components/calendar-board";
 import { getCurrentUser } from "@/lib/auth";
 import { prisma } from "@/lib/db";
+import { nextPaymentCalendarDate } from "@/lib/calendar-payment";
 import { canEditContent } from "@/lib/permissions";
+import { PLANS, type PlanId } from "@/lib/plans";
 import { resolveUserTimeZone } from "@/lib/user-timezone";
 import { personLabel } from "@/lib/utils";
 
@@ -28,6 +30,7 @@ export default async function CalendarPage({
 }) {
   const user = await getCurrentUser();
   if (!user) redirect("/login");
+  const timeZone = await resolveUserTimeZone(user.timeZone);
 
   const sp = await searchParams;
   const requestedScope = sp.scope === "workspace" ? "workspace" : "personal";
@@ -246,6 +249,79 @@ export default async function CalendarPage({
     });
   }
   events.push(...birthdayEvents.values());
+
+  const paymentScopeIds =
+    scope === "workspace" && selectedWorkspaceIds.length > 0
+      ? selectedWorkspaceIds
+      : enabledWorkspaceIds;
+  const ownedForPayment = memberships.filter(
+    (membership) =>
+      membership.role === "OWNER" &&
+      !membership.workspace.archivedAt &&
+      paymentScopeIds.includes(membership.workspaceId),
+  );
+  const organizationIds = [
+    ...new Set(
+      ownedForPayment
+        .map((membership) => membership.workspace.organizationId)
+        .filter((id): id is string => Boolean(id)),
+    ),
+  ];
+  const organizations =
+    organizationIds.length > 0
+      ? await prisma.organization.findMany({
+          where: { id: { in: organizationIds } },
+          select: { id: true, masterWorkspaceId: true },
+        })
+      : [];
+  const masterByOrg = new Map(
+    organizations.map((organization) => [
+      organization.id,
+      organization.masterWorkspaceId,
+    ]),
+  );
+  const billingWorkspaceIds = [
+    ...new Set(
+      ownedForPayment.map((membership) => {
+        const masterId = membership.workspace.organizationId
+          ? masterByOrg.get(membership.workspace.organizationId)
+          : null;
+        return masterId ?? membership.workspaceId;
+      }),
+    ),
+  ];
+  if (billingWorkspaceIds.length > 0) {
+    const billings = await prisma.workspaceBilling.findMany({
+      where: { workspaceId: { in: billingWorkspaceIds } },
+      include: { workspace: { select: { id: true, name: true } } },
+    });
+    const ownedWorkspaceIds = new Set(
+      memberships
+        .filter((membership) => membership.role === "OWNER")
+        .map((membership) => membership.workspaceId),
+    );
+    for (const billing of billings) {
+      if (!ownedWorkspaceIds.has(billing.workspaceId)) continue;
+      const date = nextPaymentCalendarDate(billing, timeZone);
+      if (!date) continue;
+      const planName = PLANS[billing.plan as PlanId]?.name ?? billing.plan;
+      events.push({
+        id: `payment:${billing.workspaceId}`,
+        recordId: billing.workspaceId,
+        kind: "payment",
+        title: `Next payment · ${billing.workspace.name}`,
+        description: `${planName} renews on this day.`,
+        date: date.toISOString(),
+        allDay: true,
+        startAt: null,
+        endAt: null,
+        sourceLabel: "Workspace billing",
+        href: `/app/w/${billing.workspaceId}/billing`,
+        canMove: false,
+      });
+    }
+  }
+
   events.sort((a, b) => a.date.localeCompare(b.date));
 
   return (
@@ -258,7 +334,7 @@ export default async function CalendarPage({
       selectedWorkspaceId={workspaceId}
       selectedWorkspaceIds={selectedWorkspaceIds}
       showBirthdays={user.showBirthdaysOnCalendar}
-      timeZone={await resolveUserTimeZone(user.timeZone)}
+      timeZone={timeZone}
       workspaces={memberships.map((membership) => ({
         id: membership.workspaceId,
         name: membership.workspace.name,
