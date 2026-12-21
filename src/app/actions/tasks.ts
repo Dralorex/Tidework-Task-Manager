@@ -311,7 +311,7 @@ export async function moveTaskToFolderAction(
   }
 
   const task = await prisma.task.findFirst({
-    where: { id: taskId, workspaceId },
+    where: { id: taskId, workspaceId, deletedAt: null },
   });
   if (!task) return { ok: false, error: "Task not found." };
 
@@ -627,7 +627,7 @@ export async function assignTaskAction(
   }
 
   const task = await prisma.task.findFirst({
-    where: { id: taskId, workspaceId },
+    where: { id: taskId, workspaceId, deletedAt: null },
   });
   if (!task) return { ok: false, error: "Task not found." };
   if (task.status !== "OPEN") {
@@ -721,7 +721,7 @@ export async function claimTaskAction(
   const membership = await requireMembership(workspaceId, user.id);
 
   const task = await prisma.task.findFirst({
-    where: { id: taskId, workspaceId },
+    where: { id: taskId, workspaceId, deletedAt: null },
   });
   if (!task) return { ok: false, error: "Task not found." };
 
@@ -798,7 +798,7 @@ export async function unclaimTaskAction(
   }
 
   const task = await prisma.task.findFirst({
-    where: { id: taskId, workspaceId },
+    where: { id: taskId, workspaceId, deletedAt: null },
     include: {
       tags: { include: { tag: true } },
     },
@@ -896,7 +896,7 @@ export async function updateTaskAction(
   }
 
   const task = await prisma.task.findFirst({
-    where: { id: taskId, workspaceId },
+    where: { id: taskId, workspaceId, deletedAt: null },
   });
   if (!task) return { ok: false, error: "Task not found." };
   const denied = await requireTaskFolderAccess(
@@ -944,7 +944,7 @@ export async function deleteTaskAction(
   }
 
   const task = await prisma.task.findFirst({
-    where: { id: taskId, workspaceId },
+    where: { id: taskId, workspaceId, deletedAt: null },
   });
   if (!task) return { ok: false, error: "Task not found." };
 
@@ -956,7 +956,53 @@ export async function deleteTaskAction(
   );
   if (denied) return denied;
 
-  await prisma.task.delete({ where: { id: taskId } });
+  await prisma.task.update({
+    where: { id: taskId },
+    data: { deletedAt: new Date() },
+  });
+  await syncCalendarForTask(taskId);
+
+  touched(workspaceId);
+  revalidatePath("/app/calendar");
+  revalidatePath("/app", "layout");
+  return { ok: true };
+}
+
+/** Put back a task deleted from the task menu, while undo is still offered. */
+export async function undoDeleteTaskAction(
+  _prev: ActionResult | null,
+  formData: FormData,
+): Promise<ActionResult> {
+  const user = await requireUser();
+  const workspaceId = String(formData.get("workspaceId") ?? "");
+  const taskId = String(formData.get("taskId") ?? "");
+
+  const membership = await requireMembership(workspaceId, user.id);
+  if (!canEditContent(membership.role)) {
+    return { ok: false, error: "Only editors and above can restore tasks." };
+  }
+
+  const task = await prisma.task.findFirst({
+    where: { id: taskId, workspaceId, deletedAt: { not: null } },
+  });
+  if (!task?.deletedAt) return { ok: false, error: "That task is no longer deleted." };
+  if (Date.now() - task.deletedAt.getTime() > 15_000) {
+    return { ok: false, error: "Undo is no longer available." };
+  }
+
+  const denied = await requireTaskFolderAccess(
+    workspaceId,
+    membership.id,
+    task.folderId,
+    membership.role,
+  );
+  if (denied) return denied;
+
+  await prisma.task.update({
+    where: { id: taskId },
+    data: { deletedAt: null },
+  });
+  await syncCalendarForTask(taskId);
 
   touched(workspaceId);
   revalidatePath("/app/calendar");
@@ -985,7 +1031,7 @@ export async function forceUnclaimTaskAction(
   }
 
   const task = await prisma.task.findFirst({
-    where: { id: taskId, workspaceId },
+    where: { id: taskId, workspaceId, deletedAt: null },
     include: {
       tags: { include: { tag: true } },
       assignee: true,
@@ -1098,7 +1144,7 @@ export async function completeTaskAction(
 
   const membership = await requireMembership(workspaceId, user.id);
   const task = await prisma.task.findFirst({
-    where: { id: taskId, workspaceId },
+    where: { id: taskId, workspaceId, deletedAt: null },
   });
   if (!task) return { ok: false, error: "Task not found." };
   const deniedComplete = await requireTaskFolderAccess(
@@ -1195,7 +1241,7 @@ export async function reviewTaskAction(
   }
 
   const task = await prisma.task.findFirst({
-    where: { id: taskId, workspaceId },
+    where: { id: taskId, workspaceId, deletedAt: null },
   });
   if (!task || task.status !== "IN_REVIEW") {
     return { ok: false, error: "Nothing to review." };
@@ -1295,7 +1341,7 @@ export async function addChecklistItemAction(
   if (!label) return { ok: false, error: "Checklist item needs a label." };
 
   const task = await prisma.task.findFirst({
-    where: { id: taskId, workspaceId },
+    where: { id: taskId, workspaceId, deletedAt: null },
   });
   if (!task) return { ok: false, error: "Task not found." };
   const denied = await requireTaskFolderAccess(
@@ -1347,7 +1393,7 @@ async function toggleChecklistItemCore(formData: FormData): Promise<ActionResult
   const membership = await requireMembership(workspaceId, user.id);
 
   const task = await prisma.task.findFirst({
-    where: { id: taskId, workspaceId },
+    where: { id: taskId, workspaceId, deletedAt: null },
   });
   if (!task) return { ok: false, error: "Task not found." };
   const denied = await requireTaskFolderAccess(
@@ -1389,7 +1435,7 @@ export async function addPrivateTagAction(
   const membership = await requireMembership(workspaceId, user.id);
 
   const task = await prisma.task.findFirst({
-    where: { id: taskId, workspaceId },
+    where: { id: taskId, workspaceId, deletedAt: null },
   });
   if (!task || task.assigneeId !== user.id) {
     return { ok: false, error: "Claim the task first to add your private tags." };
@@ -1450,7 +1496,7 @@ export async function addPublicTagAction(
   }
 
   const task = await prisma.task.findFirst({
-    where: { id: taskId, workspaceId },
+    where: { id: taskId, workspaceId, deletedAt: null },
   });
   if (!task) return { ok: false, error: "Task not found." };
   const denied = await requireTaskFolderAccess(

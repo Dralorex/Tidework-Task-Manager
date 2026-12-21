@@ -257,7 +257,7 @@ export default async function ChatPage({
   const linkedTasks =
     linkedTaskIds.length > 0
       ? await prisma.task.findMany({
-          where: { id: { in: linkedTaskIds } },
+          where: { id: { in: linkedTaskIds }, deletedAt: null },
           include: { workspace: { select: { name: true } }, folder: true },
         })
       : [];
