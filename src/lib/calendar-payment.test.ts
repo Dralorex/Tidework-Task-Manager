@@ -2,8 +2,10 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { dateOnlyKey, formatDateOnly } from "./calendar-date";
 import {
+  canViewPaymentCalendarEvent,
   nextPaymentCalendarDate,
   nextPaymentDayKey,
+  paymentCalendarBillingWorkspaceIds,
 } from "./calendar-payment";
 
 const DENVER = "America/Denver";
@@ -41,5 +43,39 @@ describe("calendar next payment", () => {
       nextPaymentDayKey({ ...paid, stripeSubscriptionId: null }, DENVER),
       null,
     );
+  });
+
+  it("lets an org master admin see the master payment event without owning it", () => {
+    assert.equal(
+      canViewPaymentCalendarEvent({
+        membershipRole: "ADMIN",
+        isMasterWorkspace: true,
+      }),
+      true,
+    );
+    assert.equal(
+      canViewPaymentCalendarEvent({
+        membershipRole: "MEMBER",
+        isMasterWorkspace: true,
+      }),
+      false,
+    );
+    const ids = paymentCalendarBillingWorkspaceIds({
+      memberships: [
+        {
+          workspaceId: "master",
+          role: "ADMIN",
+          workspace: { archivedAt: null, organizationId: "org" },
+        },
+        {
+          workspaceId: "child",
+          role: "ADMIN",
+          workspace: { archivedAt: null, organizationId: "org" },
+        },
+      ],
+      paymentScopeIds: ["master", "child"],
+      masterByOrg: new Map([["org", "master"]]),
+    });
+    assert.deepEqual(ids, ["master"]);
   });
 });

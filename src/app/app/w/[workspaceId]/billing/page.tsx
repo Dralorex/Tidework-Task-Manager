@@ -35,13 +35,21 @@ export default async function WorkspaceBillingPage({
   if (!user) redirect("/login");
   const membership = await requireMembership(workspaceId, user.id).catch(() => null);
   if (!membership) notFound();
-  if (!isOwnerOnlyAction(membership.role)) redirect(`/app/w/${workspaceId}`);
-
-  const ent = await getWorkspaceEntitlements(workspaceId);
   const org = await prisma.workspace.findUnique({
     where: { id: workspaceId },
-    select: { organizationId: true },
+    select: {
+      organizationId: true,
+      organization: { select: { masterWorkspaceId: true } },
+    },
   });
+  const orgMasterAdmin =
+    membership.role === "ADMIN" &&
+    org?.organization?.masterWorkspaceId === workspaceId;
+  if (!isOwnerOnlyAction(membership.role) && !orgMasterAdmin) {
+    redirect(`/app/w/${workspaceId}`);
+  }
+
+  const ent = await getWorkspaceEntitlements(workspaceId);
   const storage = await getStorageSnapshot(workspaceId);
   const billing = await prisma.workspaceBilling.findUnique({
     where: { workspaceId },

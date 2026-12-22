@@ -5,7 +5,10 @@ import {
 } from "@/app/components/calendar-board";
 import { getCurrentUser } from "@/lib/auth";
 import { prisma } from "@/lib/db";
-import { nextPaymentCalendarDate } from "@/lib/calendar-payment";
+import {
+  nextPaymentCalendarDate,
+  paymentCalendarBillingWorkspaceIds,
+} from "@/lib/calendar-payment";
 import {
   calendarTaskHref,
   calendarTaskSourceLabel,
@@ -260,15 +263,9 @@ export default async function CalendarPage({
     scope === "workspace" && selectedWorkspaceIds.length > 0
       ? selectedWorkspaceIds
       : enabledWorkspaceIds;
-  const ownedForPayment = memberships.filter(
-    (membership) =>
-      membership.role === "OWNER" &&
-      !membership.workspace.archivedAt &&
-      paymentScopeIds.includes(membership.workspaceId),
-  );
   const organizationIds = [
     ...new Set(
-      ownedForPayment
+      memberships
         .map((membership) => membership.workspace.organizationId)
         .filter((id): id is string => Boolean(id)),
     ),
@@ -286,28 +283,17 @@ export default async function CalendarPage({
       organization.masterWorkspaceId,
     ]),
   );
-  const billingWorkspaceIds = [
-    ...new Set(
-      ownedForPayment.map((membership) => {
-        const masterId = membership.workspace.organizationId
-          ? masterByOrg.get(membership.workspace.organizationId)
-          : null;
-        return masterId ?? membership.workspaceId;
-      }),
-    ),
-  ];
+  const billingWorkspaceIds = paymentCalendarBillingWorkspaceIds({
+    memberships,
+    paymentScopeIds,
+    masterByOrg,
+  });
   if (billingWorkspaceIds.length > 0) {
     const billings = await prisma.workspaceBilling.findMany({
       where: { workspaceId: { in: billingWorkspaceIds } },
       include: { workspace: { select: { id: true, name: true } } },
     });
-    const ownedWorkspaceIds = new Set(
-      memberships
-        .filter((membership) => membership.role === "OWNER")
-        .map((membership) => membership.workspaceId),
-    );
     for (const billing of billings) {
-      if (!ownedWorkspaceIds.has(billing.workspaceId)) continue;
       const date = nextPaymentCalendarDate(billing, timeZone);
       if (!date) continue;
       const planName = PLANS[billing.plan as PlanId]?.name ?? billing.plan;

@@ -46,10 +46,20 @@ export type BillingActionResult =
 async function requireOwner(workspaceId: string) {
   const user = await requireUser();
   const membership = await requireMembership(workspaceId, user.id);
-  if (!isOwnerOnlyAction(membership.role)) {
-    throw new Error("OWNER_ONLY");
+  if (isOwnerOnlyAction(membership.role)) return user;
+  const workspace = await prisma.workspace.findUnique({
+    where: { id: workspaceId },
+    select: {
+      organization: { select: { masterWorkspaceId: true } },
+    },
+  });
+  if (
+    membership.role === "ADMIN" &&
+    workspace?.organization?.masterWorkspaceId === workspaceId
+  ) {
+    return user;
   }
-  return user;
+  throw new Error("OWNER_ONLY");
 }
 
 /**
