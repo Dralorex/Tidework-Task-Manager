@@ -42,14 +42,7 @@ export function taskInPersonalCalendarScope(opts: {
 }
 
 export function canMoveCalendarTask(opts: {
-  assigneeId: string | null;
-  userId: string;
-  role: Role;
+  canEdit: boolean;
 }) {
-  return (
-    opts.assigneeId === opts.userId ||
-    opts.role === "OWNER" ||
-    opts.role === "ADMIN" ||
-    opts.role === "EDITOR"
-  );
+  return opts.canEdit;
 }

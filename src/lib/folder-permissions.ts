@@ -25,7 +25,7 @@ export type FolderAccessRow = {
   hideFromUnauthorized: boolean;
   /** Always show in the tree; overrides hide rules. Does not grant access. */
   alwaysVisible: boolean;
-  /** Anyone may open this folder even when roles are set. */
+  /** Anyone may view this folder. Claim, create, and edit still need a role. */
   alwaysAccessible: boolean;
   /** True when any required role has hideFolders enabled. */
   roleHidesFolder: boolean;
@@ -306,7 +306,7 @@ export function planLegacyFolderGrantChange(opts: {
 
   const grants = new Map<string, FolderGrantFlags>();
   if (opts.folderOpen) {
-    for (const roleId of opts.roleIds) {
+    for (const roleId of opts.selectedRoleIds) {
       grants.set(roleId, { ...OPEN_FOLDER_GRANT });
     }
   } else {
@@ -421,7 +421,7 @@ export function canFolderPermission(
   if (!folder) return false;
 
   if (permission === "claim") {
-    if (folder.alwaysAccessible || folderIsOpen(folder)) return true;
+    if (folderIsOpen(folder)) return true;
     return matchingGrant(folder, userRoleIds, "canClaim");
   }
 
@@ -474,7 +474,7 @@ function shouldHideUnauthorized(folder: FolderAccessRow): boolean {
 /**
  * Visibility:
  * - Owner/Admin see everything they can reach (parents ok).
- * - alwaysAccessible grants open access despite roles (and keeps the folder visible).
+ * - alwaysAccessible grants view only, never claim, create, or edit.
  * - alwaysVisible forces show even when the member cannot view (still locked).
  * - Otherwise a folder the member cannot view is omitted, along with its descendants.
  */

@@ -256,17 +256,7 @@ export async function setFolderRolesAction(
     folderId,
     grants: planned.grants,
     allOpen: planned.allOpen,
-  });
-  await prisma.folder.update({
-    where: { id: folderId },
-    data: {
-      hideFromUnauthorized: workspaceAdmin
-        ? planned.allOpen
-          ? false
-          : true
-        : planned.allOpen
-          ? false
-          : true,
+    extraFolderData: {
       alwaysVisible: workspaceAdmin
         ? String(formData.get("alwaysVisible") ?? "0") === "1"
         : folder.alwaysVisible,
@@ -446,31 +436,6 @@ export async function setFolderRolePermissionsAction(
       },
     ]),
   );
-  const planned = planMatrixGrantChange({
-    roleIds: roles.map((workspaceRole) => workspaceRole.id),
-    existingGrants,
-    folderOpen: folderIsOpen({
-      grants: existing.map((row) => ({
-        roleId: row.roleId,
-        canView: row.canView,
-        canClaim: row.canClaim,
-        canReview: row.canReview,
-        canAdmin: row.canAdmin,
-      })),
-      requiredRoleIds: existing
-        .filter((row) => row.canView)
-        .map((row) => row.roleId),
-      hideFromUnauthorized: folder.hideFromUnauthorized,
-    }),
-    roleId,
-    next,
-  });
-
-  if (planned.unchangedOpen) {
-    touched(workspaceId);
-    return { ok: true };
-  }
-
   const folderOpen = folderIsOpen({
     grants: existing.map((row) => ({
       roleId: row.roleId,
@@ -484,6 +449,18 @@ export async function setFolderRolePermissionsAction(
       .map((row) => row.roleId),
     hideFromUnauthorized: folder.hideFromUnauthorized,
   });
+  const planned = planMatrixGrantChange({
+    roleIds: roles.map((workspaceRole) => workspaceRole.id),
+    existingGrants,
+    folderOpen,
+    roleId,
+    next,
+  });
+
+  if (planned.unchangedOpen) {
+    touched(workspaceId);
+    return { ok: true };
+  }
 
   if (
     folderGrantTransitionNeedsConfirm({

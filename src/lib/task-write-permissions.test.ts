@@ -38,12 +38,17 @@ type DeleteTaskAction = typeof import("../app/actions/tasks").deleteTaskAction;
 type ReviewTaskAction = typeof import("../app/actions/tasks").reviewTaskAction;
 type LoadTaskDetailAction =
   typeof import("../app/actions/task-detail").loadTaskDetailAction;
+type ClaimTaskAction = typeof import("../app/actions/tasks").claimTaskAction;
+type AddPrivateTagAction =
+  typeof import("../app/actions/tasks").addPrivateTagAction;
 
 let createTaskAction: CreateTaskAction;
 let updateTaskAction: UpdateTaskAction;
 let deleteTaskAction: DeleteTaskAction;
 let reviewTaskAction: ReviewTaskAction;
 let loadTaskDetailAction: LoadTaskDetailAction;
+let claimTaskAction: ClaimTaskAction;
+let addPrivateTagAction: AddPrivateTagAction;
 
 const stamp = `r4p1-${Date.now()}`;
 
@@ -58,12 +63,14 @@ let workspaceId = "";
 let openFolderId = "";
 let hiddenFolderId = "";
 let viewOnlyFolderId = "";
+let alwaysAccessFolderId = "";
 let adminFolderId = "";
 let owner: Actor;
 let workspaceAdmin: Actor;
 let editorClaim: Actor;
 let memberClaim: Actor;
 let viewOnlyMember: Actor;
+let alwaysAccessMember: Actor;
 let hiddenMember: Actor;
 let folderAdminEditor: Actor;
 let createdByMemberTaskId = "";
@@ -71,6 +78,7 @@ let createdByEditorTaskId = "";
 let reviewTaskId = "";
 let hiddenTaskId = "";
 let adminFolderTaskId = "";
+let alwaysAccessTaskId = "";
 
 function asActor(actor: Actor) {
   sessionToken = actor.token;
@@ -125,8 +133,14 @@ async function makeMember(
 
 describe("task create/edit permission matrix", { skip: skipDb ? "Needs a local or test-named database." : false }, () => {
   before(async () => {
-    ({ createTaskAction, updateTaskAction, deleteTaskAction, reviewTaskAction } =
-      await import("../app/actions/tasks"));
+    ({
+      createTaskAction,
+      updateTaskAction,
+      deleteTaskAction,
+      reviewTaskAction,
+      claimTaskAction,
+      addPrivateTagAction,
+    } = await import("../app/actions/tasks"));
     ({ loadTaskDetailAction } = await import("../app/actions/task-detail"));
     const ownerUser = await makeUser("owner");
     const workspace = await prisma.workspace.create({
@@ -163,6 +177,10 @@ describe("task create/edit permission matrix", { skip: skipDb ? "Needs a local o
       (await makeUser("view")).id,
       "MEMBER",
       viewRole.id,
+    );
+    alwaysAccessMember = await makeMember(
+      (await makeUser("always-view")).id,
+      "MEMBER",
     );
     hiddenMember = await makeMember(
       (await makeUser("hidden")).id,
@@ -223,6 +241,26 @@ describe("task create/edit permission matrix", { skip: skipDb ? "Needs a local o
                 canAdmin: false,
               },
             ],
+          },
+        },
+      })
+    ).id;
+
+    alwaysAccessFolderId = (
+      await prisma.folder.create({
+        data: {
+          workspaceId,
+          name: `${stamp}-always-view`,
+          hideFromUnauthorized: true,
+          alwaysAccessible: true,
+          requiredRoles: {
+            create: {
+              roleId: claimRole.id,
+              canView: true,
+              canClaim: true,
+              canReview: false,
+              canAdmin: false,
+            },
           },
         },
       })
@@ -304,6 +342,16 @@ describe("task create/edit permission matrix", { skip: skipDb ? "Needs a local o
           workspaceId,
           folderId: adminFolderId,
           name: "admin folder task",
+          createdById: memberClaim.userId,
+        },
+      })
+    ).id;
+    alwaysAccessTaskId = (
+      await prisma.task.create({
+        data: {
+          workspaceId,
+          folderId: alwaysAccessFolderId,
+          name: "always view task",
           createdById: memberClaim.userId,
         },
       })
@@ -547,5 +595,73 @@ describe("task create/edit permission matrix", { skip: skipDb ? "Needs a local o
     const detail = await loadTaskDetailAction(hiddenTaskId);
     assert.equal(detail.ok, false);
     assert.equal(isNotFound(detail), true);
+  });
+
+  it("10. alwaysAccessible member can view, and create/edit/claim are rejected", async () => {
+    asActor(alwaysAccessMember);
+    const detail = await loadTaskDetailAction(alwaysAccessTaskId);
+    assert.equal(detail.ok, true, detail.ok ? "" : detail.error);
+
+    const created = await createTaskAction(
+      null,
+      form({
+        workspaceId,
+        folderId: alwaysAccessFolderId,
+        name: `${stamp}-always-create`,
+      }),
+    );
+    assert.equal(created.ok, false);
+
+    const edited = await updateTaskAction(
+      null,
+      form({
+        workspaceId,
+        taskId: alwaysAccessTaskId,
+        name: "always hijack",
+        description: "",
+        priority: "MEDIUM",
+      }),
+    );
+    assert.equal(edited.ok, false);
+    const task = await prisma.task.findUnique({
+      where: { id: alwaysAccessTaskId },
+    });
+    assert.equal(task?.name, "always view task");
+
+    const claimed = await claimTaskAction(
+      null,
+      form({ workspaceId, taskId: alwaysAccessTaskId }),
+    );
+    assert.equal(claimed.ok, false);
+    const afterClaim = await prisma.task.findUnique({
+      where: { id: alwaysAccessTaskId },
+    });
+    assert.equal(afterClaim?.assigneeId, null);
+  });
+
+  it("11. private tag on a hidden or missing task returns the same not-found", async () => {
+    asActor(hiddenMember);
+    const hidden = await addPrivateTagAction(
+      null,
+      form({
+        workspaceId,
+        taskId: hiddenTaskId,
+        name: "secret-tag",
+      }),
+    );
+    const missing = await addPrivateTagAction(
+      null,
+      form({
+        workspaceId,
+        taskId: "missing-task-id",
+        name: "secret-tag",
+      }),
+    );
+    assert.equal(hidden.ok, false);
+    assert.equal(missing.ok, false);
+    if (!hidden.ok && !missing.ok) {
+      assert.equal(hidden.error, "Task not found.");
+      assert.equal(missing.error, hidden.error);
+    }
   });
 });

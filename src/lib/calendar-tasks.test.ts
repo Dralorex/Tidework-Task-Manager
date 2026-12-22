@@ -5,9 +5,11 @@ import {
   calendarTaskDayKey,
   calendarTaskHref,
   calendarTaskSourceLabel,
+  canMoveCalendarTask,
   taskInPersonalCalendarScope,
   taskVisibleOnCalendar,
 } from "./calendar-task-display";
+import { canEditTask, type FolderAccessRow } from "./folder-permissions";
 
 describe("calendar tasks", () => {
   it("keeps a Denver due date on the entered calendar day", () => {
@@ -61,6 +63,66 @@ describe("calendar tasks", () => {
     assert.equal(
       taskInPersonalCalendarScope({ assigneeId: null, userId: "me" }),
       false,
+    );
+  });
+
+  it("lets claim members and view-only creators move, and blocks view-only assignees", () => {
+    const folder: FolderAccessRow = {
+      id: "view",
+      parentId: null,
+      name: "View",
+      requiredRoleIds: ["view-role"],
+      grants: [
+        {
+          roleId: "view-role",
+          canView: true,
+          canClaim: false,
+          canReview: false,
+          canAdmin: false,
+        },
+        {
+          roleId: "claim-role",
+          canView: true,
+          canClaim: true,
+          canReview: false,
+          canAdmin: false,
+        },
+      ],
+      hideFromUnauthorized: true,
+      alwaysVisible: false,
+      alwaysAccessible: false,
+      roleHidesFolder: false,
+    };
+    const byId = new Map([[folder.id, folder]]);
+    assert.equal(
+      canMoveCalendarTask({
+        canEdit: canEditTask("view", byId, new Set(["view-role"]), {
+          membershipRole: "MEMBER",
+          userId: "assignee",
+          createdById: "other",
+        }),
+      }),
+      false,
+    );
+    assert.equal(
+      canMoveCalendarTask({
+        canEdit: canEditTask("view", byId, new Set(["claim-role"]), {
+          membershipRole: "MEMBER",
+          userId: "claimer",
+          createdById: "other",
+        }),
+      }),
+      true,
+    );
+    assert.equal(
+      canMoveCalendarTask({
+        canEdit: canEditTask("view", byId, new Set(["view-role"]), {
+          membershipRole: "MEMBER",
+          userId: "creator",
+          createdById: "creator",
+        }),
+      }),
+      true,
     );
   });
 

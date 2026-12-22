@@ -67,6 +67,7 @@ let confirmFolderId = "";
 let restrictedFolderId = "";
 let zeroRoleFolderId = "";
 let subsetOpenFolderId = "";
+let atomicFolderId = "";
 let hideAllFolderId = "";
 let unroledFolderId = "";
 let reopenFolderId = "";
@@ -184,6 +185,16 @@ describe("roles matrix open-folder grants", { skip: skipDb ? "Needs a local or t
     subsetOpenFolderId = (
       await prisma.folder.create({
         data: { workspaceId, name: `${stamp}-subset` },
+      })
+    ).id;
+    atomicFolderId = (
+      await prisma.folder.create({
+        data: {
+          workspaceId,
+          name: `${stamp}-atomic`,
+          alwaysVisible: false,
+          alwaysAccessible: false,
+        },
       })
     ).id;
     hideAllFolderId = (
@@ -416,9 +427,9 @@ describe("roles matrix open-folder grants", { skip: skipDb ? "Needs a local or t
     assert.equal(after.requiredRoles[0]?.roleId, roleA);
   });
 
-  it("r5-1. legacy subset roleIds on an open folder keep other roles at view+claim", async () => {
+  it("r5-1. legacy subset roleIds on an open folder restricts after confirmation; cancel writes nothing", async () => {
     sessionToken = ownerToken;
-    const result = await setFolderRolesAction(
+    const cancelled = await setFolderRolesAction(
       null,
       form(
         {
@@ -430,25 +441,73 @@ describe("roles matrix open-folder grants", { skip: skipDb ? "Needs a local or t
         [roleA],
       ),
     );
-    assert.equal(result.ok, true, result.ok ? "" : result.error);
-    const folder = await folderState(subsetOpenFolderId);
-    if (folder.requiredRoles.length === 0) {
-      assert.equal(folder.hideFromUnauthorized, false);
-      assert.equal(
-        folderIsOpen({
-          grants: [],
-          requiredRoleIds: [],
-          hideFromUnauthorized: folder.hideFromUnauthorized,
-        }),
-        true,
-      );
-    } else {
-      const byRole = new Map(folder.requiredRoles.map((row) => [row.roleId, row]));
-      assert.equal(byRole.get(roleB)?.canView, true);
-      assert.equal(byRole.get(roleB)?.canClaim, true);
-      assert.equal(byRole.get(roleC)?.canView, true);
-      assert.equal(byRole.get(roleC)?.canClaim, true);
+    assert.equal(cancelled.ok, false);
+    if (!cancelled.ok) {
+      assert.match(cancelled.error, /Role B/);
+      assert.match(cancelled.error, /Role C/);
+      assert.match(cancelled.error, new RegExp(unroledUsername));
     }
+    const before = await folderState(subsetOpenFolderId);
+    assert.equal(before.requiredRoles.length, 0);
+    assert.equal(before.hideFromUnauthorized, false);
+
+    const confirmed = await setFolderRolesAction(
+      null,
+      form(
+        {
+          workspaceId,
+          folderId: subsetOpenFolderId,
+          access: "roles",
+          hideFromUnauthorized: "0",
+          confirmRestrict: "1",
+        },
+        [roleA],
+      ),
+    );
+    assert.equal(confirmed.ok, true, confirmed.ok ? "" : confirmed.error);
+    const folder = await folderState(subsetOpenFolderId);
+    assert.equal(folder.hideFromUnauthorized, true);
+    assert.equal(folder.requiredRoles.length, 1);
+    assert.equal(folder.requiredRoles[0]?.roleId, roleA);
+    assert.equal(folder.requiredRoles[0]?.canView, true);
+    assert.equal(folder.requiredRoles[0]?.canClaim, true);
+  });
+
+  it("r6-atomic. failed grant write leaves grants and flags unchanged", async () => {
+    sessionToken = ownerToken;
+    const before = await folderState(atomicFolderId);
+    const originalTransaction = prisma.$transaction.bind(prisma);
+    prisma.$transaction = (async () => {
+      throw new Error("forced grant write failure");
+    }) as typeof prisma.$transaction;
+    try {
+      await assert.rejects(
+        () =>
+          setFolderRolesAction(
+            null,
+            form(
+              {
+                workspaceId,
+                folderId: atomicFolderId,
+                access: "roles",
+                hideFromUnauthorized: "1",
+                alwaysVisible: "1",
+                alwaysAccessible: "1",
+                confirmRestrict: "1",
+              },
+              [roleA],
+            ),
+          ),
+        /forced grant write failure/,
+      );
+    } finally {
+      prisma.$transaction = originalTransaction;
+    }
+    const after = await folderState(atomicFolderId);
+    assert.equal(after.requiredRoles.length, before.requiredRoles.length);
+    assert.equal(after.hideFromUnauthorized, before.hideFromUnauthorized);
+    assert.equal(after.alwaysVisible, before.alwaysVisible);
+    assert.equal(after.alwaysAccessible, before.alwaysAccessible);
   });
 
   it("r5-2. access=all with empty grants and hide is blocked and writes nothing", async () => {

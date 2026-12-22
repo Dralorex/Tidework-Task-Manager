@@ -1211,7 +1211,7 @@ export async function undoDeleteTaskAction(
   return { ok: true };
 }
 
-/** Editor+ removes the current assignee and returns the task to OPEN. */
+/** Claim, creator, or workspace admin removes the current assignee and returns the task to OPEN. */
 export async function forceUnclaimTaskAction(
   _prev: ActionResult | null,
   formData: FormData,
@@ -1223,9 +1223,6 @@ export async function forceUnclaimTaskAction(
   const workNote = String(formData.get("workNote") ?? "").trim();
 
   const membership = await requireMembership(workspaceId, user.id);
-  if (!canEditContent(membership.role)) {
-    return { ok: false, error: "Only editors and above can force-unclaim." };
-  }
 
   if (!reason) {
     return { ok: false, error: "Say why you’re force-unclaiming this task." };
@@ -1239,12 +1236,14 @@ export async function forceUnclaimTaskAction(
     },
   });
   if (!task) return { ok: false, error: "Task not found." };
-  const deniedForce = await requireTaskFolderAccess(
+  const deniedForce = await requireTaskEditAccess({
     workspaceId,
-    membership.id,
-    task.folderId,
-    membership.role,
-  );
+    membershipId: membership.id,
+    membershipRole: membership.role,
+    folderId: task.folderId,
+    userId: user.id,
+    createdById: task.createdById,
+  });
   if (deniedForce) return deniedForce;
   if (!task.assigneeId) {
     return { ok: false, error: "This task isn’t claimed." };
@@ -1503,7 +1502,7 @@ export async function undoCompleteTaskAction(
   return { ok: true };
 }
 
-/** Reviewers can put a completed task back in progress. */
+/** Claim, creator, or workspace admin can put a completed task back in progress. */
 export async function reopenCompletedTaskAction(
   _prev: ActionResult | null,
   formData: FormData,
@@ -1521,13 +1520,14 @@ export async function reopenCompletedTaskAction(
     return { ok: false, error: "That task isn’t completed." };
   }
 
-  const denied = await requireTaskFolderAccess(
+  const denied = await requireTaskEditAccess({
     workspaceId,
-    membership.id,
-    task.folderId,
-    membership.role,
-    "review",
-  );
+    membershipId: membership.id,
+    membershipRole: membership.role,
+    folderId: task.folderId,
+    userId: user.id,
+    createdById: task.createdById,
+  });
   if (denied) return denied;
 
   await prisma.task.update({
@@ -1864,16 +1864,23 @@ export async function addPrivateTagAction(
   const task = await prisma.task.findFirst({
     where: { id: taskId, workspaceId, deletedAt: null },
   });
-  if (!task || task.assigneeId !== user.id) {
+  if (!task) return { ok: false, error: "Task not found." };
+  const access = await loadMembershipFolderAccess({
+    workspaceId,
+    membershipId: membership.id,
+    membershipRole: membership.role,
+  });
+  if (
+    !access.byId.has(task.folderId) ||
+    !canAccessFolder(task.folderId, access.byId, access.userRoleIds, {
+      membershipRole: access.membershipRole,
+    })
+  ) {
+    return { ok: false, error: "Task not found." };
+  }
+  if (task.assigneeId !== user.id) {
     return { ok: false, error: "Claim the task first to add your private tags." };
   }
-  const denied = await requireTaskFolderAccess(
-    workspaceId,
-    membership.id,
-    task.folderId,
-    membership.role,
-  );
-  if (denied) return denied;
 
   const names = parseTagNames(String(formData.get("name") ?? ""));
   if (names.length === 0) return { ok: false, error: "Tag needs a name." };

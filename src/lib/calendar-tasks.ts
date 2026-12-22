@@ -1,9 +1,11 @@
 import type { Role, TaskStatus } from "@/generated/prisma/client";
 import { canViewArchived, type ArchiveFields } from "@/lib/archive";
 import {
+  canMoveCalendarTask,
   taskInPersonalCalendarScope,
   taskVisibleOnCalendar,
 } from "@/lib/calendar-task-display";
+import { canEditTask } from "@/lib/folder-permissions";
 import { prisma } from "@/lib/db";
 import { loadMembershipFolderAccess } from "@/lib/folder-access";
 import { personLabel } from "@/lib/utils";
@@ -28,6 +30,8 @@ export type CalendarTaskSource = {
   workspaceId: string;
   folderId: string;
   assigneeId: string | null;
+  createdById: string;
+  canMove: boolean;
   workspaceName: string;
   folderName: string;
   assigneeLabel: string | null;
@@ -57,6 +61,10 @@ export async function loadCalendarTasks(opts: {
   if (workspaceIds.length === 0) return [];
 
   const accessibleByWorkspace = new Map<string, Set<string>>();
+  const accessByWorkspace = new Map<
+    string,
+    Awaited<ReturnType<typeof loadMembershipFolderAccess>>
+  >();
   await Promise.all(
     workspaceIds.map(async (workspaceId) => {
       const membership = membershipByWorkspace.get(workspaceId);
@@ -66,6 +74,7 @@ export async function loadCalendarTasks(opts: {
         membershipId: membership.id,
         membershipRole: membership.role,
       });
+      accessByWorkspace.set(workspaceId, access);
       accessibleByWorkspace.set(workspaceId, access.accessibleFolderIds);
     }),
   );
@@ -124,6 +133,19 @@ export async function loadCalendarTasks(opts: {
         workspaceId: task.workspaceId,
         folderId: task.folderId,
         assigneeId: task.assigneeId,
+        createdById: task.createdById,
+        canMove: (() => {
+          const access = accessByWorkspace.get(task.workspaceId);
+          const membership = membershipByWorkspace.get(task.workspaceId);
+          if (!access || !membership) return false;
+          return canMoveCalendarTask({
+            canEdit: canEditTask(task.folderId, access.byId, access.userRoleIds, {
+              membershipRole: membership.role,
+              userId: opts.userId,
+              createdById: task.createdById,
+            }),
+          });
+        })(),
         workspaceName: task.workspace.name,
         folderName: task.folder.name,
         assigneeLabel: task.assignee ? personLabel(task.assignee) : null,

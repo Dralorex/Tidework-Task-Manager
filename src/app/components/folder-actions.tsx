@@ -412,9 +412,9 @@ export function FolderActions({
                     onChange={(e) => setAlwaysAccess(e.target.checked)}
                   />
                   <span>
-                    Always accessible
+                    Always viewable
                     <span className="mt-0.5 block text-[11px] font-normal text-[color:var(--tide-deep)]/55">
-                      Anyone can open this folder even when roles are set.
+                      Anyone can view this folder. Create, edit, and claim still need a role.
                     </span>
                   </span>
                 </label>

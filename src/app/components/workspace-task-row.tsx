@@ -93,6 +93,7 @@ export type WorkspaceTaskData = {
   canClaimFolder?: boolean;
   canAdminFolder?: boolean;
   canReviewFolder?: boolean;
+  canEditTask?: boolean;
 };
 
 function dueInputValue(due: Date | string | null) {
@@ -631,10 +632,9 @@ export function WorkspaceTaskRow({
     !canCompleteOwn &&
     task.assigneeId === userId &&
     (task.status === "CLAIMED" || task.status === "OPEN");
-  const canChecklist = task.assigneeId === userId && task.status === "CLAIMED";
+  const canEditThisTask = task.canEditTask === true;
+  const canChecklist = canEditThisTask;
   const canAddPrivateTag = task.assigneeId === userId;
-  const canEditThisTask =
-    task.canClaimFolder === true || task.createdById === userId;
   const canDeleteThisTask =
     task.canAdminFolder === true || task.createdById === userId;
   const showTaskMenu = canEdit || canEditThisTask || canDeleteThisTask;
@@ -946,7 +946,7 @@ export function WorkspaceTaskRow({
                   moveOptions={moveOptions}
                   canEditTask={canEditThisTask}
                   canDeleteTask={canDeleteThisTask}
-                  canManageTask={canEdit}
+                  canManageTask={canEditThisTask}
                 />
               </span>
             ) : null}
@@ -1250,7 +1250,7 @@ export function WorkspaceTaskRow({
                 </div>
               ) : null}
 
-              {isDone && canEdit ? (
+              {isDone && canEditThisTask ? (
                 <InlineActionForm
                   className="flex flex-col gap-2"
                   action={reopenCompletedTaskAction}

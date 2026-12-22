@@ -48,6 +48,7 @@ import {
   toFolderAccessRow,
   type FolderAccessRow,
 } from "@/lib/folder-access";
+import { canEditTask } from "@/lib/folder-permissions";
 import { cookies } from "next/headers";
 import {
   FOLDER_PREVIEW_COOKIE,
@@ -1384,6 +1385,13 @@ export default async function WorkspacePage({
                     "claim",
                     visibilityOpts,
                   ),
+                canEditTask:
+                  !previewing &&
+                  canEditTask(task.folderId, foldersById, userRoleIds, {
+                    ...visibilityOpts,
+                    userId: user.id,
+                    createdById: task.createdBy.id,
+                  }),
                 canAdminFolder:
                   !previewing &&
                   canFolderPermission(

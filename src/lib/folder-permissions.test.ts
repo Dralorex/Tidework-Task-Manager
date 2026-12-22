@@ -5,6 +5,7 @@ import {
   accessibleFolderIds,
   buildFolderVisibility,
   canAccessFolder,
+  canEditTask,
   canFolderPermission,
   folderBelongsToWorkspace,
   folderIsOpen,
@@ -267,6 +268,53 @@ describe("folder role permissions", () => {
     assert.equal(accessible.size, 4);
   });
 
+  it("lets alwaysAccessible members view a restricted folder without claim or edit", () => {
+    const openView = folder({
+      id: "lobby",
+      name: "Lobby",
+      hideFromUnauthorized: true,
+      alwaysAccessible: true,
+      grants: [
+        {
+          roleId: designer,
+          canView: true,
+          canClaim: true,
+          canReview: false,
+          canAdmin: false,
+        },
+      ],
+    });
+    const lobbyById = new Map([[openView.id, openView]]);
+    assert.equal(
+      canAccessFolder("lobby", lobbyById, new Set(), {
+        membershipRole: "MEMBER",
+      }),
+      true,
+    );
+    assert.equal(
+      canFolderPermission("lobby", lobbyById, new Set(), "claim", {
+        membershipRole: "MEMBER",
+      }),
+      false,
+    );
+    assert.equal(
+      canEditTask("lobby", lobbyById, new Set(), {
+        membershipRole: "MEMBER",
+        userId: "viewer",
+        createdById: "someone-else",
+      }),
+      false,
+    );
+    assert.equal(
+      canEditTask("lobby", lobbyById, new Set(), {
+        membershipRole: "MEMBER",
+        userId: "viewer",
+        createdById: "viewer",
+      }),
+      true,
+    );
+  });
+
   it("enforces claim and review separately from view", () => {
     assert.equal(
       canFolderPermission("design", byId, memberRoles, "claim", {
@@ -324,7 +372,7 @@ describe("folder role permissions", () => {
     const roleActions = read("src/app/actions/roles.ts");
     assert.match(roleActions, /workspaceAdmin/);
     assert.match(roleActions, /alwaysAccessible: workspaceAdmin/);
-    assert.match(roleActions, /hideFromUnauthorized: workspaceAdmin/);
+    assert.match(roleActions, /hideFromUnauthorized: plan.hideFromUnauthorized/);
     assert.match(roleActions, /planMatrixGrantChange/);
     assert.match(roleActions, /confirmRestrict/);
     assert.match(roleActions, /restrictedZeroRolesSaveError/);

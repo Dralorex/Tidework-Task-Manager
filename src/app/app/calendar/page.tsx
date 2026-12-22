@@ -9,7 +9,6 @@ import { nextPaymentCalendarDate } from "@/lib/calendar-payment";
 import {
   calendarTaskHref,
   calendarTaskSourceLabel,
-  canMoveCalendarTask,
 } from "@/lib/calendar-task-display";
 import { loadCalendarTasks } from "@/lib/calendar-tasks";
 import { canEditContent } from "@/lib/permissions";
@@ -216,13 +215,7 @@ export default async function CalendarPage({
         endAt: null,
         sourceLabel: calendarTaskSourceLabel(task),
         href: calendarTaskHref(task),
-        canMove: membership
-          ? canMoveCalendarTask({
-              assigneeId: task.assigneeId,
-              userId: user.id,
-              role: membership.role,
-            })
-          : false,
+        canMove: task.canMove,
       };
     }),
   ];
