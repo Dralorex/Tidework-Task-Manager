@@ -1,20 +1,16 @@
 import { execFileSync } from "node:child_process";
 import { expect, test } from "@playwright/test";
-import { clearFixtureAuth, readFixtureAuth } from "./fixtures/guard";
+import {
+  canSeedTestDatabase,
+  clearFixtureAuth,
+  readFixtureAuth,
+} from "./fixtures/guard";
 
 type Fixture = {
   userId: string;
   workspaceId: string;
   folderId: string;
 };
-
-function databaseConfigured() {
-  return Boolean(
-    process.env.rowgon_storage_DATABASE_URL ||
-      process.env.DATABASE_URL ||
-      process.env.POSTGRES_URL,
-  );
-}
 
 function runTsx(script: string, args: string[] = []) {
   return execFileSync("npx", ["tsx", script, ...args], {
@@ -29,7 +25,10 @@ test.describe("task delete", () => {
     page,
     context,
   }) => {
-    test.skip(!databaseConfigured(), "Needs a database URL to create a task.");
+    test.skip(
+      !canSeedTestDatabase(),
+      "Needs E2E_ALLOW_TEST_DB=1 and a local or test-named database.",
+    );
 
     let fixture: Fixture | undefined;
     try {

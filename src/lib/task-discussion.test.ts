@@ -79,12 +79,11 @@ describe("task discussion", () => {
   });
 
   it("loads the 101st comment through the same cursor page as the load-older action", async (t) => {
-    const url =
-      process.env.DATABASE_URL?.trim() ||
-      process.env.rowgon_storage_DATABASE_URL?.trim() ||
-      "";
-    const { e2eDatabaseDecision } = await import("../../e2e/fixtures/guard");
-    if (!url || !e2eDatabaseDecision({ url, allowFlag: true, nodeEnv: "test" }).ok) {
+    const { canSeedTestDatabase, prismaTestDatabaseUrl } = await import(
+      "../../e2e/fixtures/guard"
+    );
+    const url = prismaTestDatabaseUrl();
+    if (!url || !canSeedTestDatabase()) {
       t.skip("Needs a local or test-named database.");
       return;
     }

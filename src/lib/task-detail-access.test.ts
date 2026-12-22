@@ -1,24 +1,13 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { PrismaClient } from "../generated/prisma/client";
-import { e2eDatabaseDecision } from "../../e2e/fixtures/guard";
+import {
+  canSeedTestDatabase,
+  prismaTestDatabaseUrl,
+} from "../../e2e/fixtures/guard";
 import { canAccessFolder, toFolderAccessRow } from "./folder-permissions";
 import { createPrismaAdapter } from "./prisma-adapter";
 import { hiddenFolderTaskDetail } from "./task-detail-access";
-
-function testDatabaseUrl() {
-  return (
-    process.env.DATABASE_URL?.trim() ||
-    process.env.rowgon_storage_DATABASE_URL?.trim() ||
-    ""
-  );
-}
-
-function canSeedTestDatabase() {
-  const url = testDatabaseUrl();
-  if (!url) return false;
-  return e2eDatabaseDecision({ url, allowFlag: true, nodeEnv: "test" }).ok;
-}
 
 describe("task detail folder access", () => {
   it("returns nothing from a hidden-folder task on a seeded database", async (t) => {
@@ -28,7 +17,7 @@ describe("task detail folder access", () => {
     }
 
     const prisma = new PrismaClient({
-      adapter: createPrismaAdapter(testDatabaseUrl()),
+      adapter: createPrismaAdapter(prismaTestDatabaseUrl()!),
     });
     const stamp = `sec_detail_${Date.now()}`;
     let ownerId: string | undefined;

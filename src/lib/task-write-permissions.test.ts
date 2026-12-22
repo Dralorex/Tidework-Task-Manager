@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
-import { randomBytes } from "node:crypto";
 import { after, before, describe, it, mock } from "node:test";
-import { e2eDatabaseDecision } from "../../e2e/fixtures/guard";
+import {
+  canSeedTestDatabase,
+  randomSessionToken,
+} from "../../e2e/fixtures/guard";
 
 let sessionToken = "";
 
@@ -27,24 +29,6 @@ mock.module("next/cache", {
 });
 
 import { prisma } from "./db";
-
-function testDatabaseUrl() {
-  return (
-    process.env.DATABASE_URL?.trim() ||
-    process.env.rowgon_storage_DATABASE_URL?.trim() ||
-    ""
-  );
-}
-
-function canSeedTestDatabase() {
-  const url = testDatabaseUrl();
-  if (!url) return false;
-  return e2eDatabaseDecision({
-    url,
-    allowFlag: process.env.E2E_ALLOW_TEST_DB === "1",
-    nodeEnv: "test",
-  }).ok;
-}
 
 const skipDb = !canSeedTestDatabase();
 
@@ -128,7 +112,7 @@ async function makeMember(
       data: { membershipId: membership.id, roleId: customRoleId },
     });
   }
-  const token = randomBytes(24).toString("base64url");
+  const token = randomSessionToken();
   await prisma.session.create({
     data: {
       token,

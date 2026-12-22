@@ -12,6 +12,29 @@ export function randomFixturePassword() {
   return randomBytes(18).toString("base64url");
 }
 
+export function randomSessionToken() {
+  return randomBytes(24).toString("base64url");
+}
+
+/** The URL the Prisma singleton writes to, or null when none is configured. */
+export function prismaTestDatabaseUrl(): string | null {
+  try {
+    return getDatabaseUrl();
+  } catch {
+    return null;
+  }
+}
+
+export function canSeedTestDatabase(): boolean {
+  const url = prismaTestDatabaseUrl();
+  if (!url) return false;
+  return e2eDatabaseDecision({
+    url,
+    allowFlag: process.env.E2E_ALLOW_TEST_DB === "1",
+    nodeEnv: process.env.NODE_ENV,
+  }).ok;
+}
+
 export function e2eDatabaseDecision(opts: {
   url: string;
   allowFlag: boolean;

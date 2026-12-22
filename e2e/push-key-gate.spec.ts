@@ -1,6 +1,10 @@
 import { execFileSync } from "node:child_process";
 import { expect, test } from "@playwright/test";
-import { clearFixtureAuth, readFixtureAuth } from "./fixtures/guard";
+import {
+  canSeedTestDatabase,
+  clearFixtureAuth,
+  readFixtureAuth,
+} from "./fixtures/guard";
 
 function runTsx(script: string, args: string[] = []) {
   return execFileSync("npx", ["tsx", script, ...args], {
@@ -12,8 +16,8 @@ function runTsx(script: string, args: string[] = []) {
 
 test.describe("push key repair gate", () => {
   test.skip(
-    !process.env.DATABASE_URL && !process.env.rowgon_storage_DATABASE_URL,
-    "Needs a database to sign in a normal user.",
+    !canSeedTestDatabase(),
+    "Needs E2E_ALLOW_TEST_DB=1 and a local or test-named database.",
   );
 
   test("a normal user cannot see the repair form or change keys", async ({

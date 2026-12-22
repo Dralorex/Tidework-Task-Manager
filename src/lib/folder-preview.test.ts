@@ -1,26 +1,15 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { PrismaClient } from "../generated/prisma/client";
-import { e2eDatabaseDecision } from "../../e2e/fixtures/guard";
+import {
+  canSeedTestDatabase,
+  prismaTestDatabaseUrl,
+} from "../../e2e/fixtures/guard";
 import {
   previewPrivateDataUserId,
   previewTargetIsCurrentMember,
 } from "./folder-preview";
 import { createPrismaAdapter } from "./prisma-adapter";
-
-function testDatabaseUrl() {
-  return (
-    process.env.DATABASE_URL?.trim() ||
-    process.env.rowgon_storage_DATABASE_URL?.trim() ||
-    ""
-  );
-}
-
-function canSeedTestDatabase() {
-  const url = testDatabaseUrl();
-  if (!url) return false;
-  return e2eDatabaseDecision({ url, allowFlag: true, nodeEnv: "test" }).ok;
-}
 
 describe("workspace preview privacy", () => {
   it("loads no private tags that belong to the previewed member", async (t) => {
@@ -30,7 +19,7 @@ describe("workspace preview privacy", () => {
     }
 
     const prisma = new PrismaClient({
-      adapter: createPrismaAdapter(testDatabaseUrl()),
+      adapter: createPrismaAdapter(prismaTestDatabaseUrl()!),
     });
     const stamp = `sec_preview_${Date.now()}`;
     let adminId: string | undefined;
