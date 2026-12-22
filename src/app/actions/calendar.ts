@@ -3,7 +3,8 @@
 import { revalidatePath } from "next/cache";
 import { requireUser } from "@/lib/auth";
 import { prisma } from "@/lib/db";
-import { assertCanAccessFolder } from "@/lib/folder-access";
+import { loadMembershipFolderAccess } from "@/lib/folder-access";
+import { canAccessFolder, canEditTask } from "@/lib/folder-permissions";
 import { canEditContent, requireMembership } from "@/lib/permissions";
 import type { ActionResult } from "@/app/actions/auth";
 import {
@@ -441,17 +442,27 @@ export async function moveCalendarItemAction(
   });
   if (!membership) return { ok: false, error: "Forbidden." };
 
-  const folderAccess = await assertCanAccessFolder({
+  const access = await loadMembershipFolderAccess({
     workspaceId: task.workspaceId,
-    folderId: task.folderId,
     membershipId: membership.id,
     membershipRole: membership.role,
   });
-  if (!folderAccess.ok) return folderAccess;
-
-  const isAssignee = task.assigneeId === user.id;
-  if (!isAssignee && !canEditContent(membership.role)) {
-    return { ok: false, error: "You can only move tasks you’re assigned to." };
+  if (
+    !access.byId.has(task.folderId) ||
+    !canAccessFolder(task.folderId, access.byId, access.userRoleIds, {
+      membershipRole: access.membershipRole,
+    })
+  ) {
+    return { ok: false, error: "Task not found." };
+  }
+  if (
+    !canEditTask(task.folderId, access.byId, access.userRoleIds, {
+      membershipRole: access.membershipRole,
+      userId: user.id,
+      createdById: task.createdById,
+    })
+  ) {
+    return { ok: false, error: "You can’t edit this task." };
   }
 
   await prisma.task.update({

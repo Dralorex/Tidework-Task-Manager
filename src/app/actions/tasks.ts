@@ -454,9 +454,6 @@ export async function moveTaskToFolderAction(
   const folderId = String(formData.get("folderId") ?? "").trim();
 
   const membership = await requireMembership(workspaceId, user.id);
-  if (!canEditContent(membership.role)) {
-    return { ok: false, error: "Members can’t move tasks." };
-  }
 
   if (!folderId) return { ok: false, error: "Pick a destination folder." };
 
@@ -475,12 +472,14 @@ export async function moveTaskToFolderAction(
   });
   if (!task) return { ok: false, error: "Task not found." };
 
-  const sourceDenied = await requireTaskFolderAccess(
+  const sourceDenied = await requireTaskEditAccess({
     workspaceId,
-    membership.id,
-    task.folderId,
-    membership.role,
-  );
+    membershipId: membership.id,
+    membershipRole: membership.role,
+    folderId: task.folderId,
+    userId: user.id,
+    createdById: task.createdById,
+  });
   if (sourceDenied) return sourceDenied;
 
   const dest = await prisma.folder.findFirst({
@@ -494,13 +493,30 @@ export async function moveTaskToFolderAction(
     };
   }
 
-  const destDenied = await requireTaskFolderAccess(
+  const destAccess = await loadMembershipFolderAccess({
     workspaceId,
-    membership.id,
-    folderId,
-    membership.role,
-  );
-  if (destDenied) return destDenied;
+    membershipId: membership.id,
+    membershipRole: membership.role,
+  });
+  if (
+    !destAccess.byId.has(folderId) ||
+    !canAccessFolder(folderId, destAccess.byId, destAccess.userRoleIds, {
+      membershipRole: destAccess.membershipRole,
+    })
+  ) {
+    return { ok: false, error: "Folder not found." };
+  }
+  if (
+    !canFolderPermission(
+      folderId,
+      destAccess.byId,
+      destAccess.userRoleIds,
+      "claim",
+      { membershipRole: destAccess.membershipRole },
+    )
+  ) {
+    return { ok: false, error: "You can’t claim tasks in this folder." };
+  }
 
   if (task.folderId === folderId) {
     return { ok: true };
@@ -787,9 +803,6 @@ export async function assignTaskAction(
   const assignTo = String(formData.get("assignTo") ?? "").trim();
 
   const membership = await requireMembership(workspaceId, user.id);
-  if (!canEditContent(membership.role)) {
-    return { ok: false, error: "Only editors and above can auto-assign." };
-  }
 
   const task = await prisma.task.findFirst({
     where: { id: taskId, workspaceId, deletedAt: null },
@@ -799,12 +812,14 @@ export async function assignTaskAction(
     return { ok: false, error: "Only open tasks can be auto-assigned." };
   }
 
-  const denied = await requireTaskFolderAccess(
+  const denied = await requireTaskEditAccess({
     workspaceId,
-    membership.id,
-    task.folderId,
-    membership.role,
-  );
+    membershipId: membership.id,
+    membershipRole: membership.role,
+    folderId: task.folderId,
+    userId: user.id,
+    createdById: task.createdById,
+  });
   if (denied) return denied;
 
   if (!assignTo) {
@@ -1768,19 +1783,15 @@ export async function addChecklistItemAction(
     where: { id: taskId, workspaceId, deletedAt: null },
   });
   if (!task) return { ok: false, error: "Task not found." };
-  const denied = await requireTaskFolderAccess(
+  const denied = await requireTaskEditAccess({
     workspaceId,
-    membership.id,
-    task.folderId,
-    membership.role,
-  );
+    membershipId: membership.id,
+    membershipRole: membership.role,
+    folderId: task.folderId,
+    userId: user.id,
+    createdById: task.createdById,
+  });
   if (denied) return denied;
-  if (task.assigneeId !== user.id || task.status !== "CLAIMED") {
-    return {
-      ok: false,
-      error: "Only the claimant can add checklist items while claimed.",
-    };
-  }
 
   const count = await prisma.taskChecklistItem.count({ where: { taskId } });
   await prisma.taskChecklistItem.create({
@@ -1816,19 +1827,15 @@ async function toggleChecklistItemCore(formData: FormData): Promise<ActionResult
     where: { id: taskId, workspaceId, deletedAt: null },
   });
   if (!task) return { ok: false, error: "Task not found." };
-  const denied = await requireTaskFolderAccess(
+  const denied = await requireTaskEditAccess({
     workspaceId,
-    membership.id,
-    task.folderId,
-    membership.role,
-  );
+    membershipId: membership.id,
+    membershipRole: membership.role,
+    folderId: task.folderId,
+    userId: user.id,
+    createdById: task.createdById,
+  });
   if (denied) return denied;
-  if (task.assigneeId !== user.id || task.status !== "CLAIMED") {
-    return {
-      ok: false,
-      error: "Only the claimant can check items off while claimed.",
-    };
-  }
 
   const item = await prisma.taskChecklistItem.findFirst({
     where: { id: itemId, taskId },
@@ -1911,20 +1918,19 @@ export async function addPublicTagAction(
   const workspaceId = String(formData.get("workspaceId") ?? "");
   const taskId = String(formData.get("taskId") ?? "");
   const membership = await requireMembership(workspaceId, user.id);
-  if (!canCreatePublicTags(membership.role)) {
-    return { ok: false, error: "Only editors and above manage public tags." };
-  }
 
   const task = await prisma.task.findFirst({
     where: { id: taskId, workspaceId, deletedAt: null },
   });
   if (!task) return { ok: false, error: "Task not found." };
-  const denied = await requireTaskFolderAccess(
+  const denied = await requireTaskEditAccess({
     workspaceId,
-    membership.id,
-    task.folderId,
-    membership.role,
-  );
+    membershipId: membership.id,
+    membershipRole: membership.role,
+    folderId: task.folderId,
+    userId: user.id,
+    createdById: task.createdById,
+  });
   if (denied) return denied;
 
   const names = parseTagNames(String(formData.get("name") ?? ""));

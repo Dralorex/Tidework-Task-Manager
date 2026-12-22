@@ -40,14 +40,14 @@ jobs:
       - run: npx tsc --noEmit
       - name: Unit tests
         run: |
-          mapfile -t files < <(find src/lib -name '*.test.ts' ! -name 'push-key-gate.test.ts' ! -name 'task-write-permissions.test.ts' ! -name 'folder-grant-matrix.test.ts' | sort)
+          mapfile -t files < <(find src/lib -name '*.test.ts' ! -name 'push-key-gate.test.ts' ! -name 'task-write-permissions.test.ts' ! -name 'folder-grant-matrix.test.ts' ! -name 'task-edit-paths.test.ts' | sort)
           printf 'Unit test files:\n'
           printf '  %s\n' "${files[@]}"
           npx tsx --test "${files[@]}"
       - name: Push key gate tests
         run: node --conditions=react-server --import tsx --test "src/lib/push-key-gate.test.ts"
       - name: Task permission and roles matrix tests
-        run: node --experimental-test-module-mocks --conditions=react-server --import tsx --test "src/lib/task-write-permissions.test.ts" "src/lib/folder-grant-matrix.test.ts"
+        run: node --experimental-test-module-mocks --conditions=react-server --import tsx --test "src/lib/task-write-permissions.test.ts" "src/lib/folder-grant-matrix.test.ts" "src/lib/task-edit-paths.test.ts"
       - name: Install Playwright
         run: npx playwright install --with-deps chromium
       - name: End-to-end tests
