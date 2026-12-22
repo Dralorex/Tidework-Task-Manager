@@ -1,7 +1,6 @@
 import { prisma } from "@/lib/db";
 import { dateOnlyKey, parseDateOnly, utcStartOfDay } from "@/lib/calendar-date";
 import { recordTaskActivity } from "@/lib/task-activity";
-import { syncCalendarForTask } from "@/lib/calendar";
 import type { Task } from "@/generated/prisma/client";
 
 export type RecurrenceCadence = "daily" | "weekly" | "monthly";
@@ -137,10 +136,6 @@ export async function spawnNextRecurringTask(
     type: "recurrence_spawned",
     message: `Next occurrence created (${reason})`,
   });
-
-  if (assigneeId) {
-    await syncCalendarForTask(next.id);
-  }
 
   return next;
 }

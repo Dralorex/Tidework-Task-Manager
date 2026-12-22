@@ -1,6 +1,5 @@
 import "server-only";
 import { prisma } from "@/lib/db";
-import { syncCalendarForTask } from "@/lib/calendar";
 import { undoExpiresAt } from "@/lib/undo";
 
 type HistoryRow = {
@@ -158,5 +157,4 @@ export async function undoCompletedTasks(payload: string) {
     where: { id: { in: ids } },
     data: { deletedAt: null },
   });
-  await Promise.all(ids.map((id) => syncCalendarForTask(id)));
 }

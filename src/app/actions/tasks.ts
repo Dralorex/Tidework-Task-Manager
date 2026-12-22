@@ -12,7 +12,6 @@ import {
   parseArchiveForm,
   unarchiveUpdateData,
 } from "@/lib/archive";
-import { syncCalendarForTask } from "@/lib/calendar";
 import { prisma } from "@/lib/db";
 import {
   canCreatePublicTags,
@@ -82,7 +81,6 @@ async function retireUntouchedSpawn(opts: {
     where: { id: spawned.id },
     data: { deletedAt: new Date() },
   });
-  await syncCalendarForTask(spawned.id);
   return "removed";
 }
 
@@ -963,7 +961,6 @@ export async function claimTaskAction(
     message: `${personLabel(user)} claimed this task`,
   });
 
-  await syncCalendarForTask(taskId);
   touched(workspaceId);
   revalidatePath("/app", "layout");
   return { ok: true };
@@ -1054,7 +1051,6 @@ export async function unclaimTaskAction(
       : `${personLabel(user)} unclaimed this task: ${reason}`,
   });
 
-  await syncCalendarForTask(taskId);
   touched(workspaceId);
   revalidatePath("/app", "layout");
   return { ok: true };
@@ -1115,7 +1111,6 @@ export async function updateTaskAction(
     message: `${personLabel(user)} updated this task`,
   });
 
-  await syncCalendarForTask(taskId);
   touched(workspaceId);
   revalidatePath("/app", "layout");
   return { ok: true };
@@ -1150,7 +1145,6 @@ export async function deleteTaskAction(
     where: { id: taskId },
     data: { deletedAt: new Date(), deletedById: user.id },
   });
-  await syncCalendarForTask(taskId);
 
   touched(workspaceId);
   revalidatePath("/app/calendar");
@@ -1204,7 +1198,6 @@ export async function undoDeleteTaskAction(
     where: { id: taskId },
     data: { deletedAt: null, deletedById: null },
   });
-  await syncCalendarForTask(taskId);
 
   touched(workspaceId);
   revalidatePath("/app/calendar");
@@ -1316,7 +1309,6 @@ export async function forceUnclaimTaskAction(
     },
   });
 
-  await syncCalendarForTask(taskId);
   await Promise.all([
     pushAlertInboxForUsers([assigneeId], {
       title: "Task unclaimed by editor",
@@ -1410,7 +1402,6 @@ export async function completeOwnTaskAction(
       data: { completedSpawnedTaskId: spawnedOwn.id },
     });
   }
-  await syncCalendarForTask(taskId);
   touched(workspaceId);
   revalidatePath("/app/calendar");
   revalidatePath("/app", "layout");
@@ -1496,7 +1487,6 @@ export async function undoCompleteTaskAction(
         ? `${personLabel(user)} undid the completion. The next occurrence stayed because it was claimed or edited.`
         : `${personLabel(user)} undid the completion`,
   });
-  await syncCalendarForTask(taskId);
   touched(workspaceId);
   revalidatePath("/app/calendar");
   revalidatePath("/app", "layout");
@@ -1551,7 +1541,6 @@ export async function reopenCompletedTaskAction(
     type: "reopened",
     message: `${personLabel(user)} reopened this task`,
   });
-  await syncCalendarForTask(taskId);
   touched(workspaceId);
   revalidatePath("/app/calendar");
   revalidatePath("/app", "layout");
@@ -1626,7 +1615,6 @@ export async function completeTaskAction(
     })),
   });
 
-  await syncCalendarForTask(taskId);
   const reviewUserIds = ownersAndAdmins.map((m) => m.userId);
   await Promise.all([
     pushAlertInboxForUsers(reviewUserIds, {
@@ -1749,7 +1737,6 @@ export async function reviewTaskAction(
     });
   }
 
-  await syncCalendarForTask(taskId);
   const notifyIds = [user.id, task.assigneeId].filter(Boolean) as string[];
   await Promise.all([
     task.assigneeId

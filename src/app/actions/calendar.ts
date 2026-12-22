@@ -469,9 +469,6 @@ export async function moveCalendarItemAction(
     where: { id: task.id },
     data: { dueDate: date },
   });
-  const { syncCalendarForTask } = await import("@/lib/calendar");
-  await syncCalendarForTask(task.id);
-
   revalidatePath("/app/calendar");
   revalidatePath(`/app/w/${task.workspaceId}`);
   return { ok: true };
