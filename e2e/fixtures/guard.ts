@@ -26,9 +26,8 @@ export function e2eDatabaseDecision(opts: {
   const host = parsed.hostname.toLowerCase();
   const dbName = parsed.pathname.replace(/^\//, "").split("?")[0].toLowerCase();
   const local = host === "localhost" || host === "127.0.0.1" || host === "::1";
-  const namedTest = /(^|[_-])test([_-]|$)/.test(dbName) || dbName.endsWith("test");
-  const productionLooking = PRODUCTION_HOST.test(host) && !namedTest;
-  if (productionLooking) {
+  const namedTest = /(^|[_-])test([_-]|$)/.test(dbName);
+  if (PRODUCTION_HOST.test(host)) {
     return {
       ok: false,
       reason: "E2E seed fixtures refuse production-looking database hosts.",

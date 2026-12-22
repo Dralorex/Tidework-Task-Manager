@@ -1328,7 +1328,7 @@ export function WorkspaceTaskRow({
                 </p>
               ) : null}
 
-              {task.status === "IN_REVIEW" && (task.canReviewFolder ?? canEdit) ? (
+              {task.status === "IN_REVIEW" && task.canReviewFolder ? (
                 <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:justify-end">
                   <InlineActionForm
                     className="flex w-full flex-row items-center gap-2 sm:w-auto"

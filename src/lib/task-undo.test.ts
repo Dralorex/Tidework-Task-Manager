@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 import {
   canUndoCompleteTask,
   canUndoDeleteTask,
   restoreCompletedStatus,
+  spawnedInstanceSafeToRemove,
 } from "./task-undo";
 
 describe("undo complete and delete", () => {
@@ -20,11 +22,47 @@ describe("undo complete and delete", () => {
     );
   });
 
+  it("blocks an editor with view and no review grant from undoing an approval", () => {
+    assert.equal(
+      canUndoCompleteTask({
+        role: "EDITOR",
+        canReviewGrant: false,
+        completedById: "admin-1",
+        userId: "editor-1",
+        completedFromStatus: "IN_REVIEW",
+      }),
+      false,
+    );
+  });
+
+  it("lets a review-grant holder and an admin undo an approval", () => {
+    assert.equal(
+      canUndoCompleteTask({
+        role: "EDITOR",
+        canReviewGrant: true,
+        completedById: "admin-1",
+        userId: "editor-1",
+        completedFromStatus: "IN_REVIEW",
+      }),
+      true,
+    );
+    assert.equal(
+      canUndoCompleteTask({
+        role: "ADMIN",
+        canReviewGrant: false,
+        completedById: "editor-1",
+        userId: "admin-1",
+        completedFromStatus: "IN_REVIEW",
+      }),
+      true,
+    );
+  });
+
   it("lets a solo member undo their own complete", () => {
     assert.equal(
       canUndoCompleteTask({
         role: "MEMBER",
-        canReviewGrant: true,
+        canReviewGrant: false,
         completedById: "solo",
         userId: "solo",
         completedFromStatus: "CLAIMED",
@@ -53,5 +91,62 @@ describe("undo complete and delete", () => {
   it("lets whoever could delete undo within the window", () => {
     assert.equal(canUndoDeleteTask({ canFolderAdmin: true }), true);
     assert.equal(canUndoDeleteTask({ canFolderAdmin: false }), false);
+  });
+
+  it("keeps a claimed or edited spawned instance", () => {
+    const createdAt = new Date("2026-12-22T17:00:00Z");
+    assert.equal(
+      spawnedInstanceSafeToRemove({
+        assigneeId: null,
+        status: "OPEN",
+        createdAt,
+        updatedAt: createdAt,
+      }),
+      true,
+    );
+    assert.equal(
+      spawnedInstanceSafeToRemove({
+        assigneeId: "claimer",
+        status: "CLAIMED",
+        createdAt,
+        updatedAt: createdAt,
+      }),
+      false,
+    );
+    assert.equal(
+      spawnedInstanceSafeToRemove({
+        assigneeId: null,
+        status: "OPEN",
+        createdAt,
+        updatedAt: new Date(createdAt.getTime() + 5_000),
+      }),
+      false,
+    );
+  });
+
+  it("lets the deleter undo their own delete within the window", () => {
+    assert.equal(
+      canUndoDeleteTask({
+        canFolderAdmin: false,
+        deletedById: "deleter",
+        userId: "deleter",
+      }),
+      true,
+    );
+    assert.equal(
+      canUndoDeleteTask({
+        canFolderAdmin: false,
+        deletedById: "deleter",
+        userId: "other",
+      }),
+      false,
+    );
+  });
+
+  it("retires an untouched spawn on reopen and send-back", () => {
+    const actions = readFileSync("src/app/actions/tasks.ts", "utf8");
+    assert.match(actions, /reopenCompletedTaskAction[\s\S]*retireUntouchedSpawn/);
+    assert.match(actions, /sent_back[\s\S]*retireUntouchedSpawn|retireUntouchedSpawn[\s\S]*sent_back/);
+    assert.match(actions, /CLEARED_COMPLETION_STATE/);
   });
 });

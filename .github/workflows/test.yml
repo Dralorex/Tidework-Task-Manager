@@ -11,6 +11,23 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: rowgon
+          POSTGRES_PASSWORD: rowgon
+          POSTGRES_DB: rowgon_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      DATABASE_URL: postgresql://rowgon:rowgon@localhost:5432/rowgon_test
+      E2E_ALLOW_TEST_DB: "1"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -18,8 +35,17 @@ jobs:
           node-version: "22"
           cache: npm
       - run: npm ci
+      - run: npx prisma migrate deploy
       - run: npx tsc --noEmit
       - name: Unit tests
-        run: npx tsx --test $(ls src/lib/*.test.ts | grep -v push-key-gate.test.ts)
+        run: |
+          mapfile -t files < <(find src/lib -name '*.test.ts' ! -name 'push-key-gate.test.ts' | sort)
+          printf 'Unit test files:\n'
+          printf '  %s\n' "${files[@]}"
+          npx tsx --test "${files[@]}"
       - name: Push key gate tests
-        run: node --conditions=react-server --import tsx --test src/lib/push-key-gate.test.ts
+        run: node --conditions=react-server --import tsx --test "src/lib/push-key-gate.test.ts"
+      - name: Install Playwright
+        run: npx playwright install --with-deps chromium
+      - name: End-to-end tests
+        run: npx playwright test

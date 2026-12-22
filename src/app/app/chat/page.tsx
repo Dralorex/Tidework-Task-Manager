@@ -16,7 +16,10 @@ import { requireUser } from "@/lib/auth";
 import { prisma } from "@/lib/db";
 import { canManagePeople } from "@/lib/permissions";
 import { parseTaskLinkIds, toTaskOption } from "@/lib/task-links";
-import { filterTasksByFolderView } from "@/lib/folder-access";
+import {
+  filterTasksByFolderView,
+  loadMembershipFolderAccess,
+} from "@/lib/folder-access";
 import { syncSideChatMembers, userCanSeeSideChat } from "@/lib/side-chats";
 import { syncWorkspaceGroupsForUser } from "@/lib/workspace-group-chats";
 import { getWorkspaceEntitlements } from "@/lib/entitlements";
@@ -251,12 +254,35 @@ export default async function ChatPage({
     ...new Set(threadMessages.flatMap((m) => parseTaskLinkIds(m.body))),
   ];
 
+  const pickerWorkspaceIds = [...new Set(workspaceIdsForTasks)];
+  const pickerMemberships =
+    pickerWorkspaceIds.length === 0
+      ? []
+      : await prisma.membership.findMany({
+          where: { userId, workspaceId: { in: pickerWorkspaceIds } },
+          select: { id: true, workspaceId: true, role: true },
+        });
+  const pickerFolderIds = new Set<string>();
+  await Promise.all(
+    pickerMemberships.map(async (membership) => {
+      const access = await loadMembershipFolderAccess({
+        workspaceId: membership.workspaceId,
+        membershipId: membership.id,
+        membershipRole: membership.role,
+      });
+      for (const folderId of access.accessibleFolderIds) {
+        pickerFolderIds.add(folderId);
+      }
+    }),
+  );
+
   const tasksForPicker = await filterTasksByFolderView(
     userId,
-    workspaceIdsForTasks.length > 0
+    pickerFolderIds.size > 0
       ? await prisma.task.findMany({
           where: {
-            workspaceId: { in: [...new Set(workspaceIdsForTasks)] },
+            workspaceId: { in: pickerWorkspaceIds },
+            folderId: { in: [...pickerFolderIds] },
             deletedAt: null,
           },
           include: { workspace: { select: { name: true } }, folder: true },

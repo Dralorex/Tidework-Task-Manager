@@ -168,6 +168,31 @@ describe("folder role permissions", () => {
       }),
       false,
     );
+
+    const reopen = planFolderGrantWrite({
+      grants: new Map([
+        [
+          "role-a",
+          {
+            canView: true,
+            canClaim: true,
+            canReview: false,
+            canAdmin: false,
+          },
+        ],
+      ]),
+      allOpen: true,
+    });
+    assert.equal(reopen.open, true);
+    assert.equal(reopen.hideFromUnauthorized, false);
+    assert.equal(reopen.grants.length, 0);
+    const opened = folder({
+      id: "reopened",
+      name: "Reopened",
+      hideFromUnauthorized: reopen.hideFromUnauthorized,
+      grants: [],
+    });
+    assert.equal(folderIsOpen(opened), true);
   });
 
   it("blocks writing grants onto a folder from another workspace", () => {
@@ -180,6 +205,58 @@ describe("folder role permissions", () => {
       true,
     );
     assert.equal(folderBelongsToWorkspace(null, "workspace-a"), false);
+  });
+
+  it("blocks an editor with view and no review grant from reviewing", () => {
+    assert.equal(
+      canFolderPermission("design", byId, memberRoles, "view", {
+        membershipRole: "EDITOR",
+      }),
+      true,
+    );
+    assert.equal(
+      canFolderPermission("design", byId, memberRoles, "review", {
+        membershipRole: "EDITOR",
+      }),
+      false,
+    );
+    assert.equal(
+      canFolderPermission("design", byId, memberRoles, "admin", {
+        membershipRole: "EDITOR",
+      }),
+      false,
+    );
+  });
+
+  it("lets a review-grant holder and an admin review", () => {
+    const reviewFolders = [
+      folder({
+        id: "review-desk",
+        name: "Review desk",
+        grants: [
+          {
+            roleId: designer,
+            canView: true,
+            canClaim: true,
+            canReview: true,
+            canAdmin: false,
+          },
+        ],
+      }),
+    ];
+    const reviewById = new Map(reviewFolders.map((row) => [row.id, row]));
+    assert.equal(
+      canFolderPermission("review-desk", reviewById, memberRoles, "review", {
+        membershipRole: "EDITOR",
+      }),
+      true,
+    );
+    assert.equal(
+      canFolderPermission("design", byId, memberRoles, "review", {
+        membershipRole: "ADMIN",
+      }),
+      true,
+    );
   });
 
   it("lets owners still see every folder", () => {
@@ -207,7 +284,7 @@ describe("folder role permissions", () => {
       canFolderPermission("design", byId, memberRoles, "review", {
         membershipRole: "EDITOR",
       }),
-      true,
+      false,
     );
     assert.equal(
       canFolderPermission("secret", byId, memberRoles, "claim", {
@@ -226,7 +303,7 @@ describe("folder role permissions", () => {
 
     const calendar = read("src/lib/calendar-tasks.ts");
     assert.match(calendar, /taskVisibleOnCalendar/);
-    assert.match(calendar, /toFolderAccessRow/);
+    assert.match(calendar, /loadMembershipFolderAccess/);
 
     const digest = read("src/lib/weekly-digest.ts");
     assert.match(digest, /filterTasksByFolderView/);
@@ -243,6 +320,13 @@ describe("folder role permissions", () => {
 
     const pulse = read("src/app/api/pulse/route.ts");
     assert.match(pulse, /accessibleFolderIds/);
+
+    const roleActions = read("src/app/actions/roles.ts");
+    assert.match(roleActions, /workspaceAdmin/);
+    assert.match(roleActions, /alwaysAccessible: workspaceAdmin/);
+    assert.match(roleActions, /hideFromUnauthorized: workspaceAdmin/);
+    assert.match(roleActions, /unchanged && !folder\.hideFromUnauthorized/);
+    assert.match(roleActions, /permission: "admin"/);
 
     const roles = read("src/app/components/workspace-roles-panel.tsx");
     assert.match(roles, /canView/);

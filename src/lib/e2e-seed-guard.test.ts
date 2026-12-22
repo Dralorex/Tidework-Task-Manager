@@ -69,6 +69,30 @@ describe("e2e seed database guard", () => {
       }).ok,
       false,
     );
+    assert.equal(
+      e2eDatabaseDecision({
+        url: "postgresql://user:pass@ep-cool.neon.tech/rowgon_test",
+        allowFlag: true,
+        nodeEnv: "test",
+      }).ok,
+      false,
+    );
+    assert.equal(
+      e2eDatabaseDecision({
+        url: "postgresql://user:pass@db.example.com:5432/latest",
+        allowFlag: true,
+        nodeEnv: "test",
+      }).ok,
+      false,
+    );
+    assert.equal(
+      e2eDatabaseDecision({
+        url: "postgresql://user:pass@localhost:5432/rowgon",
+        allowFlag: true,
+        nodeEnv: "production",
+      }).ok,
+      true,
+    );
   });
 
   it("covers every seed file with the guard, random passwords, and failure cleanup", () => {

@@ -6,7 +6,7 @@ function runTsx(script: string, args: string[] = []) {
   return execFileSync("npx", ["tsx", script, ...args], {
     cwd: process.cwd(),
     encoding: "utf8",
-    env: { ...process.env, E2E_ALLOW_TEST_DB: "1" },
+    env: { ...process.env },
   }).trim();
 }
 
@@ -20,16 +20,20 @@ test.describe("push key repair gate", () => {
     page,
     context,
   }) => {
-    const fixture = JSON.parse(runTsx("e2e/fixtures/seed-push-member.ts")) as {
-      userId: string;
-    };
-    const auth = readFixtureAuth("push-member");
+    let fixture: { userId: string } | undefined;
     try {
+      fixture = JSON.parse(runTsx("e2e/fixtures/seed-push-member.ts")) as {
+        userId: string;
+      };
+      const auth = readFixtureAuth("push-member");
       await context.addCookies([
         {
           name: auth.cookieName,
           value: auth.cookieValue,
-          url: "http://127.0.0.1:3000",
+          domain: "127.0.0.1",
+          path: "/",
+          httpOnly: true,
+          sameSite: "Lax",
         },
       ]);
 
@@ -47,7 +51,9 @@ test.describe("push key repair gate", () => {
       expect(body.privateKey).toBeUndefined();
       expect(body.error).toMatch(/site admin/i);
     } finally {
-      runTsx("e2e/fixtures/cleanup-user.ts", [fixture.userId]);
+      if (fixture?.userId) {
+        runTsx("e2e/fixtures/cleanup-user.ts", [fixture.userId]);
+      }
       clearFixtureAuth("push-member");
     }
   });

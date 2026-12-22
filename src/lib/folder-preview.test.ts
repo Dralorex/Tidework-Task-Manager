@@ -1,37 +1,115 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { PrismaClient } from "../generated/prisma/client";
+import { e2eDatabaseDecision } from "../../e2e/fixtures/guard";
 import {
   previewPrivateDataUserId,
   previewTargetIsCurrentMember,
-  previewVisiblePrivateTags,
 } from "./folder-preview";
+import { createPrismaAdapter } from "./prisma-adapter";
+
+function testDatabaseUrl() {
+  return (
+    process.env.DATABASE_URL?.trim() ||
+    process.env.rowgon_storage_DATABASE_URL?.trim() ||
+    ""
+  );
+}
+
+function canSeedTestDatabase() {
+  const url = testDatabaseUrl();
+  if (!url) return false;
+  return e2eDatabaseDecision({ url, allowFlag: true, nodeEnv: "test" }).ok;
+}
 
 describe("workspace preview privacy", () => {
-  it("keeps private tag ownership on the admin while previewing a member", () => {
-    const adminId = "admin-1";
-    const memberId = "member-1";
-    const privateTagOwner = previewPrivateDataUserId(adminId);
-    assert.equal(privateTagOwner, adminId);
-    assert.notEqual(privateTagOwner, memberId);
-  });
+  it("loads no private tags that belong to the previewed member", async (t) => {
+    if (!canSeedTestDatabase()) {
+      t.skip("Needs a local or test-named database.");
+      return;
+    }
 
-  it("shows no private tags that belong to the previewed member", () => {
-    const visible = previewVisiblePrivateTags({
-      adminUserId: "admin-1",
-      previewMemberId: "member-1",
-      tags: [
-        { name: "admin-secret", creatorId: "admin-1" },
-        { name: "member-secret", creatorId: "member-1" },
-      ],
+    const prisma = new PrismaClient({
+      adapter: createPrismaAdapter(testDatabaseUrl()),
     });
-    assert.deepEqual(
-      visible.map((tag) => tag.name),
-      ["admin-secret"],
-    );
-    assert.equal(
-      visible.some((tag) => tag.creatorId === "member-1"),
-      false,
-    );
+    const stamp = `sec_preview_${Date.now()}`;
+    let adminId: string | undefined;
+    let memberId: string | undefined;
+    let workspaceId: string | undefined;
+
+    try {
+      const admin = await prisma.user.create({
+        data: { username: `${stamp}_admin`, passwordHash: "x" },
+      });
+      adminId = admin.id;
+      const member = await prisma.user.create({
+        data: { username: `${stamp}_member`, passwordHash: "x" },
+      });
+      memberId = member.id;
+      const workspace = await prisma.workspace.create({
+        data: {
+          name: stamp,
+          ownerId: admin.id,
+          memberships: {
+            create: [
+              { userId: admin.id, role: "OWNER" },
+              { userId: member.id, role: "MEMBER" },
+            ],
+          },
+        },
+      });
+      workspaceId = workspace.id;
+      await prisma.tag.createMany({
+        data: [
+          {
+            workspaceId: workspace.id,
+            name: "admin-secret",
+            isPublic: false,
+            creatorId: admin.id,
+          },
+          {
+            workspaceId: workspace.id,
+            name: "member-secret",
+            isPublic: false,
+            creatorId: member.id,
+          },
+        ],
+      });
+
+      const privateUserId = previewPrivateDataUserId(admin.id);
+      assert.equal(privateUserId, admin.id);
+      const privateTagsForUser = await prisma.tag.findMany({
+        where: {
+          workspaceId: workspace.id,
+          isPublic: false,
+          creatorId: privateUserId,
+        },
+        orderBy: { name: "asc" },
+        select: { name: true, creatorId: true },
+      });
+      assert.deepEqual(
+        privateTagsForUser.map((tag) => tag.name),
+        ["admin-secret"],
+      );
+      assert.equal(
+        privateTagsForUser.some((tag) => tag.creatorId === member.id),
+        false,
+      );
+      assert.equal(
+        privateTagsForUser.some((tag) => tag.name === "member-secret"),
+        false,
+      );
+    } finally {
+      if (workspaceId) {
+        await prisma.workspace.deleteMany({ where: { id: workspaceId } });
+      }
+      if (adminId || memberId) {
+        await prisma.user.deleteMany({
+          where: { id: { in: [adminId, memberId].filter(Boolean) as string[] } },
+        });
+      }
+      await prisma.$disconnect();
+    }
   });
 
   it("rejects a deleted or missing preview target", () => {

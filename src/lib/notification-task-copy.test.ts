@@ -44,11 +44,22 @@ describe("notification task copy", () => {
     );
     assert.equal(
       notificationShowsTaskCopy({
-        taskId: null,
+        taskId: undefined,
         task: null,
         canSeeFolder: false,
       }),
       true,
+    );
+  });
+
+  it("renders generic copy for legacy meta with taskId null", () => {
+    assert.equal(
+      notificationShowsTaskCopy({
+        taskId: null,
+        task: null,
+        canSeeFolder: true,
+      }),
+      false,
     );
   });
 });

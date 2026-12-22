@@ -2,9 +2,9 @@
  * Reads a personal event date for Playwright assertions.
  * Usage: npx tsx e2e/fixtures/read-event-date.ts <recordId>
  */
-import { PrismaNeon } from "@prisma/adapter-neon";
 import { format } from "date-fns";
 import { PrismaClient } from "../../src/generated/prisma/client";
+import { createPrismaAdapter } from "../../src/lib/prisma-adapter";
 import { assertSafeE2eDatabase } from "./guard";
 
 async function main() {
@@ -12,7 +12,7 @@ async function main() {
   if (!recordId) throw new Error("recordId required");
 
   const prisma = new PrismaClient({
-    adapter: new PrismaNeon({ connectionString: assertSafeE2eDatabase() }),
+    adapter: createPrismaAdapter(assertSafeE2eDatabase()),
   });
 
   try {

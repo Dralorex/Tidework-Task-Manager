@@ -150,11 +150,12 @@ export async function setFolderRolesAction(
   if (!canManagePeople(membership.role) && !folderAdmin.ok) {
     return { ok: false, error: "Only admins can set folder roles." };
   }
+  const workspaceAdmin = canManagePeople(membership.role);
 
   const folder = await prisma.folder.findFirst({
     where: { id: folderId, workspaceId },
   });
-  if (!folderBelongsToWorkspace(folder, workspaceId)) {
+  if (!folder || !folderBelongsToWorkspace(folder, workspaceId)) {
     return { ok: false, error: "Folder not found." };
   }
 
@@ -202,14 +203,18 @@ export async function setFolderRolesAction(
     prisma.folder.update({
       where: { id: folderId },
       data: {
-        hideFromUnauthorized:
-          access === "all"
+        hideFromUnauthorized: workspaceAdmin
+          ? access === "all"
             ? false
             : String(formData.get("hideFromUnauthorized") ?? "0") === "1" ||
-              validIds.length === 0,
-        alwaysVisible: String(formData.get("alwaysVisible") ?? "0") === "1",
-        alwaysAccessible:
-          String(formData.get("alwaysAccessible") ?? "0") === "1",
+              validIds.length === 0
+          : folder.hideFromUnauthorized,
+        alwaysVisible: workspaceAdmin
+          ? String(formData.get("alwaysVisible") ?? "0") === "1"
+          : folder.alwaysVisible,
+        alwaysAccessible: workspaceAdmin
+          ? String(formData.get("alwaysAccessible") ?? "0") === "1"
+          : folder.alwaysAccessible,
       },
     }),
   ]);
@@ -261,7 +266,15 @@ export async function setFolderRolePermissionsAction(
   const folderId = String(formData.get("folderId") ?? "");
   const roleId = String(formData.get("roleId") ?? "");
   const membership = await requireMembership(workspaceId, user.id);
-  if (!canManagePeople(membership.role)) {
+  const { assertFolderPermission } = await import("@/lib/folder-access");
+  const folderAdmin = await assertFolderPermission({
+    workspaceId,
+    folderId,
+    membershipId: membership.id,
+    membershipRole: membership.role,
+    permission: "admin",
+  });
+  if (!canManagePeople(membership.role) && !folderAdmin.ok) {
     return { ok: false, error: "Only admins can set folder permissions." };
   }
 
@@ -269,7 +282,7 @@ export async function setFolderRolePermissionsAction(
     prisma.folder.findFirst({ where: { id: folderId, workspaceId } }),
     prisma.workspaceRole.findFirst({ where: { id: roleId, workspaceId } }),
   ]);
-  if (!folderBelongsToWorkspace(folder, workspaceId)) {
+  if (!folder || !folderBelongsToWorkspace(folder, workspaceId)) {
     return { ok: false, error: "Folder not found." };
   }
   if (!role) return { ok: false, error: "Role not found." };
@@ -308,7 +321,7 @@ export async function setFolderRolePermissionsAction(
       next.canClaim === OPEN_FOLDER_GRANT.canClaim &&
       next.canReview === OPEN_FOLDER_GRANT.canReview &&
       next.canAdmin === OPEN_FOLDER_GRANT.canAdmin;
-    if (unchanged) {
+    if (unchanged && !folder.hideFromUnauthorized) {
       touched(workspaceId);
       return { ok: true };
     }

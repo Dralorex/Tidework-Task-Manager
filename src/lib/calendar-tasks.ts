@@ -5,12 +5,7 @@ import {
   taskVisibleOnCalendar,
 } from "@/lib/calendar-task-display";
 import { prisma } from "@/lib/db";
-import {
-  buildFolderVisibility,
-  loadUserCustomRoleIds,
-  toFolderAccessRow,
-  type FolderAccessRow,
-} from "@/lib/folder-access";
+import { loadMembershipFolderAccess } from "@/lib/folder-access";
 import { personLabel } from "@/lib/utils";
 
 export {
@@ -21,6 +16,8 @@ export {
   taskInPersonalCalendarScope,
   taskVisibleOnCalendar,
 } from "@/lib/calendar-task-display";
+
+export const CALENDAR_TASK_TAKE = 500;
 
 export type CalendarTaskSource = {
   id: string;
@@ -59,57 +56,42 @@ export async function loadCalendarTasks(opts: {
   });
   if (workspaceIds.length === 0) return [];
 
+  const accessibleByWorkspace = new Map<string, Set<string>>();
+  await Promise.all(
+    workspaceIds.map(async (workspaceId) => {
+      const membership = membershipByWorkspace.get(workspaceId);
+      if (!membership) return;
+      const access = await loadMembershipFolderAccess({
+        workspaceId,
+        membershipId: membership.id,
+        membershipRole: membership.role,
+      });
+      accessibleByWorkspace.set(workspaceId, access.accessibleFolderIds);
+    }),
+  );
+  const accessibleFolderIds = [
+    ...new Set(
+      [...accessibleByWorkspace.values()].flatMap((ids) => [...ids]),
+    ),
+  ];
+  if (accessibleFolderIds.length === 0) return [];
+
   const tasks = await prisma.task.findMany({
     where: {
       workspaceId: { in: workspaceIds },
+      folderId: { in: accessibleFolderIds },
       dueDate: { not: null },
       deletedAt: null,
+      ...(opts.scope !== "workspace" ? { assigneeId: opts.userId } : {}),
     },
     include: {
       workspace: { select: { name: true } },
       folder: true,
       assignee: { select: { username: true, nickname: true } },
     },
-    orderBy: { dueDate: "asc" },
+    orderBy: [{ dueDate: "asc" }, { id: "asc" }],
+    take: CALENDAR_TASK_TAKE,
   });
-
-  const accessibleByWorkspace = new Map<string, Set<string>>();
-  for (const workspaceId of workspaceIds) {
-    const membership = membershipByWorkspace.get(workspaceId);
-    if (!membership) continue;
-    const [folders, userRoleIds] = await Promise.all([
-      prisma.folder.findMany({
-        where: { workspaceId },
-        include: {
-          requiredRoles: {
-            select: {
-              roleId: true,
-              canView: true,
-              canClaim: true,
-              canReview: true,
-              canAdmin: true,
-              role: { select: { hideFolders: true } },
-            },
-          },
-        },
-      }),
-      loadUserCustomRoleIds(membership.id),
-    ]);
-    const visibleFolders = folders.filter((folder) =>
-      canViewArchived(opts.userId, membership.role, folder),
-    );
-    const rows: FolderAccessRow[] = visibleFolders.map((folder) =>
-      toFolderAccessRow(folder),
-    );
-    const accessible = new Set(
-      buildFolderVisibility(rows, userRoleIds, {
-        membershipRole: membership.role,
-      })
-        .filter((folder) => folder.canAccess)
-        .map((folder) => folder.id),
-    );
-    accessibleByWorkspace.set(workspaceId, accessible);
-  }
 
   return tasks.flatMap((task) => {
     if (!task.dueDate) return [];

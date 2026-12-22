@@ -4,10 +4,6 @@ function canManagePeople(role: Role) {
   return role === "OWNER" || role === "ADMIN";
 }
 
-function canEditContent(role: Role) {
-  return role === "OWNER" || role === "ADMIN" || role === "EDITOR";
-}
-
 export type FolderPermission = "view" | "claim" | "review" | "admin";
 
 export type FolderGrant = {
@@ -245,12 +241,10 @@ export function canFolderPermission(
   }
 
   if (permission === "review") {
-    if (matchingGrant(folder, userRoleIds, "canReview")) return true;
-    return Boolean(opts.membershipRole && canEditContent(opts.membershipRole));
+    return matchingGrant(folder, userRoleIds, "canReview");
   }
 
-  if (matchingGrant(folder, userRoleIds, "canAdmin")) return true;
-  return Boolean(opts.membershipRole && canEditContent(opts.membershipRole));
+  return matchingGrant(folder, userRoleIds, "canAdmin");
 }
 
 function shouldHideUnauthorized(folder: FolderAccessRow): boolean {

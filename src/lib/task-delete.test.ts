@@ -22,6 +22,14 @@ describe("task delete path", () => {
   it("lets a folder admin undo a delete inside the window and hides the deleted row", () => {
     assert.equal(canUndoDeleteTask({ canFolderAdmin: true }), true);
     assert.equal(canUndoDeleteTask({ canFolderAdmin: false }), false);
+    assert.equal(
+      canUndoDeleteTask({
+        canFolderAdmin: false,
+        deletedById: "me",
+        userId: "me",
+      }),
+      true,
+    );
     const deletedAt = new Date("2026-12-22T17:00:00Z");
     assert.equal(undoWindowOpen(deletedAt, deletedAt.getTime() + 9_000), true);
     assert.equal(undoWindowOpen(deletedAt, deletedAt.getTime() + 16_000), false);

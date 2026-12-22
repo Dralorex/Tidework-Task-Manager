@@ -42,7 +42,7 @@ type NotifMeta = {
   inviteId?: string;
   workspaceId?: string;
   folderId?: string;
-  taskId?: string;
+  taskId?: string | null;
   friendshipId?: string;
   requestId?: string;
   groupId?: string;

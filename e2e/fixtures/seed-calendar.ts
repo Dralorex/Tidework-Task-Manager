@@ -4,11 +4,11 @@
  * Session cookie is written to e2e/.auth, not stdout.
  * Usage: npx tsx e2e/fixtures/seed-calendar.ts
  */
-import { PrismaNeon } from "@prisma/adapter-neon";
 import bcrypt from "bcryptjs";
 import { addDays, format, startOfMonth } from "date-fns";
 import { nanoid } from "nanoid";
 import { PrismaClient } from "../../src/generated/prisma/client";
+import { createPrismaAdapter } from "../../src/lib/prisma-adapter";
 import {
   assertSafeE2eDatabase,
   clearFixtureAuth,
@@ -20,7 +20,7 @@ const SESSION_COOKIE = "rowgon_session";
 
 async function main() {
   const prisma = new PrismaClient({
-    adapter: new PrismaNeon({ connectionString: assertSafeE2eDatabase() }),
+    adapter: createPrismaAdapter(assertSafeE2eDatabase()),
   });
   let userId: string | undefined;
   let seeded = false;

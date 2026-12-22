@@ -1312,6 +1312,7 @@ export function CalendarBoard({
               return (
                 <div
                   key={key}
+                  data-day={key}
                   role="button"
                   tabIndex={0}
                   onClick={() => focusDay(key, dayEvents)}
@@ -1357,6 +1358,7 @@ export function CalendarBoard({
                       return (
                         <span
                           key={event.id}
+                          data-event-id={event.id}
                           draggable={Boolean(event.canMove)}
                           onDragStart={(e) => {
                             if (!event.canMove) return;

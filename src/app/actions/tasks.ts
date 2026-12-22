@@ -25,7 +25,9 @@ import { canCompleteOwnTask } from "@/lib/task-complete";
 import {
   canUndoCompleteTask,
   canUndoDeleteTask,
+  CLEARED_COMPLETION_STATE,
   restoreCompletedStatus,
+  spawnedInstanceSafeToRemove,
 } from "@/lib/task-undo";
 import type { FolderPermission } from "@/lib/folder-permissions";
 import { recordTaskActivity } from "@/lib/task-activity";
@@ -43,6 +45,35 @@ import { resolveUserTimeZone } from "@/lib/user-timezone";
 function touched(workspaceId: string) {
   revalidatePath(`/app/w/${workspaceId}`);
   void markWorkspaceActivity(workspaceId);
+}
+
+async function retireUntouchedSpawn(opts: {
+  workspaceId: string;
+  spawnedTaskId: string | null;
+}): Promise<"removed" | "kept" | "missing"> {
+  if (!opts.spawnedTaskId) return "missing";
+  const spawned = await prisma.task.findFirst({
+    where: {
+      id: opts.spawnedTaskId,
+      workspaceId: opts.workspaceId,
+      deletedAt: null,
+    },
+    select: {
+      id: true,
+      assigneeId: true,
+      status: true,
+      createdAt: true,
+      updatedAt: true,
+    },
+  });
+  if (!spawned) return "missing";
+  if (!spawnedInstanceSafeToRemove(spawned)) return "kept";
+  await prisma.task.update({
+    where: { id: spawned.id },
+    data: { deletedAt: new Date() },
+  });
+  await syncCalendarForTask(spawned.id);
+  return "removed";
 }
 
 async function requireTaskFolderAccess(
@@ -671,7 +702,7 @@ export async function assignTaskAction(
   if (!assignTo) {
     await prisma.task.update({
       where: { id: taskId },
-      data: { assigneeId: null },
+      data: { assigneeId: null, ...CLEARED_COMPLETION_STATE },
     });
     await recordTaskActivity({
       taskId,
@@ -693,7 +724,11 @@ export async function assignTaskAction(
 
   await prisma.task.update({
     where: { id: taskId },
-    data: { assigneeId: targetMembership.userId, status: "OPEN" },
+    data: {
+      assigneeId: targetMembership.userId,
+      status: "OPEN",
+      ...CLEARED_COMPLETION_STATE,
+    },
   });
 
   await recordTaskActivity({
@@ -779,6 +814,7 @@ export async function claimTaskAction(
       lastUnclaimReason: null,
       lastUnclaimWorkNote: null,
       lastUnclaimedById: null,
+      ...CLEARED_COMPLETION_STATE,
     },
   });
 
@@ -881,6 +917,7 @@ export async function unclaimTaskAction(
       lastUnclaimReason: reason,
       lastUnclaimWorkNote: workNote || null,
       lastUnclaimedById: user.id,
+      ...CLEARED_COMPLETION_STATE,
     },
   });
 
@@ -983,7 +1020,7 @@ export async function deleteTaskAction(
 
   await prisma.task.update({
     where: { id: taskId },
-    data: { deletedAt: new Date() },
+    data: { deletedAt: new Date(), deletedById: user.id },
   });
   await syncCalendarForTask(taskId);
 
@@ -1012,20 +1049,32 @@ export async function undoDeleteTaskAction(
     return { ok: false, error: "Undo is no longer available." };
   }
 
-  const denied = await requireFolderAdmin(
+  const viewDenied = await requireTaskFolderAccess(
     workspaceId,
     membership.id,
     task.folderId,
     membership.role,
   );
-  if (denied) return denied;
-  if (!canUndoDeleteTask({ canFolderAdmin: true })) {
+  if (viewDenied) return viewDenied;
+  const adminDenied = await requireFolderAdmin(
+    workspaceId,
+    membership.id,
+    task.folderId,
+    membership.role,
+  );
+  if (
+    !canUndoDeleteTask({
+      canFolderAdmin: !adminDenied,
+      deletedById: task.deletedById,
+      userId: user.id,
+    })
+  ) {
     return { ok: false, error: "You can’t restore this task." };
   }
 
   await prisma.task.update({
     where: { id: taskId },
-    data: { deletedAt: null },
+    data: { deletedAt: null, deletedById: null },
   });
   await syncCalendarForTask(taskId);
 
@@ -1114,6 +1163,7 @@ export async function forceUnclaimTaskAction(
       lastUnclaimReason: reason,
       lastUnclaimWorkNote: note,
       lastUnclaimedById: user.id,
+      ...CLEARED_COMPLETION_STATE,
     },
   });
 
@@ -1305,23 +1355,19 @@ export async function undoCompleteTaskAction(
     },
   });
 
-  if (task.completedSpawnedTaskId) {
-    await prisma.task.updateMany({
-      where: {
-        id: task.completedSpawnedTaskId,
-        workspaceId,
-        deletedAt: null,
-      },
-      data: { deletedAt: new Date() },
-    });
-    await syncCalendarForTask(task.completedSpawnedTaskId);
-  }
+  const spawnResult = await retireUntouchedSpawn({
+    workspaceId,
+    spawnedTaskId: task.completedSpawnedTaskId,
+  });
 
   await recordTaskActivity({
     taskId,
     actorId: user.id,
     type: "completion_undone",
-    message: `${personLabel(user)} undid the completion`,
+    message:
+      spawnResult === "kept"
+        ? `${personLabel(user)} undid the completion. The next occurrence stayed because it was claimed or edited.`
+        : `${personLabel(user)} undid the completion`,
   });
   await syncCalendarForTask(taskId);
   touched(workspaceId);
@@ -1361,9 +1407,14 @@ export async function reopenCompletedTaskAction(
     where: { id: taskId },
     data: {
       status: task.assigneeId ? "CLAIMED" : "OPEN",
-      completedAt: null,
       completionComment: null,
+      ...CLEARED_COMPLETION_STATE,
     },
+  });
+
+  await retireUntouchedSpawn({
+    workspaceId,
+    spawnedTaskId: task.completedSpawnedTaskId,
   });
 
   await recordTaskActivity({
@@ -1417,6 +1468,7 @@ export async function completeTaskAction(
       completionComment: comment,
       lastSendBackReason: null,
       lastSentBackById: null,
+      ...CLEARED_COMPLETION_STATE,
     },
   });
 
@@ -1509,6 +1561,7 @@ export async function reviewTaskAction(
       completedAt: decision === "approve" ? new Date() : null,
       completedFromStatus: decision === "approve" ? task.status : null,
       completedById: decision === "approve" ? user.id : null,
+      completedSpawnedTaskId: decision === "approve" ? task.completedSpawnedTaskId : null,
       lastSendBackReason: decision === "reopen" ? reason : null,
       lastSentBackById: decision === "reopen" ? user.id : null,
     },
@@ -1531,6 +1584,10 @@ export async function reviewTaskAction(
       });
     }
   } else {
+    await retireUntouchedSpawn({
+      workspaceId,
+      spawnedTaskId: task.completedSpawnedTaskId,
+    });
     await recordTaskActivity({
       taskId,
       actorId: user.id,

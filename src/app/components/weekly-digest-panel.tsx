@@ -36,7 +36,8 @@ export function WeeklyDigestPanel({
           </h2>
           <p className="mt-1 text-sm text-[#0A3D45]/65">
             Email summary for {preview.weekLabel} — overdue, due soon, reviews,
-            and claimed work.
+            and claimed work. Overdue and due soon include teammates’ visible
+            tasks.
           </p>
         </div>
         <InlineActionForm
@@ -69,6 +70,12 @@ export function WeeklyDigestPanel({
           </div>
         ))}
       </div>
+      {preview.truncated.overdue ||
+      preview.truncated.dueSoon ||
+      preview.truncated.inReview ||
+      preview.truncated.claimedOpen ? (
+        <p className="mt-3 text-xs text-[#0A3D45]/60">Showing first 40 in a full bucket.</p>
+      ) : null}
 
       {!hasEmail ? (
         <p className="mt-3 text-sm text-[#9b2f22]">

@@ -4,7 +4,8 @@ export function notificationShowsTaskCopy(opts: {
   task: { deletedAt: Date | string | null; folderId: string } | null;
   canSeeFolder: boolean;
 }): boolean {
-  if (!opts.taskId) return true;
+  if (opts.taskId === undefined) return true;
+  if (!opts.taskId) return false;
   if (!opts.task || opts.task.deletedAt) return false;
   return opts.canSeeFolder;
 }
