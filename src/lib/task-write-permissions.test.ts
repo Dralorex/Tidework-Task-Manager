@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
 import { after, before, describe, it, mock } from "node:test";
+import { e2eDatabaseDecision } from "../../e2e/fixtures/guard";
 
 let sessionToken = "";
 
@@ -25,6 +27,26 @@ mock.module("next/cache", {
 });
 
 import { prisma } from "./db";
+
+function testDatabaseUrl() {
+  return (
+    process.env.DATABASE_URL?.trim() ||
+    process.env.rowgon_storage_DATABASE_URL?.trim() ||
+    ""
+  );
+}
+
+function canSeedTestDatabase() {
+  const url = testDatabaseUrl();
+  if (!url) return false;
+  return e2eDatabaseDecision({
+    url,
+    allowFlag: process.env.E2E_ALLOW_TEST_DB === "1",
+    nodeEnv: "test",
+  }).ok;
+}
+
+const skipDb = !canSeedTestDatabase();
 
 type CreateTaskAction = typeof import("../app/actions/tasks").createTaskAction;
 type UpdateTaskAction = typeof import("../app/actions/tasks").updateTaskAction;
@@ -106,7 +128,7 @@ async function makeMember(
       data: { membershipId: membership.id, roleId: customRoleId },
     });
   }
-  const token = `${stamp}-${userId}`;
+  const token = randomBytes(24).toString("base64url");
   await prisma.session.create({
     data: {
       token,
@@ -117,7 +139,7 @@ async function makeMember(
   return { userId, membershipId: membership.id, token, role };
 }
 
-describe("task create/edit permission matrix", () => {
+describe("task create/edit permission matrix", { skip: skipDb ? "Needs a local or test-named database." : false }, () => {
   before(async () => {
     ({ createTaskAction, updateTaskAction, deleteTaskAction, reviewTaskAction } =
       await import("../app/actions/tasks"));
@@ -274,7 +296,7 @@ describe("task create/edit permission matrix", () => {
       await prisma.task.create({
         data: {
           workspaceId,
-          folderId: openFolderId,
+          folderId: adminFolderId,
           name: "review task",
           createdById: memberClaim.userId,
           status: "IN_REVIEW",
@@ -306,8 +328,9 @@ describe("task create/edit permission matrix", () => {
 
   after(async () => {
     sessionToken = "";
-    if (!workspaceId) return;
-    await prisma.workspace.delete({ where: { id: workspaceId } }).catch(() => null);
+    if (workspaceId) {
+      await prisma.workspace.delete({ where: { id: workspaceId } }).catch(() => null);
+    }
     await prisma.user.deleteMany({
       where: { username: { startsWith: stamp } },
     });

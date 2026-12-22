@@ -95,6 +95,33 @@ describe("e2e seed database guard", () => {
     );
   });
 
+  it("refuses a production host even with a test DB name, allows local test DB, and skips without the flag", () => {
+    assert.equal(
+      e2eDatabaseDecision({
+        url: "postgresql://user:pass@ep-cool.neon.tech/rowgon_test",
+        allowFlag: true,
+        nodeEnv: "test",
+      }).ok,
+      false,
+    );
+    assert.equal(
+      e2eDatabaseDecision({
+        url: "postgresql://user:pass@localhost:5432/rowgon_test",
+        allowFlag: true,
+        nodeEnv: "test",
+      }).ok,
+      true,
+    );
+    assert.equal(
+      e2eDatabaseDecision({
+        url: "postgresql://user:pass@localhost:5432/rowgon_test",
+        allowFlag: false,
+        nodeEnv: "test",
+      }).ok,
+      false,
+    );
+  });
+
   it("covers every seed file with the guard, random passwords, and failure cleanup", () => {
     for (const file of SEED_FILES) {
       const src = read(file);

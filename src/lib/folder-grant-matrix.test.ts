@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
 import { after, before, describe, it, mock } from "node:test";
+import { e2eDatabaseDecision } from "../../e2e/fixtures/guard";
 import {
   folderIsOpen,
   planFolderGrantWrite,
@@ -39,6 +41,26 @@ mock.module("next/navigation", {
 });
 
 import { prisma } from "./db";
+
+function testDatabaseUrl() {
+  return (
+    process.env.DATABASE_URL?.trim() ||
+    process.env.rowgon_storage_DATABASE_URL?.trim() ||
+    ""
+  );
+}
+
+function canSeedTestDatabase() {
+  const url = testDatabaseUrl();
+  if (!url) return false;
+  return e2eDatabaseDecision({
+    url,
+    allowFlag: process.env.E2E_ALLOW_TEST_DB === "1",
+    nodeEnv: "test",
+  }).ok;
+}
+
+const skipDb = !canSeedTestDatabase();
 
 type SetFolderRolePermissionsAction =
   typeof import("../app/actions/roles").setFolderRolePermissionsAction;
@@ -81,7 +103,7 @@ async function folderState(folderId: string) {
   return folder;
 }
 
-describe("roles matrix open-folder grants", () => {
+describe("roles matrix open-folder grants", { skip: skipDb ? "Needs a local or test-named database." : false }, () => {
   before(async () => {
     ({ setFolderRolePermissionsAction, setFolderRolesAction } = await import(
       "../app/actions/roles"
@@ -90,7 +112,7 @@ describe("roles matrix open-folder grants", () => {
     const owner = await prisma.user.create({
       data: { username: `${stamp}-owner`, passwordHash: "test-hash" },
     });
-    ownerToken = `${stamp}-owner-token`;
+    ownerToken = randomBytes(24).toString("base64url");
     await prisma.session.create({
       data: {
         token: ownerToken,
@@ -248,8 +270,9 @@ describe("roles matrix open-folder grants", () => {
 
   after(async () => {
     sessionToken = "";
-    if (!workspaceId) return;
-    await prisma.workspace.delete({ where: { id: workspaceId } }).catch(() => null);
+    if (workspaceId) {
+      await prisma.workspace.delete({ where: { id: workspaceId } }).catch(() => null);
+    }
     await prisma.user.deleteMany({
       where: { username: { startsWith: stamp } },
     });
