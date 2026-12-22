@@ -8,6 +8,11 @@ import { canEditContent, requireMembership } from "@/lib/permissions";
 import { assertCanAccessFolder } from "@/lib/folder-access";
 import { openUndoBatches } from "@/lib/undo";
 
+export const metadata = {
+  title: "Delete completed tasks",
+  description: "Remove completed tasks from this workspace.",
+};
+
 export default async function CompletedDeletePage({
   params,
   searchParams,

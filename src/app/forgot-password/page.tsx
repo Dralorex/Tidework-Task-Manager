@@ -3,6 +3,11 @@ import { BrandLockup } from "@/app/components/brand-mark";
 import { PasswordResetForm } from "@/app/components/password-reset-form";
 import { PASSWORD_RESET_USERNAME_ONLY_HELP } from "@/lib/password-reset";
 
+export const metadata = {
+  title: "Reset password",
+  description: "Reset a Rowgon password with a 6-digit code.",
+};
+
 export default function ForgotPasswordPage() {
   return (
     <main className="tide-wave-bg flex min-h-screen items-center justify-center px-4 py-12">

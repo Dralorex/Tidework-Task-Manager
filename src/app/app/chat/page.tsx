@@ -22,6 +22,11 @@ import { syncWorkspaceGroupsForUser } from "@/lib/workspace-group-chats";
 import { getWorkspaceEntitlements } from "@/lib/entitlements";
 import { personLabel, type UserLabel } from "@/lib/utils";
 
+export const metadata = {
+  title: "Chat",
+  description: "Direct messages and group chats.",
+};
+
 type Tab = "hub" | "dms" | "groups" | "workspace-groups";
 
 function dmDisplayName(

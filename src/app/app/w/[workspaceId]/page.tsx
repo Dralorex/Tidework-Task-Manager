@@ -55,6 +55,7 @@ import {
 } from "@/lib/folder-preview";
 import { FolderPreviewBar } from "@/app/components/folder-preview-bar";
 import { canEditContent, canManagePeople, isOwnerOnlyAction } from "@/lib/permissions";
+import { onboardingAudience } from "@/lib/workspace-onboarding";
 import { compareTasksByUrgency } from "@/lib/urgency";
 import { utcStartOfDay, zonedDayKey } from "@/lib/calendar-date";
 import { resolveUserTimeZone } from "@/lib/user-timezone";
@@ -85,6 +86,11 @@ import {
   planMaxSeats,
   seatUsageLabel,
 } from "@/lib/invite-seats";
+
+export const metadata = {
+  title: "Workspace",
+  description: "Folders, tasks, and members in this workspace.",
+};
 
 const personSelect = {
   id: true,
@@ -881,6 +887,10 @@ export default async function WorkspacePage({
         hasRole={workspaceRoles.length > 0}
         canManageRoles={canManageRoles}
         canEdit={canEditBase && !workspaceArchived}
+        audience={onboardingAudience({
+          canEdit: canEditBase && !workspaceArchived,
+          memberCount: entitlements.memberCount,
+        })}
         enabled={ui.onboarding}
       >
         <div className="flex flex-wrap items-end justify-between gap-4">

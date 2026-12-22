@@ -5,6 +5,12 @@ import { InlineActionForm } from "@/app/components/forms";
 import { getCurrentUser } from "@/lib/auth";
 import { prisma } from "@/lib/db";
 
+export const metadata = {
+  title: "Workspace invite",
+  description: "Accept a Rowgon workspace invite.",
+  robots: { index: false, follow: false },
+};
+
 export default async function InvitePage({
   params,
 }: {

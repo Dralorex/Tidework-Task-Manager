@@ -97,7 +97,7 @@ export function SignUpForm({
           name="email"
           value={email}
           placeholder="you@example.com"
-          hint="Add an email to verify with a 6-digit code and enable password resets. Tap @gmail then .com for a quick fill."
+          hint="Add an email to verify with a 6-digit code and enable password resets. Focus the field to use the @gmail and .com fill buttons."
           onChange={(next) => {
             setEmail(next);
             if (next.trim()) {

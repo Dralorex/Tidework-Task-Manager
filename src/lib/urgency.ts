@@ -147,10 +147,10 @@ export function urgencyLevel(score: number): UrgencyLevel {
 }
 
 export const URGENCY_EDGE: Record<UrgencyLevel, string> = {
-  critical: "#E85D4C",
+  critical: "var(--tide-coral)",
   high: "#F0A202",
-  medium: "#3DBEAB",
-  low: "#4A90A4",
+  medium: "var(--tide-sea)",
+  low: "var(--tide-mid)",
   calm: "#9BB5BC",
 };
 

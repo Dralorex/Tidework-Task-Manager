@@ -24,6 +24,11 @@ import { getRoleActivityUnread, viewerCanSeeFolder } from "@/lib/folder-access";
 import { resolveUserTimeZone } from "@/lib/user-timezone";
 import { buildWeeklyDigest } from "@/lib/weekly-digest";
 
+export const metadata = {
+  title: "Notifications",
+  description: "Invites, reviews, and workspace alerts.",
+};
+
 type NotifMeta = {
   token?: string;
   inviteId?: string;

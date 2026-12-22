@@ -14,6 +14,11 @@ import { formatBirthday } from "@/lib/birthday-format";
 import { prisma } from "@/lib/db";
 import { personLabel } from "@/lib/utils";
 
+export const metadata = {
+  title: "Friends",
+  description: "Friends and friend requests.",
+};
+
 export default async function SocialPage() {
   const user = await getCurrentUser();
   if (!user) redirect("/login");

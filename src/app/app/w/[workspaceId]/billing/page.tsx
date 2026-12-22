@@ -20,6 +20,11 @@ import { parseTaxUse } from "@/lib/tax-place";
 import { getStorageSnapshot } from "@/lib/storage-usage";
 import { regionFromRequestHeaders } from "@/lib/request-region";
 
+export const metadata = {
+  title: "Billing",
+  description: "Workspace plan, seats, and invoices.",
+};
+
 export default async function WorkspaceBillingPage({
   params,
 }: {

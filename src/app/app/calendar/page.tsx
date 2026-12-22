@@ -17,6 +17,11 @@ import { PLANS, type PlanId } from "@/lib/plans";
 import { resolveUserTimeZone } from "@/lib/user-timezone";
 import { personLabel } from "@/lib/utils";
 
+export const metadata = {
+  title: "Calendar",
+  description: "Due dates, events, and birthdays.",
+};
+
 function birthdayDate(birthday: Date) {
   const now = new Date();
   return new Date(

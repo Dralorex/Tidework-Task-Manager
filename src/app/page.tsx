@@ -11,6 +11,12 @@ import {
   seatLadderSummary,
 } from "@/lib/plans";
 
+export const metadata = {
+  title: { absolute: "Rowgon — Team tasks" },
+  description:
+    "Claim the work, check it, and approve it. Nested folders and urgency sorting keep the next task obvious.",
+};
+
 export default async function HomePage() {
   const user = await getCurrentUser();
   if (user) redirect("/app");

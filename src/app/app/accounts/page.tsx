@@ -7,6 +7,11 @@ import Link from "next/link";
 import { redirect } from "next/navigation";
 import { parseQuickSettings } from "@/lib/quick-settings";
 
+export const metadata = {
+  title: "Accounts",
+  description: "Switch between accounts on this device.",
+};
+
 export default async function AccountsPage() {
   const user = await getCurrentUser();
   if (!user) redirect("/login");

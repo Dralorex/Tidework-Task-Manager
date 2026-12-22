@@ -265,6 +265,50 @@
   --btn-secondary-bg: rgba(40, 18, 10, 0.92);
 }
 
+/* Colorblind — blue and orange, not red/green status pairs */
+[data-theme="colorblind"] {
+  --tide-deep: #0b1f3a;
+  --tide-mid: #0072b2;
+  --tide-foam: #f7f4ef;
+  --tide-sea: #0072b2;
+  --tide-coral: #d55e00;
+  --tide-sand: #f0e6d2;
+  --tide-ink: #0b1f3a;
+  --tide-title: #0b1f3a;
+  --background: #f7f4ef;
+  --foreground: #0b1f3a;
+  --header-bg: #f7f4ef;
+  --wave-1: transparent;
+  --wave-2: transparent;
+  --wave-3: transparent;
+  --wave-base: #f7f4ef;
+  --panel-bg: #ffffff;
+  --panel-border: #0b1f3a;
+  --menu-bg: #ffffff;
+  --input-bg: #ffffff;
+  --btn-secondary-bg: #ffffff;
+}
+
+[data-theme="colorblind"] [class*="bg-[#E85D4C]"],
+[data-theme="colorblind"] [class*="bg-[#e85d4c]"] {
+  background-color: #d55e00 !important;
+}
+
+[data-theme="colorblind"] [class*="text-[#E85D4C]"],
+[data-theme="colorblind"] [class*="text-[#e85d4c]"],
+[data-theme="colorblind"] [class*="text-[#9b2f22]"] {
+  color: #9a3b00 !important;
+}
+
+[data-theme="colorblind"] [class*="bg-[#3DBEAB]"],
+[data-theme="colorblind"] [class*="bg-[#3dbeab]"] {
+  background-color: #0072b2 !important;
+}
+
+[data-theme="colorblind"] [class*="ring-[#3DBEAB]"] {
+  --tw-ring-color: #0072b2;
+}
+
 /* Owner's Choice — pure black + bright blood red */
 [data-theme="owners"] {
   --tide-deep: #ff4a4a;
@@ -551,6 +595,19 @@
   opacity: 0.7;
 }
 
+[data-theme="colorblind"] .urgency-chip-critical {
+  background: color-mix(in srgb, #d55e00 18%, transparent);
+  color: #9a3b00;
+}
+[data-theme="colorblind"] .urgency-chip-medium,
+[data-theme="colorblind"] .urgency-chip-low {
+  background: color-mix(in srgb, #0072b2 16%, transparent);
+  color: #0b1f3a;
+}
+[data-theme="colorblind"] .home-wave {
+  display: none;
+}
+
 /* Mid-gray: slightly stronger chips so they don't wash out */
 [data-theme="gray"] .urgency-chip-neutral {
   background: color-mix(in srgb, #1a1d22 14%, transparent);
@@ -823,11 +880,9 @@ body {
 
 @keyframes tide-rise {
   from {
-    opacity: 0;
-    transform: translateY(12px);
+    transform: translateY(8px);
   }
   to {
-    opacity: 1;
     transform: translateY(0);
   }
 }
@@ -980,7 +1035,16 @@ body {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .rowgon-undo-countdown {
+  .animate-tide-rise,
+  .animate-tide-rise-delay,
+  .animate-tide-rise-delay-2,
+  .animate-tide-swell,
+  .animate-rowgon-blink-empty,
+  .animate-rowgon-blink-ring,
+  .rowgon-glow-orbit::before,
+  .rowgon-glow-orbit::after,
+  .rowgon-undo-countdown,
+  .rowgon-settle {
     animation: none;
   }
 }

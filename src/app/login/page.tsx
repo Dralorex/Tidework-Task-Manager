@@ -8,6 +8,11 @@ import { signInAction } from "@/app/actions/auth";
 import { getCurrentUser } from "@/lib/auth";
 import { redirect } from "next/navigation";
 
+export const metadata = {
+  title: "Sign in",
+  description: "Sign in to Rowgon with your username.",
+};
+
 export default async function LoginPage({
   searchParams,
 }: {

@@ -7,6 +7,11 @@ import { prisma } from "@/lib/db";
 import { AppLink } from "@/app/components/app-link";
 import { parseWorkspaceSort } from "@/lib/workspace-sort";
 
+export const metadata = {
+  title: "Workspaces",
+  description: "Your Rowgon workspaces.",
+};
+
 export default async function AppHomePage() {
   const user = await getCurrentUser();
   if (!user) redirect("/login");

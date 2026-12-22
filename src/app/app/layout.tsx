@@ -20,6 +20,11 @@ import { SettingsReturnMemory } from "@/app/components/settings-return-memory";
 import { TimezoneSync } from "@/app/components/timezone-sync";
 import { AppToastHost } from "@/app/components/app-toast";
 
+export const metadata = {
+  title: "App",
+  robots: { index: false, follow: false },
+};
+
 export default async function AppSectionLayout({
   children,
 }: {

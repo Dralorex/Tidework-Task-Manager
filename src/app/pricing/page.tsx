@@ -24,6 +24,12 @@ const EXAMPLES = [
   { label: "Enterprise with 200 seats", plan: "ENTERPRISE" as const, seats: 200 },
 ];
 
+export const metadata = {
+  title: "Pricing",
+  description:
+    "Rowgon plans, included seats, and extra-seat pricing for Free, Team, Business, and Enterprise.",
+};
+
 export default function PricingPage() {
   return (
     <main className="tide-wave-bg min-h-screen">

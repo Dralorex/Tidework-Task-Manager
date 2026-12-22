@@ -7,6 +7,11 @@ import { parseQuickSettings } from "@/lib/quick-settings";
 import { canManageWebPushKeys } from "@/lib/web-push-admin";
 import { getWebPushVapidStatus } from "@/lib/web-push-server";
 
+export const metadata = {
+  title: "Phone notifications",
+  description: "Web push settings for this device.",
+};
+
 export default async function PhoneNotificationPage() {
   const user = await getCurrentUser();
   if (!user) redirect("/login");
