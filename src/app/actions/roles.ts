@@ -11,7 +11,11 @@ import { canManagePeople, requireMembership } from "@/lib/permissions";
 import { assertCanCreateCustomRole } from "@/lib/entitlements";
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
-import { OPEN_FOLDER_GRANT } from "@/lib/folder-permissions";
+import {
+  folderBelongsToWorkspace,
+  OPEN_FOLDER_GRANT,
+  planFolderGrantWrite,
+} from "@/lib/folder-permissions";
 import { FOLDER_PREVIEW_COOKIE } from "@/lib/folder-preview";
 
 function touched(workspaceId: string) {
@@ -150,7 +154,9 @@ export async function setFolderRolesAction(
   const folder = await prisma.folder.findFirst({
     where: { id: folderId, workspaceId },
   });
-  if (!folder) return { ok: false, error: "Folder not found." };
+  if (!folderBelongsToWorkspace(folder, workspaceId)) {
+    return { ok: false, error: "Folder not found." };
+  }
 
   const access = String(formData.get("access") ?? "all").trim().toLowerCase();
   const roleIds =
@@ -197,7 +203,10 @@ export async function setFolderRolesAction(
       where: { id: folderId },
       data: {
         hideFromUnauthorized:
-          String(formData.get("hideFromUnauthorized") ?? "0") === "1",
+          access === "all"
+            ? false
+            : String(formData.get("hideFromUnauthorized") ?? "0") === "1" ||
+              validIds.length === 0,
         alwaysVisible: String(formData.get("alwaysVisible") ?? "0") === "1",
         alwaysAccessible:
           String(formData.get("alwaysAccessible") ?? "0") === "1",
@@ -260,7 +269,9 @@ export async function setFolderRolePermissionsAction(
     prisma.folder.findFirst({ where: { id: folderId, workspaceId } }),
     prisma.workspaceRole.findFirst({ where: { id: roleId, workspaceId } }),
   ]);
-  if (!folder) return { ok: false, error: "Folder not found." };
+  if (!folderBelongsToWorkspace(folder, workspaceId)) {
+    return { ok: false, error: "Folder not found." };
+  }
   if (!role) return { ok: false, error: "Role not found." };
 
   const canView = flag(formData, "canView");
@@ -325,14 +336,15 @@ export async function setFolderRolePermissionsAction(
       );
     });
 
+  const plan = planFolderGrantWrite({ grants, allOpen });
+
   await prisma.$transaction([
     prisma.folderRole.deleteMany({ where: { folderId } }),
-    ...(!allOpen && grants.size > 0
+    ...(plan.grants.length > 0
       ? [
           prisma.folderRole.createMany({
-            data: [...grants.entries()].map(([id, grant]) => ({
+            data: plan.grants.map((grant) => ({
               folderId,
-              roleId: id,
               ...grant,
             })),
           }),
@@ -340,11 +352,9 @@ export async function setFolderRolePermissionsAction(
       : []),
     prisma.folder.update({
       where: { id: folderId },
-      data: allOpen
-        ? {}
-        : {
-            hideFromUnauthorized: true,
-          },
+      data: {
+        hideFromUnauthorized: plan.hideFromUnauthorized,
+      },
     }),
   ]);
 

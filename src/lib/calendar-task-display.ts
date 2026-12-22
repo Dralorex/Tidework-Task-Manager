@@ -33,6 +33,14 @@ export function taskVisibleOnCalendar(opts: {
   return opts.accessibleFolderIds.has(opts.folderId);
 }
 
+/** Personal calendar shows only dated tasks the viewer claimed or was assigned. */
+export function taskInPersonalCalendarScope(opts: {
+  assigneeId: string | null;
+  userId: string;
+}) {
+  return opts.assigneeId === opts.userId;
+}
+
 export function canMoveCalendarTask(opts: {
   assigneeId: string | null;
   userId: string;

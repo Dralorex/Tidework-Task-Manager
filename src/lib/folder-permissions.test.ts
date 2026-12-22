@@ -6,6 +6,9 @@ import {
   buildFolderVisibility,
   canAccessFolder,
   canFolderPermission,
+  folderBelongsToWorkspace,
+  folderIsOpen,
+  planFolderGrantWrite,
   taskVisibleInSearch,
   toFolderAccessRow,
   visibleFolderTaskCount,
@@ -136,6 +139,49 @@ describe("folder role permissions", () => {
     );
   });
 
+  it("keeps a folder closed after the sole grant is revoked", () => {
+    const plan = planFolderGrantWrite({
+      grants: new Map(),
+      allOpen: false,
+    });
+    assert.equal(plan.open, false);
+    assert.equal(plan.hideFromUnauthorized, true);
+    assert.equal(plan.grants.length, 0);
+
+    const restricted = folder({
+      id: "revoked",
+      name: "Revoked",
+      hideFromUnauthorized: true,
+      grants: [],
+    });
+    assert.equal(folderIsOpen(restricted), false);
+    const restrictedById = new Map([[restricted.id, restricted]]);
+    assert.equal(
+      canAccessFolder("revoked", restrictedById, memberRoles, {
+        membershipRole: "MEMBER",
+      }),
+      false,
+    );
+    assert.equal(
+      canAccessFolder("revoked", restrictedById, new Set(), {
+        membershipRole: "MEMBER",
+      }),
+      false,
+    );
+  });
+
+  it("blocks writing grants onto a folder from another workspace", () => {
+    assert.equal(
+      folderBelongsToWorkspace({ workspaceId: "workspace-b" }, "workspace-a"),
+      false,
+    );
+    assert.equal(
+      folderBelongsToWorkspace({ workspaceId: "workspace-a" }, "workspace-a"),
+      true,
+    );
+    assert.equal(folderBelongsToWorkspace(null, "workspace-a"), false);
+  });
+
   it("lets owners still see every folder", () => {
     const accessible = accessibleFolderIds(folders, memberRoles, {
       membershipRole: "OWNER",
@@ -189,7 +235,8 @@ describe("folder role permissions", () => {
     assert.match(deadlines, /filterTasksByFolderView/);
 
     const notifications = read("src/app/app/notifications/page.tsx");
-    assert.match(notifications, /viewerCanSeeFolder/);
+    assert.match(notifications, /notificationShowsTaskCopy/);
+    assert.match(notifications, /loadMembershipFolderAccess/);
 
     const chat = read("src/app/app/chat/page.tsx");
     assert.match(chat, /filterTasksByFolderView/);

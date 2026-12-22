@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
-import { taskDiscussionUnread } from "./task-discussion";
+import {
+  pageTaskCommentsNewestFirst,
+  showingFirstNotice,
+  taskDiscussionUnread,
+} from "./task-discussion";
 
 function read(path: string) {
   return readFileSync(path, "utf8");
@@ -49,6 +53,21 @@ describe("task discussion", () => {
 
     const purge = read("src/lib/cron-handlers.ts");
     assert.doesNotMatch(purge, /taskComment/);
+  });
+
+  it("keeps the 101st comment reachable on the next page", () => {
+    const comments = Array.from({ length: 101 }, (_, index) => ({
+      id: `c-${101 - index}`,
+    }));
+    const first = pageTaskCommentsNewestFirst(comments, 100);
+    assert.equal(first.page.length, 100);
+    assert.equal(first.hasMore, true);
+    assert.equal(first.page[0]?.id, "c-101");
+    const second = pageTaskCommentsNewestFirst(comments.slice(100), 100);
+    assert.equal(second.page[0]?.id, "c-1");
+    assert.equal(second.hasMore, false);
+    assert.equal(showingFirstNotice(2000, true, "comments"), "Showing first 2000 comments.");
+    assert.equal(showingFirstNotice(500, false, "tasks"), null);
   });
 
   it("counts comment text toward task storage and keeps discussion text only", () => {

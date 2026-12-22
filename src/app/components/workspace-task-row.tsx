@@ -634,6 +634,8 @@ export function WorkspaceTaskRow({
     activities: WorkspaceTaskData["activities"];
     comments: TaskCommentView[];
     canDiscuss: boolean;
+    hasMoreComments: boolean;
+    olderCursor: { createdAt: string; id: string } | null;
   } | null>(
     task.detailsLoaded
       ? {
@@ -641,6 +643,8 @@ export function WorkspaceTaskRow({
           activities: task.activities,
           comments: [],
           canDiscuss: false,
+          hasMoreComments: false,
+          olderCursor: null,
         }
       : null,
   );
@@ -695,6 +699,8 @@ export function WorkspaceTaskRow({
         activities: result.activities,
         comments: result.comments,
         canDiscuss: result.canDiscuss,
+        hasMoreComments: result.hasMoreComments,
+        olderCursor: result.olderCursor,
       });
       if (result.canDiscuss) {
         void markTaskDiscussionReadAction(task.id).then(() => {
@@ -715,6 +721,8 @@ export function WorkspaceTaskRow({
         activities: result.activities,
         comments: result.comments,
         canDiscuss: result.canDiscuss,
+        hasMoreComments: result.hasMoreComments,
+        olderCursor: result.olderCursor,
       });
     });
   }
@@ -751,6 +759,8 @@ export function WorkspaceTaskRow({
         activities: current?.activities ?? task.activities ?? [],
         comments: current?.comments ?? [],
         canDiscuss: current?.canDiscuss ?? false,
+        hasMoreComments: current?.hasMoreComments ?? false,
+        olderCursor: current?.olderCursor ?? null,
       }));
       showAppToast("Checklist item added.");
       reloadChecklist();
@@ -783,6 +793,8 @@ export function WorkspaceTaskRow({
           activities: current?.activities ?? task.activities ?? [],
           comments: current?.comments ?? [],
           canDiscuss: current?.canDiscuss ?? false,
+          hasMoreComments: current?.hasMoreComments ?? false,
+          olderCursor: current?.olderCursor ?? null,
         };
       });
       reloadChecklist();
@@ -1083,7 +1095,21 @@ export function WorkspaceTaskRow({
                   userId={userId}
                   canModerate={canModerateDiscussion}
                   comments={detail.comments}
+                  hasMoreComments={detail.hasMoreComments}
+                  olderCursor={detail.olderCursor}
                   onChanged={reloadChecklist}
+                  onCommentsChange={(next) =>
+                    setDetail((current) =>
+                      current
+                        ? {
+                            ...current,
+                            comments: next.comments,
+                            hasMoreComments: next.hasMoreComments,
+                            olderCursor: next.olderCursor,
+                          }
+                        : current,
+                    )
+                  }
                 />
               ) : null}
 

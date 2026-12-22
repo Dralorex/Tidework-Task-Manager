@@ -4,7 +4,9 @@ import { getAppBaseUrl } from "@/lib/mail";
 import {
   filterTasksByFolderPermission,
   filterTasksByFolderView,
+  loadMembershipFolderAccess,
 } from "@/lib/folder-access";
+import { DIGEST_TASK_SCAN } from "@/lib/digest-bounds";
 import { isArchived } from "@/lib/archive";
 import {
   addCalendarDays,
@@ -90,21 +92,37 @@ export async function buildWeeklyDigest(
   }
 
   const workspaceIds = memberships.map((m) => m.workspaceId);
+  const accessibleFolderIds = new Set<string>();
+  await Promise.all(
+    memberships.map(async (membership) => {
+      const access = await loadMembershipFolderAccess({
+        workspaceId: membership.workspaceId,
+        membershipId: membership.id,
+        membershipRole: membership.role,
+      });
+      for (const folderId of access.accessibleFolderIds) {
+        accessibleFolderIds.add(folderId);
+      }
+    }),
+  );
 
   const visibleTasks = await filterTasksByFolderView(
     userId,
-    await prisma.task.findMany({
-      where: {
-        workspaceId: { in: workspaceIds },
-        status: { not: "DONE" },
-        deletedAt: null,
-        folder: { archivedAt: null },
-        workspace: { archivedAt: null },
-      },
-      include: { workspace: true },
-      orderBy: [{ dueDate: "asc" }, { name: "asc" }],
-      take: 400,
-    }),
+    accessibleFolderIds.size === 0
+      ? []
+      : await prisma.task.findMany({
+          where: {
+            workspaceId: { in: workspaceIds },
+            folderId: { in: [...accessibleFolderIds] },
+            status: { not: "DONE" },
+            deletedAt: null,
+            folder: { archivedAt: null },
+            workspace: { archivedAt: null },
+          },
+          include: { workspace: true },
+          orderBy: [{ dueDate: "asc" }, { name: "asc" }, { id: "asc" }],
+          take: DIGEST_TASK_SCAN,
+        }),
   );
 
   const reviewTasks = await filterTasksByFolderPermission(

@@ -12,6 +12,18 @@ export function previewTargetIsCurrentMember(opts: {
   return opts.membershipFound && !opts.deletedAt;
 }
 
+/** Preview never shows the previewed member’s private tags. */
+export function previewVisiblePrivateTags<T extends { creatorId: string }>(opts: {
+  tags: T[];
+  adminUserId: string;
+  previewMemberId: string;
+}): T[] {
+  const ownerId = previewPrivateDataUserId(opts.adminUserId);
+  return opts.tags.filter(
+    (tag) => tag.creatorId === ownerId && tag.creatorId !== opts.previewMemberId,
+  );
+}
+
 export function parseFolderPreviewCookie(
   value: string | undefined,
   workspaceId: string,

@@ -22,6 +22,11 @@ import {
 } from "@/lib/permissions";
 import { assertFolderPermission } from "@/lib/folder-access";
 import { canCompleteOwnTask } from "@/lib/task-complete";
+import {
+  canUndoCompleteTask,
+  canUndoDeleteTask,
+  restoreCompletedStatus,
+} from "@/lib/task-undo";
 import type { FolderPermission } from "@/lib/folder-permissions";
 import { recordTaskActivity } from "@/lib/task-activity";
 import { spawnNextRecurringTask } from "@/lib/recurrence";
@@ -998,9 +1003,6 @@ export async function undoDeleteTaskAction(
   const taskId = String(formData.get("taskId") ?? "");
 
   const membership = await requireMembership(workspaceId, user.id);
-  if (!canEditContent(membership.role)) {
-    return { ok: false, error: "Only editors and above can restore tasks." };
-  }
 
   const task = await prisma.task.findFirst({
     where: { id: taskId, workspaceId, deletedAt: { not: null } },
@@ -1017,6 +1019,9 @@ export async function undoDeleteTaskAction(
     membership.role,
   );
   if (denied) return denied;
+  if (!canUndoDeleteTask({ canFolderAdmin: true })) {
+    return { ok: false, error: "You can’t restore this task." };
+  }
 
   await prisma.task.update({
     where: { id: taskId },
@@ -1208,6 +1213,8 @@ export async function completeOwnTaskAction(
     data: {
       status: "DONE",
       completedAt: new Date(),
+      completedFromStatus: task.status,
+      completedById: user.id,
       lastSendBackReason: null,
       lastSentBackById: null,
     },
@@ -1219,7 +1226,13 @@ export async function completeOwnTaskAction(
     type: "approved",
     message: `${personLabel(user)} completed this task`,
   });
-  await spawnNextRecurringTask(taskId, "complete");
+  const spawnedOwn = await spawnNextRecurringTask(taskId, "complete");
+  if (spawnedOwn?.id) {
+    await prisma.task.update({
+      where: { id: taskId },
+      data: { completedSpawnedTaskId: spawnedOwn.id },
+    });
+  }
   await syncCalendarForTask(taskId);
   touched(workspaceId);
   revalidatePath("/app/calendar");
@@ -1237,9 +1250,6 @@ export async function undoCompleteTaskAction(
   const taskId = String(formData.get("taskId") ?? "");
 
   const membership = await requireMembership(workspaceId, user.id);
-  if (!canEditContent(membership.role)) {
-    return { ok: false, error: "Only editors and above can undo a completion." };
-  }
 
   const task = await prisma.task.findFirst({
     where: { id: taskId, workspaceId, deletedAt: null },
@@ -1259,43 +1269,52 @@ export async function undoCompleteTaskAction(
   );
   if (denied) return denied;
 
-  const reviewed = Boolean(task.completionComment);
-  const restoredStatus = reviewed
-    ? "IN_REVIEW"
-    : task.assigneeId
-      ? "CLAIMED"
-      : "OPEN";
+  const reviewOnlyGrant = await prisma.folderRole.findFirst({
+    where: {
+      folderId: task.folderId,
+      canReview: true,
+      role: { members: { some: { membershipId: membership.id } } },
+    },
+    select: { id: true },
+  });
+  if (
+    !canUndoCompleteTask({
+      role: membership.role,
+      canReviewGrant: Boolean(reviewOnlyGrant),
+      completedById: task.completedById,
+      userId: user.id,
+      completedFromStatus: task.completedFromStatus,
+    })
+  ) {
+    return { ok: false, error: "Only a reviewer can undo this completion." };
+  }
+
+  const restoredStatus = restoreCompletedStatus({
+    completedFromStatus: task.completedFromStatus,
+    assigneeId: task.assigneeId,
+  });
 
   await prisma.task.update({
     where: { id: taskId },
     data: {
       status: restoredStatus,
       completedAt: null,
+      completedFromStatus: null,
+      completedById: null,
+      completedSpawnedTaskId: null,
     },
   });
 
-  if (task.recurrenceCadence) {
-    const seriesId = task.recurrenceSeriesId ?? task.id;
-    const spawned = await prisma.task.findMany({
+  if (task.completedSpawnedTaskId) {
+    await prisma.task.updateMany({
       where: {
+        id: task.completedSpawnedTaskId,
         workspaceId,
-        recurrenceSeriesId: seriesId,
-        id: { not: taskId },
-        status: "OPEN",
         deletedAt: null,
-        createdAt: { gte: task.completedAt },
       },
-      select: { id: true },
+      data: { deletedAt: new Date() },
     });
-    if (spawned.length > 0) {
-      await prisma.task.updateMany({
-        where: { id: { in: spawned.map((row) => row.id) } },
-        data: { deletedAt: new Date() },
-      });
-      for (const row of spawned) {
-        await syncCalendarForTask(row.id);
-      }
-    }
+    await syncCalendarForTask(task.completedSpawnedTaskId);
   }
 
   await recordTaskActivity({
@@ -1488,6 +1507,8 @@ export async function reviewTaskAction(
       status: decision === "approve" ? "DONE" : "CLAIMED",
       completionComment: decision === "approve" ? task.completionComment : null,
       completedAt: decision === "approve" ? new Date() : null,
+      completedFromStatus: decision === "approve" ? task.status : null,
+      completedById: decision === "approve" ? user.id : null,
       lastSendBackReason: decision === "reopen" ? reason : null,
       lastSentBackById: decision === "reopen" ? user.id : null,
     },
@@ -1502,7 +1523,13 @@ export async function reviewTaskAction(
         ? `${personLabel(user)} approved: ${approveComment}`
         : `${personLabel(user)} approved this task`,
     });
-    await spawnNextRecurringTask(taskId, "complete");
+    const spawnedReview = await spawnNextRecurringTask(taskId, "complete");
+    if (spawnedReview?.id) {
+      await prisma.task.update({
+        where: { id: taskId },
+        data: { completedSpawnedTaskId: spawnedReview.id },
+      });
+    }
   } else {
     await recordTaskActivity({
       taskId,

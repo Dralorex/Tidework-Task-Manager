@@ -1,30 +1,90 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
+import { e2eDatabaseDecision } from "../../e2e/fixtures/guard";
+
+const SEED_FILES = [
+  "e2e/fixtures/seed-task-delete.ts",
+  "e2e/fixtures/seed-push-member.ts",
+  "e2e/fixtures/seed-calendar.ts",
+  "e2e/fixtures/read-event-date.ts",
+  "e2e/fixtures/cleanup-user.ts",
+];
 
 function read(path: string) {
   return readFileSync(path, "utf8");
 }
 
-describe("e2e seed fixtures", () => {
-  it("refuses unsafe databases, randomizes passwords, and keeps session tokens off stdout", () => {
-    const guard = read("e2e/fixtures/guard.ts");
-    assert.match(guard, /assertSafeE2eDatabase/);
-    assert.match(guard, /non-local, non-test/);
+describe("e2e seed database guard", () => {
+  it("requires both the allow flag and a local or test-looking URL", () => {
+    const local = "postgresql://user:pass@localhost:5432/rowgon";
+    const namedTest = "postgresql://user:pass@db.example.test:5432/rowgon_test";
+    const production = "postgresql://user:pass@ep-cool.neon.tech/neondb";
 
-    for (const file of [
-      "e2e/fixtures/seed-task-delete.ts",
-      "e2e/fixtures/seed-push-member.ts",
-      "e2e/fixtures/seed-calendar.ts",
-    ]) {
+    assert.equal(
+      e2eDatabaseDecision({ url: local, allowFlag: false, nodeEnv: "test" }).ok,
+      false,
+    );
+    assert.equal(
+      e2eDatabaseDecision({ url: local, allowFlag: true, nodeEnv: "production" }).ok,
+      true,
+    );
+    assert.equal(
+      e2eDatabaseDecision({
+        url: namedTest,
+        allowFlag: true,
+        nodeEnv: "production",
+      }).ok,
+      true,
+    );
+    assert.equal(
+      e2eDatabaseDecision({
+        url: namedTest,
+        allowFlag: false,
+        nodeEnv: "test",
+      }).ok,
+      false,
+    );
+    assert.equal(
+      e2eDatabaseDecision({
+        url: production,
+        allowFlag: true,
+        nodeEnv: "test",
+      }).ok,
+      false,
+    );
+    assert.equal(
+      e2eDatabaseDecision({
+        url: production,
+        allowFlag: false,
+        nodeEnv: "test",
+      }).ok,
+      false,
+    );
+    assert.equal(
+      e2eDatabaseDecision({
+        url: "not-a-url",
+        allowFlag: true,
+        nodeEnv: "test",
+      }).ok,
+      false,
+    );
+  });
+
+  it("covers every seed file with the guard, random passwords, and failure cleanup", () => {
+    for (const file of SEED_FILES) {
       const src = read(file);
       assert.match(src, /assertSafeE2eDatabase/);
-      assert.match(src, /randomFixturePassword/);
-      assert.doesNotMatch(src, /password123/);
-      const stdout = src.slice(src.indexOf("process.stdout.write"));
-      assert.doesNotMatch(stdout, /cookieValue/);
-      assert.doesNotMatch(stdout, /token/);
-      assert.match(src, /writeFixtureAuth/);
+      assert.match(src, /finally/);
+      if (file.includes("seed-")) {
+        assert.match(src, /randomFixturePassword/);
+        assert.doesNotMatch(src, /password123/);
+        const stdout = src.slice(src.indexOf("process.stdout.write"));
+        assert.doesNotMatch(stdout, /cookieValue/);
+        assert.doesNotMatch(stdout, /token/);
+        assert.match(src, /writeFixtureAuth/);
+        assert.match(src, /if \(!seeded && userId\)/);
+      }
     }
   });
 });

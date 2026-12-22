@@ -15,16 +15,19 @@ async function main() {
     adapter: new PrismaNeon({ connectionString: assertSafeE2eDatabase() }),
   });
 
-  const row = await prisma.personalCalendarEvent.findUnique({
-    where: { id: recordId },
-  });
-  await prisma.$disconnect();
+  try {
+    const row = await prisma.personalCalendarEvent.findUnique({
+      where: { id: recordId },
+    });
 
-  process.stdout.write(
-    JSON.stringify({
-      day: row ? format(row.date, "yyyy-MM-dd") : null,
-    }),
-  );
+    process.stdout.write(
+      JSON.stringify({
+        day: row ? format(row.date, "yyyy-MM-dd") : null,
+      }),
+    );
+  } finally {
+    await prisma.$disconnect();
+  }
 }
 
 main().catch((err) => {

@@ -1,0 +1,25 @@
+name: Test
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+      - run: npm ci
+      - run: npx tsc --noEmit
+      - name: Unit tests
+        run: npx tsx --test $(ls src/lib/*.test.ts | grep -v push-key-gate.test.ts)
+      - name: Push key gate tests
+        run: node --conditions=react-server --import tsx --test src/lib/push-key-gate.test.ts

@@ -465,6 +465,11 @@ model Task {
   completionComment String?
   /** Set when status becomes DONE; cleared if sent back. */
   completedAt       DateTime?
+  /** Status immediately before this completion, used to restore on undo. */
+  completedFromStatus TaskStatus?
+  completedById     String?
+  /** Recurring instance spawned by this completion, deleted if undo succeeds. */
+  completedSpawnedTaskId String?
   claimedAt         DateTime?
   lastUnclaimReason String?
   lastUnclaimWorkNote String?

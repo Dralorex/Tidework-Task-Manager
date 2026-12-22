@@ -1,6 +1,9 @@
 import type { Role, TaskStatus } from "@/generated/prisma/client";
 import { canViewArchived, type ArchiveFields } from "@/lib/archive";
-import { taskVisibleOnCalendar } from "@/lib/calendar-task-display";
+import {
+  taskInPersonalCalendarScope,
+  taskVisibleOnCalendar,
+} from "@/lib/calendar-task-display";
 import { prisma } from "@/lib/db";
 import {
   buildFolderVisibility,
@@ -15,6 +18,7 @@ export {
   calendarTaskHref,
   calendarTaskSourceLabel,
   canMoveCalendarTask,
+  taskInPersonalCalendarScope,
   taskVisibleOnCalendar,
 } from "@/lib/calendar-task-display";
 
@@ -41,6 +45,7 @@ export async function loadCalendarTasks(opts: {
     workspace: ArchiveFields;
   }[];
   workspaceIds: string[];
+  scope?: "personal" | "workspace";
 }): Promise<CalendarTaskSource[]> {
   const membershipByWorkspace = new Map(
     opts.memberships.map((membership) => [membership.workspaceId, membership]),
@@ -114,6 +119,15 @@ export async function loadCalendarTasks(opts: {
       !taskVisibleOnCalendar({
         folderId: task.folderId,
         accessibleFolderIds: accessible,
+      })
+    ) {
+      return [];
+    }
+    if (
+      opts.scope !== "workspace" &&
+      !taskInPersonalCalendarScope({
+        assigneeId: task.assigneeId,
+        userId: opts.userId,
       })
     ) {
       return [];

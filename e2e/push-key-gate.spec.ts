@@ -6,7 +6,7 @@ function runTsx(script: string, args: string[] = []) {
   return execFileSync("npx", ["tsx", script, ...args], {
     cwd: process.cwd(),
     encoding: "utf8",
-    env: { ...process.env },
+    env: { ...process.env, E2E_ALLOW_TEST_DB: "1" },
   }).trim();
 }
 
@@ -19,7 +19,6 @@ test.describe("push key repair gate", () => {
   test("a normal user cannot see the repair form or change keys", async ({
     page,
     context,
-    request,
   }) => {
     const fixture = JSON.parse(runTsx("e2e/fixtures/seed-push-member.ts")) as {
       userId: string;
@@ -39,7 +38,7 @@ test.describe("push key repair gate", () => {
       await expect(page.getByLabel("Private key")).toHaveCount(0);
       await expect(page.getByRole("button", { name: "Rotate to a fresh pair" })).toHaveCount(0);
 
-      const denied = await request.post("/api/push/vapid-repair", {
+      const denied = await context.request.post("/api/push/vapid-repair", {
         data: { rotate: true },
       });
       expect(denied.status()).toBe(403);

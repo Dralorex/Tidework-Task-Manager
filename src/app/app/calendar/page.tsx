@@ -135,6 +135,7 @@ export default async function CalendarPage({
       userId: user.id,
       memberships,
       workspaceIds: taskWorkspaceIds,
+      scope,
     }),
     scope === "personal" && user.showBirthdaysOnCalendar
       ? prisma.birthdayShare.findMany({

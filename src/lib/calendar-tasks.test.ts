@@ -5,6 +5,7 @@ import {
   calendarTaskDayKey,
   calendarTaskHref,
   calendarTaskSourceLabel,
+  taskInPersonalCalendarScope,
   taskVisibleOnCalendar,
 } from "./calendar-task-display";
 
@@ -44,6 +45,21 @@ describe("calendar tasks", () => {
         folderId: "secret",
         accessibleFolderIds: accessible,
       }),
+      false,
+    );
+  });
+
+  it("keeps personal calendar tasks to the viewer's claimed or assigned work", () => {
+    assert.equal(
+      taskInPersonalCalendarScope({ assigneeId: "me", userId: "me" }),
+      true,
+    );
+    assert.equal(
+      taskInPersonalCalendarScope({ assigneeId: "other", userId: "me" }),
+      false,
+    );
+    assert.equal(
+      taskInPersonalCalendarScope({ assigneeId: null, userId: "me" }),
       false,
     );
   });

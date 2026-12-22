@@ -14,3 +14,27 @@ export function taskDiscussionUnread(opts: {
 export function normalizeTaskComment(raw: string) {
   return raw.replace(/\r\n/g, "\n").trim();
 }
+
+export const TASK_COMMENT_PAGE_SIZE = 100;
+export const WORKSPACE_TASK_TAKE = 500;
+export const WORKSPACE_DISCUSSION_TAKE = 2000;
+
+/** Newest-first page; the extra row means older comments are still reachable. */
+export function pageTaskCommentsNewestFirst<T>(
+  commentsNewestFirst: T[],
+  pageSize = TASK_COMMENT_PAGE_SIZE,
+) {
+  return {
+    page: commentsNewestFirst.slice(0, pageSize),
+    hasMore: commentsNewestFirst.length > pageSize,
+  };
+}
+
+export function showingFirstNotice(
+  shown: number,
+  truncated: boolean,
+  noun: string,
+) {
+  if (!truncated) return null;
+  return `Showing first ${shown} ${noun}.`;
+}

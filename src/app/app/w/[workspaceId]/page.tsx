@@ -63,7 +63,12 @@ import { utcStartOfDay, zonedDayKey } from "@/lib/calendar-date";
 import { resolveUserTimeZone } from "@/lib/user-timezone";
 import { personLabel } from "@/lib/utils";
 import { searchTaskRelevance } from "@/lib/task-search";
-import { taskDiscussionUnread } from "@/lib/task-discussion";
+import {
+  showingFirstNotice,
+  taskDiscussionUnread,
+  WORKSPACE_DISCUSSION_TAKE,
+  WORKSPACE_TASK_TAKE,
+} from "@/lib/task-discussion";
 import { parseTagNames } from "@/lib/tags";
 import { TagFilterField } from "@/app/components/tag-filter-field";
 import { WorkspacePulseStrip } from "@/app/components/workspace-pulse-strip";
@@ -389,6 +394,11 @@ export default async function WorkspacePage({
           ? [currentFolder.id]
           : [];
 
+  const taskOrderBy = [
+    { dueDate: "asc" as const },
+    { createdAt: "asc" as const },
+    { id: "asc" as const },
+  ];
   let tasks =
     inbox === "mine"
       ? await prisma.task.findMany({
@@ -400,7 +410,8 @@ export default async function WorkspacePage({
             ...inboxFolderFilter,
           },
           include: taskInclude,
-          take: 500,
+          orderBy: taskOrderBy,
+          take: WORKSPACE_TASK_TAKE,
         })
       : inbox === "review"
         ? await prisma.task.findMany({
@@ -411,7 +422,8 @@ export default async function WorkspacePage({
               ...inboxFolderFilter,
             },
             include: taskInclude,
-            take: 500,
+            orderBy: taskOrderBy,
+            take: WORKSPACE_TASK_TAKE,
           })
         : taskFolderIds.length === 0
           ? []
@@ -422,8 +434,10 @@ export default async function WorkspacePage({
                 deletedAt: null,
               },
               include: taskInclude,
-              take: 500,
+              orderBy: taskOrderBy,
+              take: WORKSPACE_TASK_TAKE,
             });
+  const tasksTruncated = tasks.length === WORKSPACE_TASK_TAKE;
 
   const [publicTagsInScope, privateTagsForUser] = await Promise.all([
     tagScopeFolderIds.length === 0
@@ -463,8 +477,8 @@ export default async function WorkspacePage({
       : await Promise.all([
           prisma.taskComment.findMany({
             where: { taskId: { in: discussionTaskIds }, deletedAt: null },
-            orderBy: { createdAt: "desc" },
-            take: 2000,
+            orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+            take: WORKSPACE_DISCUSSION_TAKE,
             select: {
               taskId: true,
               authorId: true,
@@ -479,6 +493,7 @@ export default async function WorkspacePage({
           }),
         ]);
   const readAtByTask = new Map(discussionReads.map((row) => [row.taskId, row.lastReadAt]));
+  const discussionTruncated = discussionComments.length === WORKSPACE_DISCUSSION_TAKE;
   const commentsByTask = new Map<string, typeof discussionComments>();
   for (const comment of discussionComments) {
     const list = commentsByTask.get(comment.taskId) ?? [];
@@ -1107,7 +1122,8 @@ export default async function WorkspacePage({
                   id: folder.id,
                   name: folder.name,
                   parentId: folder.parentId,
-                  restricted: folder.requiredRoles.length > 0,
+                  restricted:
+                    folder.requiredRoles.length > 0 || folder.hideFromUnauthorized,
                 }))}
                 grants={activeFolders.flatMap((folder) =>
                   folder.requiredRoles.map((grant) => ({
@@ -1244,6 +1260,25 @@ export default async function WorkspacePage({
                 </div>
               </div>
               <p className="text-sm text-[#0A3D45]/60">{sectionDescription}</p>
+              {showingFirstNotice(WORKSPACE_TASK_TAKE, tasksTruncated, "tasks") ? (
+                <p className="mt-2 text-xs text-[#0A3D45]/60">
+                  {showingFirstNotice(WORKSPACE_TASK_TAKE, tasksTruncated, "tasks")}
+                </p>
+              ) : null}
+              {showingFirstNotice(
+                WORKSPACE_DISCUSSION_TAKE,
+                discussionTruncated,
+                "comments",
+              ) ? (
+                <p className="mt-1 text-xs text-[#0A3D45]/60">
+                  {showingFirstNotice(
+                    WORKSPACE_DISCUSSION_TAKE,
+                    discussionTruncated,
+                    "comments",
+                  )}
+                  {q ? " Search uses those comments." : ""}
+                </p>
+              ) : null}
 
               {!inbox &&
               canArchive &&
@@ -1267,7 +1302,8 @@ export default async function WorkspacePage({
                     id: f.id,
                     name: f.name,
                     locked: f.locked,
-                    restricted: f.requiredRoleIds.length > 0,
+                    restricted:
+                      f.requiredRoleIds.length > 0 || f.hideFromUnauthorized,
                     done: folderDoneCounts.get(f.id) ?? 0,
                     total: folderTotalCounts.get(f.id) ?? 0,
                     unclaimed: folderCounts.get(f.id) ?? 0,

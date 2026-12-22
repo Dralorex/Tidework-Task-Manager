@@ -19,6 +19,7 @@ function runTsx(script: string, args: string[] = []): string {
       encoding: "utf8",
       env: {
         ...process.env,
+        E2E_ALLOW_TEST_DB: "1",
       },
     },
   ).trim();

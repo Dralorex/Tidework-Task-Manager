@@ -20,7 +20,7 @@ function runTsx(script: string, args: string[] = []) {
   return execFileSync("npx", ["tsx", script, ...args], {
     cwd: process.cwd(),
     encoding: "utf8",
-    env: { ...process.env },
+    env: { ...process.env, E2E_ALLOW_TEST_DB: "1" },
   }).trim();
 }
 

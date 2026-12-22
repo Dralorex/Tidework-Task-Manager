@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useTransition } from "react";
+import { loadOlderTaskCommentsAction } from "@/app/actions/task-detail";
 import {
   deleteTaskCommentAction,
   editTaskCommentAction,
@@ -23,19 +24,46 @@ export function TaskDiscussion({
   userId,
   canModerate,
   comments,
+  hasMoreComments = false,
+  olderCursor = null,
   onChanged,
+  onCommentsChange,
 }: {
   taskId: string;
   userId: string;
   canModerate: boolean;
   comments: TaskCommentView[];
+  hasMoreComments?: boolean;
+  olderCursor?: { createdAt: string; id: string } | null;
   onChanged: () => void;
+  onCommentsChange?: (next: {
+    comments: TaskCommentView[];
+    hasMoreComments: boolean;
+    olderCursor: { createdAt: string; id: string } | null;
+  }) => void;
 }) {
   const [body, setBody] = useState("");
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editBody, setEditBody] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [pending, startTransition] = useTransition();
+
+  function loadOlder() {
+    if (!olderCursor) return;
+    setError(null);
+    startTransition(async () => {
+      const result = await loadOlderTaskCommentsAction(taskId, olderCursor);
+      if (!result.ok) {
+        setError(result.error);
+        return;
+      }
+      onCommentsChange?.({
+        comments: [...comments, ...result.comments],
+        hasMoreComments: result.hasMoreComments,
+        olderCursor: result.olderCursor,
+      });
+    });
+  }
 
   function post() {
     setError(null);
@@ -167,6 +195,16 @@ export function TaskDiscussion({
           })
         )}
       </ul>
+      {hasMoreComments ? (
+        <button
+          type="button"
+          className="mt-2 text-xs font-semibold text-[#0A3D45]/70 underline-offset-2 hover:underline"
+          disabled={pending}
+          onClick={loadOlder}
+        >
+          Load older comments
+        </button>
+      ) : null}
       <div className="mt-3 space-y-2">
         <textarea
           value={body}

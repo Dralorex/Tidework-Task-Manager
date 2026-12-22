@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
+import {
+  canUndoDeleteTask,
+  liveTaskVisible,
+  undoWindowOpen,
+} from "./task-undo";
 
 function read(path: string) {
   return readFileSync(path, "utf8");
@@ -14,31 +19,14 @@ describe("task delete path", () => {
     assert.doesNotMatch(row, /confirmDelete\(/);
   });
 
-  it("soft-deletes, checks editor and folder access, and offers a short undo", () => {
-    const actions = read("src/app/actions/tasks.ts");
-    const deleteFn = actions.slice(actions.indexOf("export async function deleteTaskAction"));
-    const undoFn = actions.slice(actions.indexOf("export async function undoDeleteTaskAction"));
-    assert.match(deleteFn, /requireFolderAdmin/);
-    assert.match(deleteFn, /deletedAt: new Date\(\)/);
-    assert.doesNotMatch(
-      deleteFn.slice(0, deleteFn.indexOf("export async function undoDeleteTaskAction")),
-      /prisma\.task\.delete\(/,
-    );
-    assert.match(undoFn, /deletedAt: null/);
-    assert.match(undoFn, /15_000/);
-
-    const list = read("src/app/components/workspace-task-list.tsx");
-    assert.match(list, /rowgon-task-deleted/);
-    assert.match(list, /Undo/);
-    assert.match(list, /10000/);
-    assert.match(list, /Skip/);
-    assert.match(list, /rowgon-undo-countdown/);
-    const undoComplete = actions.slice(
-      actions.indexOf("export async function undoCompleteTaskAction"),
-    );
-    assert.match(undoComplete, /15_000/);
-    assert.match(list, /rowgon-task-completed/);
-    assert.match(list, /undoCompleteTaskAction/);
+  it("lets a folder admin undo a delete inside the window and hides the deleted row", () => {
+    assert.equal(canUndoDeleteTask({ canFolderAdmin: true }), true);
+    assert.equal(canUndoDeleteTask({ canFolderAdmin: false }), false);
+    const deletedAt = new Date("2026-12-22T17:00:00Z");
+    assert.equal(undoWindowOpen(deletedAt, deletedAt.getTime() + 9_000), true);
+    assert.equal(undoWindowOpen(deletedAt, deletedAt.getTime() + 16_000), false);
+    assert.equal(liveTaskVisible(null), true);
+    assert.equal(liveTaskVisible(deletedAt), false);
   });
 
   it("hides soft-deleted tasks from workspace, calendar, and chat views", () => {

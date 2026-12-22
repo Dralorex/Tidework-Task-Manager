@@ -95,10 +95,67 @@ export function toFolderAccessRow(folder: {
   };
 }
 
-/** Empty grants (or explicit All) → open to everyone. */
-export function folderIsOpen(folder: Pick<FolderAccessRow, "grants" | "requiredRoleIds">) {
-  if (folder.grants) return folder.grants.length === 0;
-  return folder.requiredRoleIds.length === 0;
+/**
+ * Empty grants are open only when the folder is not marked restricted.
+ * Revoking the last grant keeps hideFromUnauthorized so the folder stays closed.
+ */
+export function folderIsOpen(
+  folder: Pick<FolderAccessRow, "grants" | "requiredRoleIds"> & {
+    hideFromUnauthorized?: boolean;
+  },
+) {
+  const empty = folder.grants
+    ? folder.grants.length === 0
+    : folder.requiredRoleIds.length === 0;
+  if (!empty) return false;
+  return folder.hideFromUnauthorized !== true;
+}
+
+export function folderIsRestricted(
+  folder: Pick<FolderAccessRow, "grants" | "requiredRoleIds"> & {
+    hideFromUnauthorized?: boolean;
+  },
+) {
+  return !folderIsOpen(folder);
+}
+
+export function folderBelongsToWorkspace(
+  folder: { workspaceId: string } | null | undefined,
+  workspaceId: string,
+) {
+  return Boolean(folder && folder.workspaceId === workspaceId);
+}
+
+export type FolderGrantFlags = {
+  canView: boolean;
+  canClaim: boolean;
+  canReview: boolean;
+  canAdmin: boolean;
+};
+
+/** After a grant edit, decide whether the folder stays restricted. */
+export function planFolderGrantWrite(opts: {
+  grants: Map<string, FolderGrantFlags>;
+  allOpen: boolean;
+}): {
+  open: boolean;
+  hideFromUnauthorized: boolean;
+  grants: Array<FolderGrantFlags & { roleId: string }>;
+} {
+  if (opts.grants.size === 0) {
+    return { open: false, hideFromUnauthorized: true, grants: [] };
+  }
+  if (opts.allOpen) {
+    return { open: true, hideFromUnauthorized: false, grants: [] };
+  }
+  return {
+    open: false,
+    hideFromUnauthorized: true,
+    grants: [...opts.grants.entries()].map(([roleId, grant]) => ({
+      roleId,
+      ...grant,
+    })),
+  };
 }
 
 function grantsOf(folder: FolderAccessRow): FolderGrant[] {

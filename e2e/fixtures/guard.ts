@@ -5,29 +5,55 @@ import { getDatabaseUrl } from "../../src/lib/db-url";
 
 const AUTH_DIR = join(process.cwd(), "e2e", ".auth");
 
+const PRODUCTION_HOST =
+  /(^|\.)neon\.tech$|(^|\.)neon\.build$|(^|\.)supabase\.co$|(^|\.)amazonaws\.com$|(^|\.)vercel-storage\.com$|(^|\.)railway\.app$|(^|\.)render\.com$|(^|\.)planetscale\.com$/i;
+
 export function randomFixturePassword() {
   return randomBytes(18).toString("base64url");
 }
 
-export function assertSafeE2eDatabase() {
-  const url = getDatabaseUrl();
+export function e2eDatabaseDecision(opts: {
+  url: string;
+  allowFlag: boolean;
+  nodeEnv?: string;
+}): { ok: true } | { ok: false; reason: string } {
   let parsed: URL;
   try {
-    parsed = new URL(url);
+    parsed = new URL(opts.url);
   } catch {
-    throw new Error("E2E fixtures need a valid database URL.");
+    return { ok: false, reason: "E2E fixtures need a valid database URL." };
   }
   const host = parsed.hostname.toLowerCase();
-  const dbName = parsed.pathname.replace(/^\//, "").toLowerCase();
+  const dbName = parsed.pathname.replace(/^\//, "").split("?")[0].toLowerCase();
   const local = host === "localhost" || host === "127.0.0.1" || host === "::1";
   const namedTest = /(^|[_-])test([_-]|$)/.test(dbName) || dbName.endsWith("test");
-  const flagged =
-    process.env.E2E_ALLOW_TEST_DB === "1" || process.env.NODE_ENV === "test";
-  if (!local && !namedTest && !flagged) {
-    throw new Error(
-      "E2E seed fixtures refuse non-local, non-test databases. Use localhost or a database whose name includes test.",
-    );
+  const productionLooking = PRODUCTION_HOST.test(host) && !namedTest;
+  if (productionLooking) {
+    return {
+      ok: false,
+      reason: "E2E seed fixtures refuse production-looking database hosts.",
+    };
   }
+  const looksSafe = local || namedTest;
+  if (!opts.allowFlag || !looksSafe) {
+    return {
+      ok: false,
+      reason:
+        "E2E seed fixtures need E2E_ALLOW_TEST_DB=1 and a local or test-named database.",
+    };
+  }
+  void opts.nodeEnv;
+  return { ok: true };
+}
+
+export function assertSafeE2eDatabase() {
+  const url = getDatabaseUrl();
+  const decision = e2eDatabaseDecision({
+    url,
+    allowFlag: process.env.E2E_ALLOW_TEST_DB === "1",
+    nodeEnv: process.env.NODE_ENV,
+  });
+  if (!decision.ok) throw new Error(decision.reason);
   return url;
 }
 

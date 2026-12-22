@@ -20,7 +20,15 @@ import { RoleActivityNotices } from "@/app/components/role-activity-notices";
 import { WeeklyDigestPanel } from "@/app/components/weekly-digest-panel";
 import { requireUser } from "@/lib/auth";
 import { prisma } from "@/lib/db";
-import { getRoleActivityUnread, viewerCanSeeFolder } from "@/lib/folder-access";
+import {
+  getRoleActivityUnread,
+  loadMembershipFolderAccess,
+} from "@/lib/folder-access";
+import {
+  HIDDEN_TASK_NOTIFICATION_BODY,
+  HIDDEN_TASK_NOTIFICATION_TITLE,
+  notificationShowsTaskCopy,
+} from "@/lib/notification-task-copy";
 import { resolveUserTimeZone } from "@/lib/user-timezone";
 import { buildWeeklyDigest } from "@/lib/weekly-digest";
 
@@ -114,32 +122,71 @@ export default async function NotificationsPage() {
     orderBy: { createdAt: "desc" },
     take: 50,
   });
+  const notificationMetas = notificationRows.map((notification) =>
+    parseMeta(notification.meta),
+  );
+  const taskIds = [
+    ...new Set(
+      notificationMetas
+        .map((meta) => meta.taskId)
+        .filter((id): id is string => Boolean(id)),
+    ),
+  ];
+  const tasksForAlerts =
+    taskIds.length === 0
+      ? []
+      : await prisma.task.findMany({
+          where: { id: { in: taskIds } },
+          select: {
+            id: true,
+            workspaceId: true,
+            folderId: true,
+            deletedAt: true,
+          },
+        });
+  const taskById = new Map(tasksForAlerts.map((task) => [task.id, task]));
+  const workspaceIdsForAlerts = [
+    ...new Set(tasksForAlerts.map((task) => task.workspaceId)),
+  ];
+  const membershipsForAlerts =
+    workspaceIdsForAlerts.length === 0
+      ? []
+      : await prisma.membership.findMany({
+          where: {
+            userId: user.id,
+            workspaceId: { in: workspaceIdsForAlerts },
+          },
+          select: { id: true, workspaceId: true, role: true },
+        });
+  const accessibleByWorkspace = new Map<string, Set<string>>();
+  await Promise.all(
+    membershipsForAlerts.map(async (membership) => {
+      const access = await loadMembershipFolderAccess({
+        workspaceId: membership.workspaceId,
+        membershipId: membership.id,
+        membershipRole: membership.role,
+      });
+      accessibleByWorkspace.set(
+        membership.workspaceId,
+        access.accessibleFolderIds,
+      );
+    }),
+  );
+  const showTaskCopyByNotification = new Map<string, boolean>();
   const notifications: typeof notificationRows = [];
-  for (const notification of notificationRows) {
-    const meta = parseMeta(notification.meta);
-    if (meta.workspaceId && meta.folderId) {
-      const allowed = await viewerCanSeeFolder({
-        userId: user.id,
-        workspaceId: meta.workspaceId,
-        folderId: meta.folderId,
-      });
-      if (!allowed) continue;
-    } else if (meta.taskId) {
-      const task = await prisma.task.findFirst({
-        where: { id: meta.taskId, deletedAt: null },
-        select: { workspaceId: true, folderId: true },
-      });
-      if (
-        task &&
-        !(await viewerCanSeeFolder({
-          userId: user.id,
-          workspaceId: task.workspaceId,
-          folderId: task.folderId,
-        }))
-      ) {
-        continue;
-      }
-    }
+  for (const [index, notification] of notificationRows.entries()) {
+    const meta = notificationMetas[index] ?? {};
+    const task = meta.taskId ? (taskById.get(meta.taskId) ?? null) : null;
+    const canSeeFolder = Boolean(
+      task &&
+        accessibleByWorkspace.get(task.workspaceId)?.has(task.folderId),
+    );
+    const showCopy = notificationShowsTaskCopy({
+      taskId: meta.taskId,
+      task,
+      canSeeFolder,
+    });
+    showTaskCopyByNotification.set(notification.id, showCopy);
     notifications.push(notification);
   }
 
@@ -365,19 +412,30 @@ export default async function NotificationsPage() {
                   pendingWorkspaceBirthdayRequestIds.has(meta.requestId),
               );
 
-            const deepLink =
-              n.type === "CHAT_MESSAGE" && meta.groupId
+            const showTaskCopy = showTaskCopyByNotification.get(n.id) !== false;
+            const liveTask = meta.taskId ? taskById.get(meta.taskId) : undefined;
+            const deepLink = !showTaskCopy
+              ? null
+              : n.type === "CHAT_MESSAGE" && meta.groupId
                 ? `/app/chat?group=${meta.groupId}`
                 : n.type === "DEADLINE_SOON" && meta.workspaceId
                   ? `/app/w/${meta.workspaceId}?${[
-                      meta.folderId ? `folder=${meta.folderId}` : "",
+                      liveTask?.folderId
+                        ? `folder=${liveTask.folderId}`
+                        : meta.folderId
+                          ? `folder=${meta.folderId}`
+                          : "",
                       meta.taskId ? `task=${meta.taskId}` : "",
                     ]
                       .filter(Boolean)
                       .join("&")}`
                   : n.type === "TASK_MENTION" && meta.workspaceId
                     ? `/app/w/${meta.workspaceId}?${[
-                        meta.folderId ? `folder=${meta.folderId}` : "",
+                        liveTask?.folderId
+                          ? `folder=${liveTask.folderId}`
+                          : meta.folderId
+                            ? `folder=${meta.folderId}`
+                            : "",
                         meta.taskId ? `task=${meta.taskId}` : "",
                       ]
                         .filter(Boolean)
@@ -404,8 +462,12 @@ export default async function NotificationsPage() {
                         </span>
                       ) : null}
                     </div>
-                    <p className="mt-2 font-semibold text-[#0A3D45]">{n.title}</p>
-                    <p className="mt-1 text-sm text-[#0A3D45]/75">{n.body}</p>
+                    <p className="mt-2 font-semibold text-[#0A3D45]">
+                      {showTaskCopy ? n.title : HIDDEN_TASK_NOTIFICATION_TITLE}
+                    </p>
+                    <p className="mt-1 text-sm text-[#0A3D45]/75">
+                      {showTaskCopy ? n.body : HIDDEN_TASK_NOTIFICATION_BODY}
+                    </p>
                     <p className="mt-2 text-xs text-[#0A3D45]/50">
                       <LocalTime
                         value={n.createdAt.toISOString()}

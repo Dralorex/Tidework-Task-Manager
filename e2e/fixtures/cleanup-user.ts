@@ -12,9 +12,13 @@ async function main() {
   const prisma = new PrismaClient({
     adapter: new PrismaNeon({ connectionString: assertSafeE2eDatabase() }),
   });
-  await prisma.workspace.deleteMany({ where: { ownerId: userId } });
-  await prisma.user.deleteMany({ where: { id: userId } });
-  await prisma.$disconnect();
+  try {
+    await prisma.personalCalendarEvent.deleteMany({ where: { userId } });
+    await prisma.workspace.deleteMany({ where: { ownerId: userId } });
+    await prisma.user.deleteMany({ where: { id: userId } });
+  } finally {
+    await prisma.$disconnect();
+  }
 }
 
 main().catch((err) => {

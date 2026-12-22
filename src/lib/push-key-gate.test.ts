@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 import { isPlatformAdmin } from "./platform-admin";
+import { pushKeyWriteDenied } from "./web-push-admin";
 
 function read(path: string) {
   return readFileSync(path, "utf8");
@@ -26,6 +27,21 @@ describe("push key admin gate", () => {
     assert.match(page, /initialPublicKey=\{canRepairKeys \? \(vapid\.publicKey \?\? ""\) : ""\}/);
     assert.match(ui, /canRepairKeys \? \(/);
     assert.match(ui, /Repair push keys/);
+  });
+
+  it("returns 403 for a signed-in non-admin and 401 when signed out", () => {
+    assert.deepEqual(
+      pushKeyWriteDenied({ username: "new_user", platformRole: "member" }),
+      { status: 403, error: "Only a site admin can change push keys." },
+    );
+    assert.deepEqual(pushKeyWriteDenied(null), {
+      status: 401,
+      error: "Sign in required.",
+    });
+    assert.equal(
+      pushKeyWriteDenied({ username: "site_admin", platformRole: "admin" }),
+      null,
+    );
   });
 
   it("rejects a non-admin save on the server action and the repair endpoint", () => {

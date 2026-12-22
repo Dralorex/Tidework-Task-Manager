@@ -1,0 +1,54 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import { notificationShowsTaskCopy } from "./notification-task-copy";
+
+describe("notification task copy", () => {
+  it("hides title and body when folder access fails even if meta has a folder id", () => {
+    assert.equal(
+      notificationShowsTaskCopy({
+        taskId: "task-1",
+        task: { deletedAt: null, folderId: "secret" },
+        canSeeFolder: false,
+      }),
+      false,
+    );
+  });
+
+  it("hides title and body when the task was deleted", () => {
+    assert.equal(
+      notificationShowsTaskCopy({
+        taskId: "task-1",
+        task: { deletedAt: new Date(), folderId: "open" },
+        canSeeFolder: true,
+      }),
+      false,
+    );
+    assert.equal(
+      notificationShowsTaskCopy({
+        taskId: "task-1",
+        task: null,
+        canSeeFolder: true,
+      }),
+      false,
+    );
+  });
+
+  it("keeps copy for a visible live task and for alerts without a task", () => {
+    assert.equal(
+      notificationShowsTaskCopy({
+        taskId: "task-1",
+        task: { deletedAt: null, folderId: "open" },
+        canSeeFolder: true,
+      }),
+      true,
+    );
+    assert.equal(
+      notificationShowsTaskCopy({
+        taskId: null,
+        task: null,
+        canSeeFolder: false,
+      }),
+      true,
+    );
+  });
+});

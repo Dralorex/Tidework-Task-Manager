@@ -1,10 +1,10 @@
 "use client";
 
 export default function ForgotPasswordError({
-  retry,
+  reset,
 }: {
   error: Error & { digest?: string };
-  retry: () => void;
+  reset: () => void;
 }) {
   return (
     <main className="tide-wave-bg flex min-h-screen items-center justify-center px-4 py-12">
@@ -18,7 +18,7 @@ export default function ForgotPasswordError({
         <button
           type="button"
           className="tide-btn-primary mt-6"
-          onClick={() => retry()}
+          onClick={() => reset()}
         >
           Try again
         </button>
