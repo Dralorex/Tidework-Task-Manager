@@ -8,7 +8,10 @@ import {
   setFolderRolePermissionsAction,
   setWorkspaceRoleHideFoldersAction,
 } from "@/app/actions/roles";
-import { OPEN_FOLDER_GRANT } from "@/lib/folder-permissions";
+import {
+  OPEN_FOLDER_GRANT,
+  planMatrixGrantChange,
+} from "@/lib/folder-permissions";
 import { ChatSidebarSection } from "@/app/components/chat-sidebar-section";
 import { blinkRing } from "@/app/components/onboarding-prompt";
 import { useWorkspaceOnboarding } from "@/app/components/workspace-onboarding-context";
@@ -150,7 +153,7 @@ export function WorkspaceRolesPanel({
 
   function saveGrant(
     roleId: string,
-    folderId: string,
+    folder: MatrixFolder,
     next: {
       canView: boolean;
       canClaim: boolean;
@@ -158,16 +161,48 @@ export function WorkspaceRolesPanel({
       canAdmin: boolean;
     },
   ) {
+    const existingGrants = new Map(
+      grants
+        .filter((grant) => grant.folderId === folder.id)
+        .map((grant) => [
+          grant.roleId,
+          {
+            canView: grant.canView,
+            canClaim: grant.canClaim,
+            canReview: grant.canReview,
+            canAdmin: grant.canAdmin,
+          },
+        ]),
+    );
+    const planned = planMatrixGrantChange({
+      roleIds: roles.map((role) => role.id),
+      existingGrants,
+      folderOpen: !folder.restricted,
+      roleId,
+      next,
+    });
+    let confirmRestrict = false;
+    if (planned.losingRoleIds.length > 0) {
+      const names = planned.losingRoleIds
+        .map((id) => roles.find((role) => role.id === id)?.name ?? id)
+        .join(", ");
+      const confirmed = window.confirm(
+        `This restricts ${folder.name}. ${names} will lose access.`,
+      );
+      if (!confirmed) return;
+      confirmRestrict = true;
+    }
     setError(null);
     startTransition(async () => {
       const fd = new FormData();
       fd.set("workspaceId", workspaceId);
-      fd.set("folderId", folderId);
+      fd.set("folderId", folder.id);
       fd.set("roleId", roleId);
       fd.set("canView", next.canView ? "1" : "0");
       fd.set("canClaim", next.canClaim ? "1" : "0");
       fd.set("canReview", next.canReview ? "1" : "0");
       fd.set("canAdmin", next.canAdmin ? "1" : "0");
+      if (confirmRestrict) fd.set("confirmRestrict", "1");
       const result = await setFolderRolePermissionsAction(null, fd);
       if (result && !result.ok) {
         setError(result.error);
@@ -290,6 +325,11 @@ export function WorkspaceRolesPanel({
                               title={folder.name}
                             >
                               {folder.name}
+                              {!folder.restricted ? (
+                                <span className="mt-0.5 block text-[10px] font-normal text-[color:var(--tide-deep)]/50">
+                                  Open to everyone
+                                </span>
+                              ) : null}
                             </td>
                             {(
                               [
@@ -320,7 +360,7 @@ export function WorkspaceRolesPanel({
                                       next.canAdmin = false;
                                     }
                                     if (key !== "canView" && on) next.canView = true;
-                                    saveGrant(role.id, folder.id, next);
+                                    saveGrant(role.id, folder, next);
                                   }}
                                 />
                               </td>

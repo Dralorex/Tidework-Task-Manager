@@ -325,7 +325,9 @@ describe("folder role permissions", () => {
     assert.match(roleActions, /workspaceAdmin/);
     assert.match(roleActions, /alwaysAccessible: workspaceAdmin/);
     assert.match(roleActions, /hideFromUnauthorized: workspaceAdmin/);
-    assert.match(roleActions, /unchanged && !folder\.hideFromUnauthorized/);
+    assert.match(roleActions, /planMatrixGrantChange/);
+    assert.match(roleActions, /confirmRestrict/);
+    assert.match(roleActions, /restrictedZeroRolesSaveError/);
     assert.match(roleActions, /permission: "admin"/);
 
     const roles = read("src/app/components/workspace-roles-panel.tsx");

@@ -1,0 +1,336 @@
+import assert from "node:assert/strict";
+import { after, before, describe, it, mock } from "node:test";
+import {
+  folderIsOpen,
+  planFolderGrantWrite,
+  planMatrixGrantChange,
+  restrictedZeroRolesSaveError,
+} from "./folder-permissions";
+
+let sessionToken = "";
+
+mock.module("next/headers", {
+  namedExports: {
+    cookies: async () => ({
+      get: (name: string) =>
+        name === "rowgon_session" && sessionToken
+          ? { value: sessionToken }
+          : undefined,
+      set: () => {},
+      delete: () => {},
+    }),
+    headers: async () => new Headers(),
+  },
+});
+
+mock.module("next/cache", {
+  namedExports: {
+    revalidatePath: () => {},
+    revalidateTag: () => {},
+  },
+});
+
+mock.module("next/navigation", {
+  namedExports: {
+    redirect: (url: string) => {
+      throw new Error(`REDIRECT:${url}`);
+    },
+  },
+});
+
+import { prisma } from "./db";
+
+type SetFolderRolePermissionsAction =
+  typeof import("../app/actions/roles").setFolderRolePermissionsAction;
+type SetFolderRolesAction =
+  typeof import("../app/actions/roles").setFolderRolesAction;
+
+let setFolderRolePermissionsAction: SetFolderRolePermissionsAction;
+let setFolderRolesAction: SetFolderRolesAction;
+
+const stamp = `r4p2-${Date.now()}`;
+
+let workspaceId = "";
+let ownerToken = "";
+let roleA = "";
+let roleB = "";
+let roleC = "";
+let openFolderId = "";
+let cancelFolderId = "";
+let confirmFolderId = "";
+let restrictedFolderId = "";
+let zeroRoleFolderId = "";
+
+function form(entries: Record<string, string>, roleIds: string[] = []) {
+  const fd = new FormData();
+  for (const [key, value] of Object.entries(entries)) fd.set(key, value);
+  for (const roleId of roleIds) fd.append("roleId", roleId);
+  return fd;
+}
+
+async function folderState(folderId: string) {
+  const folder = await prisma.folder.findUniqueOrThrow({
+    where: { id: folderId },
+    include: { requiredRoles: true },
+  });
+  return folder;
+}
+
+describe("roles matrix open-folder grants", () => {
+  before(async () => {
+    ({ setFolderRolePermissionsAction, setFolderRolesAction } = await import(
+      "../app/actions/roles"
+    ));
+
+    const owner = await prisma.user.create({
+      data: { username: `${stamp}-owner`, passwordHash: "test-hash" },
+    });
+    ownerToken = `${stamp}-owner-token`;
+    await prisma.session.create({
+      data: {
+        token: ownerToken,
+        userId: owner.id,
+        expiresAt: new Date(Date.now() + 60 * 60 * 1000),
+      },
+    });
+    sessionToken = ownerToken;
+
+    const workspace = await prisma.workspace.create({
+      data: { name: `${stamp}-ws`, ownerId: owner.id },
+    });
+    workspaceId = workspace.id;
+    await prisma.membership.create({
+      data: { workspaceId, userId: owner.id, role: "OWNER" },
+    });
+
+    roleA = (
+      await prisma.workspaceRole.create({
+        data: { workspaceId, name: "Role A" },
+      })
+    ).id;
+    roleB = (
+      await prisma.workspaceRole.create({
+        data: { workspaceId, name: "Role B" },
+      })
+    ).id;
+    roleC = (
+      await prisma.workspaceRole.create({
+        data: { workspaceId, name: "Role C" },
+      })
+    ).id;
+
+    openFolderId = (
+      await prisma.folder.create({
+        data: { workspaceId, name: `${stamp}-open` },
+      })
+    ).id;
+    cancelFolderId = (
+      await prisma.folder.create({
+        data: { workspaceId, name: `${stamp}-cancel` },
+      })
+    ).id;
+    confirmFolderId = (
+      await prisma.folder.create({
+        data: { workspaceId, name: `${stamp}-confirm` },
+      })
+    ).id;
+    restrictedFolderId = (
+      await prisma.folder.create({
+        data: {
+          workspaceId,
+          name: `${stamp}-restricted`,
+          hideFromUnauthorized: true,
+          requiredRoles: {
+            create: {
+              roleId: roleA,
+              canView: true,
+              canClaim: true,
+              canReview: false,
+              canAdmin: false,
+            },
+          },
+        },
+      })
+    ).id;
+    zeroRoleFolderId = (
+      await prisma.folder.create({
+        data: {
+          workspaceId,
+          name: `${stamp}-zero`,
+          hideFromUnauthorized: true,
+          requiredRoles: {
+            create: {
+              roleId: roleA,
+              canView: true,
+              canClaim: true,
+              canReview: false,
+              canAdmin: false,
+            },
+          },
+        },
+      })
+    ).id;
+  });
+
+  after(async () => {
+    sessionToken = "";
+    if (!workspaceId) return;
+    await prisma.workspace.delete({ where: { id: workspaceId } }).catch(() => null);
+    await prisma.user.deleteMany({
+      where: { username: { startsWith: stamp } },
+    });
+  });
+
+  it("1. open folder toggle Review on Role A keeps B and C at view+claim", async () => {
+    sessionToken = ownerToken;
+    const result = await setFolderRolePermissionsAction(
+      null,
+      form({
+        workspaceId,
+        folderId: openFolderId,
+        roleId: roleA,
+        canView: "1",
+        canClaim: "1",
+        canReview: "1",
+        canAdmin: "0",
+      }),
+    );
+    assert.equal(result.ok, true, result.ok ? "" : result.error);
+    const folder = await folderState(openFolderId);
+    const byRole = new Map(folder.requiredRoles.map((row) => [row.roleId, row]));
+    assert.equal(byRole.get(roleA)?.canView, true);
+    assert.equal(byRole.get(roleA)?.canClaim, true);
+    assert.equal(byRole.get(roleA)?.canReview, true);
+    assert.equal(byRole.get(roleB)?.canView, true);
+    assert.equal(byRole.get(roleB)?.canClaim, true);
+    assert.equal(byRole.get(roleB)?.canReview, false);
+    assert.equal(byRole.get(roleC)?.canView, true);
+    assert.equal(byRole.get(roleC)?.canClaim, true);
+    assert.equal(byRole.get(roleC)?.canReview, false);
+  });
+
+  it("2. open folder remove view from Role B, cancel confirmation, stays open", async () => {
+    sessionToken = ownerToken;
+    const planned = planMatrixGrantChange({
+      roleIds: [roleA, roleB, roleC],
+      existingGrants: new Map(),
+      folderOpen: true,
+      roleId: roleB,
+      next: {
+        canView: false,
+        canClaim: false,
+        canReview: false,
+        canAdmin: false,
+      },
+    });
+    assert.deepEqual(planned.losingRoleIds, [roleB]);
+
+    const cancelled = await setFolderRolePermissionsAction(
+      null,
+      form({
+        workspaceId,
+        folderId: cancelFolderId,
+        roleId: roleB,
+        canView: "0",
+        canClaim: "0",
+        canReview: "0",
+        canAdmin: "0",
+      }),
+    );
+    assert.equal(cancelled.ok, false);
+    const folder = await folderState(cancelFolderId);
+    assert.equal(folder.requiredRoles.length, 0);
+    assert.equal(folder.hideFromUnauthorized, false);
+    assert.equal(
+      folderIsOpen({
+        grants: [],
+        requiredRoleIds: [],
+        hideFromUnauthorized: folder.hideFromUnauthorized,
+      }),
+      true,
+    );
+  });
+
+  it("3. open folder remove view from Role B, confirm, leaves A and C at view+claim", async () => {
+    sessionToken = ownerToken;
+    const result = await setFolderRolePermissionsAction(
+      null,
+      form({
+        workspaceId,
+        folderId: confirmFolderId,
+        roleId: roleB,
+        canView: "0",
+        canClaim: "0",
+        canReview: "0",
+        canAdmin: "0",
+        confirmRestrict: "1",
+      }),
+    );
+    assert.equal(result.ok, true, result.ok ? "" : result.error);
+    const folder = await folderState(confirmFolderId);
+    const byRole = new Map(folder.requiredRoles.map((row) => [row.roleId, row]));
+    assert.equal(byRole.get(roleB)?.canView ?? false, false);
+    assert.equal(byRole.get(roleA)?.canView, true);
+    assert.equal(byRole.get(roleA)?.canClaim, true);
+    assert.equal(byRole.get(roleC)?.canView, true);
+    assert.equal(byRole.get(roleC)?.canClaim, true);
+  });
+
+  it("4. restricted folder revoke last grant stays restricted", async () => {
+    sessionToken = ownerToken;
+    const result = await setFolderRolePermissionsAction(
+      null,
+      form({
+        workspaceId,
+        folderId: restrictedFolderId,
+        roleId: roleA,
+        canView: "0",
+        canClaim: "0",
+        canReview: "0",
+        canAdmin: "0",
+        confirmRestrict: "1",
+      }),
+    );
+    assert.equal(result.ok, true, result.ok ? "" : result.error);
+    const folder = await folderState(restrictedFolderId);
+    assert.equal(folder.requiredRoles.length, 0);
+    assert.equal(folder.hideFromUnauthorized, true);
+    assert.equal(
+      folderIsOpen({
+        grants: [],
+        requiredRoleIds: [],
+        hideFromUnauthorized: true,
+      }),
+      false,
+    );
+    const plan = planFolderGrantWrite({ grants: new Map(), allOpen: false });
+    assert.equal(plan.open, false);
+    assert.equal(plan.hideFromUnauthorized, true);
+  });
+
+  it("5. restricted folder with zero roles is blocked and writes nothing", async () => {
+    sessionToken = ownerToken;
+    assert.equal(
+      restrictedZeroRolesSaveError("roles", []),
+      "Select at least one role, or open this folder to everyone.",
+    );
+    const before = await folderState(zeroRoleFolderId);
+    const result = await setFolderRolesAction(
+      null,
+      form({
+        workspaceId,
+        folderId: zeroRoleFolderId,
+        access: "roles",
+        hideFromUnauthorized: "1",
+      }),
+    );
+    assert.equal(result.ok, false);
+    if (!result.ok) {
+      assert.match(result.error, /at least one role/i);
+    }
+    const after = await folderState(zeroRoleFolderId);
+    assert.equal(after.requiredRoles.length, before.requiredRoles.length);
+    assert.equal(after.hideFromUnauthorized, before.hideFromUnauthorized);
+    assert.equal(after.requiredRoles[0]?.roleId, roleA);
+  });
+});

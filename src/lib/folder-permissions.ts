@@ -154,6 +154,111 @@ export function planFolderGrantWrite(opts: {
   };
 }
 
+const NO_FOLDER_GRANT: FolderGrantFlags = {
+  canView: false,
+  canClaim: false,
+  canReview: false,
+  canAdmin: false,
+};
+
+function grantFlagsEqual(a: FolderGrantFlags, b: FolderGrantFlags) {
+  return (
+    a.canView === b.canView &&
+    a.canClaim === b.canClaim &&
+    a.canReview === b.canReview &&
+    a.canAdmin === b.canAdmin
+  );
+}
+
+function effectiveRoleGrant(
+  folderOpen: boolean,
+  grant: FolderGrantFlags | undefined,
+): FolderGrantFlags {
+  if (folderOpen) return { ...OPEN_FOLDER_GRANT };
+  return grant ? { ...grant } : { ...NO_FOLDER_GRANT };
+}
+
+/**
+ * First matrix edit on an open folder seeds every role at view+claim, then
+ * applies the change. Restricting a role requires confirmation.
+ */
+export function planMatrixGrantChange(opts: {
+  roleIds: string[];
+  existingGrants: Map<string, FolderGrantFlags>;
+  folderOpen: boolean;
+  roleId: string;
+  next: FolderGrantFlags;
+}): {
+  unchangedOpen: boolean;
+  grants: Map<string, FolderGrantFlags>;
+  allOpen: boolean;
+  losingRoleIds: string[];
+} {
+  const grants = new Map(
+    [...opts.existingGrants.entries()].map(([roleId, grant]) => [
+      roleId,
+      { ...grant },
+    ]),
+  );
+
+  if (opts.folderOpen) {
+    const unchanged = grantFlagsEqual(opts.next, OPEN_FOLDER_GRANT);
+    if (unchanged) {
+      return {
+        unchangedOpen: true,
+        grants,
+        allOpen: true,
+        losingRoleIds: [],
+      };
+    }
+    for (const roleId of opts.roleIds) {
+      grants.set(roleId, { ...OPEN_FOLDER_GRANT });
+    }
+  }
+
+  if (
+    !opts.next.canView &&
+    !opts.next.canClaim &&
+    !opts.next.canReview &&
+    !opts.next.canAdmin
+  ) {
+    grants.delete(opts.roleId);
+  } else {
+    grants.set(opts.roleId, { ...opts.next });
+  }
+
+  const allOpen =
+    opts.roleIds.length > 0 &&
+    opts.roleIds.every((roleId) => {
+      const grant = grants.get(roleId);
+      return Boolean(grant && grantFlagsEqual(grant, OPEN_FOLDER_GRANT));
+    });
+
+  const losingRoleIds = opts.roleIds.filter((roleId) => {
+    const before = effectiveRoleGrant(
+      opts.folderOpen,
+      opts.existingGrants.get(roleId),
+    );
+    const after = allOpen
+      ? OPEN_FOLDER_GRANT
+      : (grants.get(roleId) ?? NO_FOLDER_GRANT);
+    return (
+      (before.canView && !after.canView) || (before.canClaim && !after.canClaim)
+    );
+  });
+
+  return { unchangedOpen: false, grants, allOpen, losingRoleIds };
+}
+
+export function restrictedZeroRolesSaveError(
+  access: string,
+  roleIds: string[],
+): string | null {
+  if (access === "all") return null;
+  if (roleIds.length > 0) return null;
+  return "Select at least one role, or open this folder to everyone.";
+}
+
 function grantsOf(folder: FolderAccessRow): FolderGrant[] {
   if (folder.grants) return folder.grants;
   return folder.requiredRoleIds.map((roleId) => ({

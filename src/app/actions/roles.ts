@@ -13,8 +13,10 @@ import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import {
   folderBelongsToWorkspace,
-  OPEN_FOLDER_GRANT,
+  folderIsOpen,
   planFolderGrantWrite,
+  planMatrixGrantChange,
+  restrictedZeroRolesSaveError,
 } from "@/lib/folder-permissions";
 import { FOLDER_PREVIEW_COOKIE } from "@/lib/folder-preview";
 
@@ -176,6 +178,10 @@ export async function setFolderRolesAction(
         })
       : [];
   const validIds = validRoles.map((r) => r.id);
+  const zeroRolesError = restrictedZeroRolesSaveError(access, validIds);
+  if (zeroRolesError) {
+    return { ok: false, error: zeroRolesError };
+  }
   const existingGrants = await prisma.folderRole.findMany({
     where: { folderId },
   });
@@ -303,7 +309,7 @@ export async function setFolderRolePermissionsAction(
     prisma.folderRole.findMany({ where: { folderId } }),
   ]);
 
-  const grants = new Map(
+  const existingGrants = new Map(
     existing.map((row) => [
       row.roleId,
       {
@@ -314,41 +320,49 @@ export async function setFolderRolePermissionsAction(
       },
     ]),
   );
+  const planned = planMatrixGrantChange({
+    roleIds: roles.map((workspaceRole) => workspaceRole.id),
+    existingGrants,
+    folderOpen: folderIsOpen({
+      grants: existing.map((row) => ({
+        roleId: row.roleId,
+        canView: row.canView,
+        canClaim: row.canClaim,
+        canReview: row.canReview,
+        canAdmin: row.canAdmin,
+      })),
+      requiredRoleIds: existing
+        .filter((row) => row.canView)
+        .map((row) => row.roleId),
+      hideFromUnauthorized: folder.hideFromUnauthorized,
+    }),
+    roleId,
+    next,
+  });
 
-  if (existing.length === 0) {
-    const unchanged =
-      next.canView === OPEN_FOLDER_GRANT.canView &&
-      next.canClaim === OPEN_FOLDER_GRANT.canClaim &&
-      next.canReview === OPEN_FOLDER_GRANT.canReview &&
-      next.canAdmin === OPEN_FOLDER_GRANT.canAdmin;
-    if (unchanged && !folder.hideFromUnauthorized) {
-      touched(workspaceId);
-      return { ok: true };
-    }
-    for (const workspaceRole of roles) {
-      grants.set(workspaceRole.id, { ...OPEN_FOLDER_GRANT });
-    }
+  if (planned.unchangedOpen) {
+    touched(workspaceId);
+    return { ok: true };
   }
 
-  if (!next.canView && !next.canClaim && !next.canReview && !next.canAdmin) {
-    grants.delete(roleId);
-  } else {
-    grants.set(roleId, next);
-  }
-
-  const allOpen =
-    roles.length > 0 &&
-    roles.every((workspaceRole) => {
-      const grant = grants.get(workspaceRole.id);
-      return (
-        grant &&
-        grant.canView === OPEN_FOLDER_GRANT.canView &&
-        grant.canClaim === OPEN_FOLDER_GRANT.canClaim &&
-        grant.canReview === OPEN_FOLDER_GRANT.canReview &&
-        grant.canAdmin === OPEN_FOLDER_GRANT.canAdmin
-      );
+  if (
+    planned.losingRoleIds.length > 0 &&
+    String(formData.get("confirmRestrict") ?? "") !== "1"
+  ) {
+    const losingRoles = await prisma.workspaceRole.findMany({
+      where: { workspaceId, id: { in: planned.losingRoleIds } },
+      select: { name: true },
+      orderBy: { name: "asc" },
     });
+    const names = losingRoles.map((row) => row.name).join(", ");
+    return {
+      ok: false,
+      error: `This restricts the folder. ${names} will lose access.`,
+    };
+  }
 
+  const grants = planned.grants;
+  const allOpen = planned.allOpen;
   const plan = planFolderGrantWrite({ grants, allOpen });
 
   await prisma.$transaction([
