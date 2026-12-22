@@ -40,7 +40,15 @@ export default async function CalendarPage({
 
   const sp = await searchParams;
   const requestedScope = sp.scope === "workspace" ? "workspace" : "personal";
-  const view = sp.view === "list" ? "list" : "month";
+  const view =
+    sp.view === "week" ||
+    sp.view === "day" ||
+    sp.view === "agenda" ||
+    sp.view === "list"
+      ? sp.view === "list"
+        ? "agenda"
+        : sp.view
+      : "month";
 
   const [memberships, filters] = await Promise.all([
     prisma.membership.findMany({
@@ -151,9 +159,12 @@ export default async function CalendarPage({
       title: event.title,
       description: event.description,
       date: event.date.toISOString(),
+      endDate: event.endDate?.toISOString() ?? null,
       allDay: event.allDay,
       startAt: event.startAt?.toISOString() ?? null,
       endAt: event.endAt?.toISOString() ?? null,
+      recurrenceCadence: event.recurrenceCadence,
+      recurrenceUntil: event.recurrenceUntil?.toISOString() ?? null,
       sourceLabel: "Personal event",
       canMove: true,
     };
@@ -173,9 +184,12 @@ export default async function CalendarPage({
         title: event.title,
         description: event.description,
         date: event.date.toISOString(),
+        endDate: event.endDate?.toISOString() ?? null,
         allDay: event.allDay,
         startAt: event.startAt?.toISOString() ?? null,
         endAt: event.endAt?.toISOString() ?? null,
+        recurrenceCadence: event.recurrenceCadence,
+        recurrenceUntil: event.recurrenceUntil?.toISOString() ?? null,
         sourceLabel: `${event.workspace?.name ?? "Workspace"} · added by ${personLabel(event.createdBy)}`,
         canMove: canEditWs,
       };

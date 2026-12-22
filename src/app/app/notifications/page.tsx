@@ -14,6 +14,7 @@ import {
 } from "@/app/actions/birthday";
 import { AppLink } from "@/app/components/app-link";
 import { InlineActionForm } from "@/app/components/forms";
+import { MarkAllReadButton } from "@/app/components/mark-all-read-button";
 import { MarkNotificationsSeen } from "@/app/components/mark-notifications-seen";
 import { RoleActivityNotices } from "@/app/components/role-activity-notices";
 import { WeeklyDigestPanel } from "@/app/components/weekly-digest-panel";
@@ -275,10 +276,13 @@ export default async function NotificationsPage() {
   return (
     <main className="mx-auto max-w-3xl px-4 py-10">
       <MarkNotificationsSeen hasUnread={hasUnread} />
-      <h1 className="flex items-center gap-2 font-[family-name:var(--font-display)] text-4xl text-[#0A3D45]">
-        Alerts
-        <PageInfoTip text="Invites, friends, deadlines, role task activity, and task updates. Chat messages and DM requests live under Chat. Opening this tab clears the unread badge for inbox items (role activity is cleared per role when marked seen or when you open that role’s folders)." />
-      </h1>
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <h1 className="flex items-center gap-2 font-[family-name:var(--font-display)] text-4xl text-[#0A3D45]">
+          Alerts
+          <PageInfoTip text="Invites, friends, deadlines, role task activity, and task updates. Chat messages and DM requests live under Chat. Opening this tab clears the unread badge for inbox items (role activity is cleared per role when marked seen or when you open that role’s folders)." />
+        </h1>
+        <MarkAllReadButton hasUnread={hasUnread} />
+      </div>
 
       {digestPreview ? (
         <WeeklyDigestPanel

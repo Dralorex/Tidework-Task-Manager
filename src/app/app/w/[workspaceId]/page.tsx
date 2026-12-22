@@ -103,6 +103,7 @@ const taskInclude = {
       tag: { select: { name: true, isPublic: true, creatorId: true } },
     },
   },
+  checklistItems: { select: { label: true }, orderBy: { sortOrder: "asc" as const } },
 };
 
 const taskDetailInclude = {
@@ -441,7 +442,13 @@ export default async function WorkspacePage({
       : await Promise.all([
           prisma.taskComment.findMany({
             where: { taskId: { in: discussionTaskIds }, deletedAt: null },
-            select: { taskId: true, authorId: true, createdAt: true, deletedAt: true },
+            select: {
+              taskId: true,
+              authorId: true,
+              body: true,
+              createdAt: true,
+              deletedAt: true,
+            },
           }),
           prisma.taskCommentRead.findMany({
             where: { userId: viewer.userId, taskId: { in: discussionTaskIds } },
@@ -477,7 +484,12 @@ export default async function WorkspacePage({
     tasks = tasks
       .map((t) => ({
         task: t,
-        relevance: q ? searchTaskRelevance(q, t) : 1,
+        relevance: q
+          ? searchTaskRelevance(q, {
+              ...t,
+              comments: commentsByTask.get(t.id) ?? [],
+            })
+          : 1,
       }))
       .filter(({ task, relevance }) => {
         if (q && relevance <= 0) return false;
@@ -951,7 +963,7 @@ export default async function WorkspacePage({
             <input
               name="q"
               defaultValue={q}
-              placeholder="Search tasks, tags, folders, people…"
+              placeholder="Search name, notes, checklist, tags, folders, people…"
               className="tide-input min-w-[12rem]"
             />
             <TagFilterField tags={searchTagOptions} defaultValue={tagFilterRaw} />

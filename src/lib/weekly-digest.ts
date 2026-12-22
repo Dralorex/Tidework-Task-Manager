@@ -91,13 +91,12 @@ export async function buildWeeklyDigest(
 
   const workspaceIds = memberships.map((m) => m.workspaceId);
 
-  const myTasks = await filterTasksByFolderView(
+  const visibleTasks = await filterTasksByFolderView(
     userId,
     await prisma.task.findMany({
       where: {
         workspaceId: { in: workspaceIds },
-        assigneeId: userId,
-        status: { in: ["OPEN", "CLAIMED", "IN_REVIEW"] },
+        status: { not: "DONE" },
         deletedAt: null,
         folder: { archivedAt: null },
         workspace: { archivedAt: null },
@@ -107,34 +106,22 @@ export async function buildWeeklyDigest(
     }),
   );
 
-  const reviewTasks = (
-    await filterTasksByFolderPermission(
-      userId,
-      workspaceIds.length > 0
-        ? await prisma.task.findMany({
-            where: {
-              workspaceId: { in: workspaceIds },
-              status: "IN_REVIEW",
-              deletedAt: null,
-              folder: { archivedAt: null },
-              workspace: { archivedAt: null },
-            },
-            include: { workspace: true },
-            orderBy: [{ dueDate: "asc" }, { name: "asc" }],
-            take: 40,
-          })
-        : [],
-      "review",
-    )
-  ).slice(0, 20);
+  const reviewTasks = await filterTasksByFolderPermission(
+    userId,
+    visibleTasks.filter((task) => task.status === "IN_REVIEW"),
+    "review",
+  );
 
   const overdue: DigestTaskLine[] = [];
   const dueSoon: DigestTaskLine[] = [];
   const claimedOpen: DigestTaskLine[] = [];
+  const reviewIds = new Set(reviewTasks.map((task) => task.id));
+  const inReview = reviewTasks.map(toLine);
 
-  for (const task of myTasks) {
+  for (const task of visibleTasks) {
     if (isArchived(task.workspace)) continue;
     const line = toLine(task);
+    const mine = task.assigneeId === userId;
     const bucket = digestDueBucket(
       task.dueDate,
       task.status,
@@ -145,8 +132,13 @@ export async function buildWeeklyDigest(
       overdue.push(line);
     } else if (bucket === "dueSoon") {
       dueSoon.push(line);
-    } else if (bucket === "claimedOpen") {
+    }
+    if (mine && (task.status === "CLAIMED" || task.status === "OPEN")) {
       claimedOpen.push(line);
+    }
+    if (mine && task.status === "IN_REVIEW" && !reviewIds.has(task.id)) {
+      inReview.push(line);
+      reviewIds.add(task.id);
     }
   }
 
@@ -155,16 +147,16 @@ export async function buildWeeklyDigest(
     weekLabel: `${formatDateOnly(todayKey, "short")} – ${formatDateOnly(weekEndKey, "short")}`,
     overdue,
     dueSoon,
-    inReview: reviewTasks.map(toLine),
-    claimedOpen: claimedOpen.slice(0, 15),
+    inReview,
+    claimedOpen,
   };
 }
 
 const DIGEST_BARS = [
   { key: "overdue", label: "Overdue", color: "#E85D4C" },
   { key: "dueSoon", label: "Due soon", color: "#C4A35A" },
-  { key: "inReview", label: "Review", color: "#0A3D45" },
-  { key: "claimedOpen", label: "On your plate", color: "#1F7A8C" },
+  { key: "inReview", label: "Needs review", color: "#0A3D45" },
+  { key: "claimedOpen", label: "Claimed", color: "#1F7A8C" },
 ] as const;
 
 export function digestBarCounts(payload: WeeklyDigestPayload) {

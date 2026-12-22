@@ -27,4 +27,16 @@ describe("task search", () => {
   it("returns zero when nothing matches", () => {
     assert.equal(searchTaskRelevance("spaceship", task), 0);
   });
+
+  it("matches checklist labels, completion notes, and discussion", () => {
+    const noted = {
+      ...task,
+      completionComment: "Left the receipt in the drawer",
+      checklistItems: [{ label: "Photograph the meter" }],
+      comments: [{ body: "Ask the landlord about parking" }],
+    };
+    assert.ok(searchTaskRelevance("receipt", noted) > 0);
+    assert.ok(searchTaskRelevance("meter", noted) > 0);
+    assert.ok(searchTaskRelevance("parking", noted) > 0);
+  });
 });

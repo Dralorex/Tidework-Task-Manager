@@ -7,39 +7,55 @@ import { assertCanAccessFolder } from "@/lib/folder-access";
 import { canEditContent, requireMembership } from "@/lib/permissions";
 import type { ActionResult } from "@/app/actions/auth";
 import {
+  dateOnlyKey,
+  diffCalendarDays,
   parseDateOnly,
-  shiftInstantToDay,
-  zonedWallTimeToUtc,
+  zonedDayKey,
 } from "@/lib/calendar-date";
+import {
+  parseEventTimes,
+  parseRecurrenceCadence,
+  shiftSpanByDays,
+} from "@/lib/calendar-span";
 import { resolveUserTimeZone } from "@/lib/user-timezone";
 
 function parseEventFields(formData: FormData, timeZone: string) {
   const title = String(formData.get("title") ?? "").trim();
   const description = String(formData.get("description") ?? "").trim();
   const dateRaw = String(formData.get("date") ?? "").trim();
+  const endDateRaw = String(formData.get("endDate") ?? "").trim();
   const allDay = String(formData.get("allDay") ?? "") === "true";
   const startTime = String(formData.get("startTime") ?? "").trim();
   const endTime = String(formData.get("endTime") ?? "").trim();
+  const recurrenceCadence = parseRecurrenceCadence(
+    String(formData.get("recurrenceCadence") ?? "").trim(),
+  );
+  const untilRaw = String(formData.get("recurrenceUntil") ?? "").trim();
 
   if (!title) return { ok: false as const, error: "Title is required." };
   if (!dateRaw) return { ok: false as const, error: "Pick a date." };
 
-  const day = parseDateOnly(dateRaw);
-  if (!day) return { ok: false as const, error: "Invalid date." };
+  const times = parseEventTimes({
+    dateRaw,
+    endDateRaw,
+    allDay,
+    startTime,
+    endTime,
+    timeZone,
+  });
+  if (!times.ok) return times;
 
-  let startAt: Date | null = null;
-  let endAt: Date | null = null;
-  if (!allDay) {
-    if (!startTime || !endTime) {
+  let recurrenceUntil: Date | null = null;
+  if (recurrenceCadence && untilRaw) {
+    recurrenceUntil = parseDateOnly(untilRaw);
+    if (!recurrenceUntil) {
+      return { ok: false as const, error: "Invalid repeat-until date." };
+    }
+    if (untilRaw < dateRaw) {
       return {
         ok: false as const,
-        error: "Set a start and end time, or mark all-day.",
+        error: "Repeat until must be on or after the start date.",
       };
-    }
-    startAt = zonedWallTimeToUtc(dateRaw, startTime, timeZone);
-    endAt = zonedWallTimeToUtc(dateRaw, endTime, timeZone);
-    if (!startAt || !endAt || endAt <= startAt) {
-      return { ok: false as const, error: "End time must be after start time." };
     }
   }
 
@@ -47,10 +63,37 @@ function parseEventFields(formData: FormData, timeZone: string) {
     ok: true as const,
     title,
     description,
-    date: day,
+    date: times.date,
+    endDate: times.endDate,
     allDay,
-    startAt,
-    endAt,
+    startAt: times.startAt,
+    endAt: times.endAt,
+    recurrenceCadence,
+    recurrenceUntil,
+  };
+}
+
+function eventWriteData(parsed: {
+  title: string;
+  description: string;
+  date: Date;
+  endDate: Date | null;
+  allDay: boolean;
+  startAt: Date | null;
+  endAt: Date | null;
+  recurrenceCadence: string | null;
+  recurrenceUntil: Date | null;
+}) {
+  return {
+    title: parsed.title,
+    description: parsed.description,
+    date: parsed.date,
+    endDate: parsed.endDate,
+    allDay: parsed.allDay,
+    startAt: parsed.startAt,
+    endAt: parsed.endAt,
+    recurrenceCadence: parsed.recurrenceCadence,
+    recurrenceUntil: parsed.recurrenceUntil,
   };
 }
 
@@ -68,12 +111,7 @@ export async function createPersonalEventAction(
   await prisma.personalCalendarEvent.create({
     data: {
       userId: user.id,
-      title: parsed.title,
-      description: parsed.description,
-      date: parsed.date,
-      allDay: parsed.allDay,
-      startAt: parsed.startAt,
-      endAt: parsed.endAt,
+      ...eventWriteData(parsed),
     },
   });
 
@@ -101,12 +139,7 @@ export async function updatePersonalEventAction(
   await prisma.personalCalendarEvent.update({
     where: { id: eventId },
     data: {
-      title: parsed.title,
-      description: parsed.description,
-      date: parsed.date,
-      allDay: parsed.allDay,
-      startAt: parsed.startAt,
-      endAt: parsed.endAt,
+      ...eventWriteData(parsed),
     },
   });
 
@@ -171,12 +204,7 @@ export async function createWorkspaceEventAction(
     data: {
       workspaceId,
       createdById: user.id,
-      title: parsed.title,
-      description: parsed.description,
-      date: parsed.date,
-      allDay: parsed.allDay,
-      startAt: parsed.startAt,
-      endAt: parsed.endAt,
+      ...eventWriteData(parsed),
     },
   });
 
@@ -210,12 +238,7 @@ export async function updateWorkspaceEventAction(
   await prisma.workspaceCalendarEvent.update({
     where: { id: eventId },
     data: {
-      title: parsed.title,
-      description: parsed.description,
-      date: parsed.date,
-      allDay: parsed.allDay,
-      startAt: parsed.startAt,
-      endAt: parsed.endAt,
+      ...eventWriteData(parsed),
     },
   });
 
@@ -318,19 +341,43 @@ export async function moveCalendarItemAction(
   if (!date) {
     return { ok: false, error: "Invalid date." };
   }
+  const targetDate = date;
   const timeZone = await resolveUserTimeZone(user.timeZone);
 
-  function movedTimes(event: {
+  function movedSpan(event: {
+    date: Date;
+    endDate: Date | null;
     allDay: boolean;
     startAt: Date | null;
     endAt: Date | null;
   }) {
-    if (event.allDay || !event.startAt || !event.endAt) {
-      return { startAt: event.startAt, endAt: event.endAt };
-    }
+    const fromDay =
+      !event.allDay && event.startAt
+        ? zonedDayKey(event.startAt, timeZone)
+        : dateOnlyKey(event.date);
+    const shifted = shiftSpanByDays(
+      event,
+      diffCalendarDays(dateRaw, fromDay),
+      timeZone,
+    );
+    const nextDate: Date =
+      shifted.date instanceof Date
+        ? shifted.date
+        : (parseDateOnly(dateOnlyKey(shifted.date)) ?? targetDate);
     return {
-      startAt: shiftInstantToDay(event.startAt, dateRaw, timeZone) ?? event.startAt,
-      endAt: shiftInstantToDay(event.endAt, dateRaw, timeZone) ?? event.endAt,
+      date: nextDate,
+      endDate:
+        shifted.endDate instanceof Date || shifted.endDate == null
+          ? shifted.endDate
+          : parseDateOnly(String(shifted.endDate)),
+      startAt:
+        shifted.startAt instanceof Date || shifted.startAt == null
+          ? shifted.startAt
+          : new Date(shifted.startAt),
+      endAt:
+        shifted.endAt instanceof Date || shifted.endAt == null
+          ? shifted.endAt
+          : new Date(shifted.endAt),
     };
   }
 
@@ -341,7 +388,7 @@ export async function moveCalendarItemAction(
     if (!event) return { ok: false, error: "Event not found." };
     await prisma.personalCalendarEvent.update({
       where: { id: recordId },
-      data: { date, ...movedTimes(event) },
+      data: movedSpan(event),
     });
     revalidatePath("/app/calendar");
     return { ok: true };
@@ -358,7 +405,7 @@ export async function moveCalendarItemAction(
     }
     await prisma.workspaceCalendarEvent.update({
       where: { id: recordId },
-      data: { date, ...movedTimes(event) },
+      data: movedSpan(event),
     });
     revalidatePath("/app/calendar");
     return { ok: true };

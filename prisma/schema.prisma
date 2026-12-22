@@ -629,9 +629,14 @@ model PersonalCalendarEvent {
   title       String
   description String    @default("")
   date        DateTime
+  /** Inclusive last calendar day for a multi-day event. Null means the start day. */
+  endDate     DateTime?
   allDay      Boolean   @default(true)
   startAt     DateTime?
   endAt       DateTime?
+  /** daily | weekly | monthly — null means one-off */
+  recurrenceCadence String?
+  recurrenceUntil   DateTime?
   hidden      Boolean   @default(false)
   createdAt   DateTime  @default(now())
   updatedAt   DateTime  @updatedAt
@@ -649,9 +654,14 @@ model WorkspaceCalendarEvent {
   title       String
   description String    @default("")
   date        DateTime
+  /** Inclusive last calendar day for a multi-day event. Null means the start day. */
+  endDate     DateTime?
   allDay      Boolean   @default(true)
   startAt     DateTime?
   endAt       DateTime?
+  /** daily | weekly | monthly — null means one-off */
+  recurrenceCadence String?
+  recurrenceUntil   DateTime?
   createdAt   DateTime  @default(now())
   updatedAt   DateTime  @updatedAt
 

@@ -22,8 +22,8 @@ export function WeeklyDigestPanel({
   const counts = [
     ["Overdue", preview.overdue.length, "#E85D4C"],
     ["Due soon", preview.dueSoon.length, "#C4A35A"],
-    ["Review", preview.inReview.length, "#0A3D45"],
-    ["On your plate", preview.claimedOpen.length, "#1F7A8C"],
+    ["Needs review", preview.inReview.length, "#0A3D45"],
+    ["Claimed", preview.claimedOpen.length, "#1F7A8C"],
   ] as const;
   const max = Math.max(1, ...counts.map(([, value]) => value));
 
