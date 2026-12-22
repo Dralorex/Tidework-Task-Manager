@@ -1,8 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { formatDateOnly, parseDateOnly } from "./calendar-date";
+import { dateOnlyKey, formatDateOnly, parseDateOnly } from "./calendar-date";
 import {
-  calendarTaskDayKey,
   calendarTaskHref,
   calendarTaskSourceLabel,
   canMoveCalendarTask,
@@ -15,11 +14,11 @@ describe("calendar tasks", () => {
   it("keeps a Denver due date on the entered calendar day", () => {
     const stored = parseDateOnly("2026-12-21");
     assert.ok(stored);
-    assert.equal(calendarTaskDayKey(stored), "2026-12-21");
+    assert.equal(dateOnlyKey(stored), "2026-12-21");
     assert.equal(formatDateOnly(stored), "Dec 21, 2026");
 
     const legacyMidnight = new Date("2026-12-21T00:00:00.000Z");
-    assert.equal(calendarTaskDayKey(legacyMidnight), "2026-12-21");
+    assert.equal(dateOnlyKey(legacyMidnight), "2026-12-21");
   });
 
   it("links a dated task to the task itself", () => {

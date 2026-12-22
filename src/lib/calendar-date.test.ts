@@ -9,7 +9,7 @@ import {
   zonedDayKey,
   zonedWallTimeToUtc,
 } from "./calendar-date";
-import { countDigestBuckets } from "./digest-days";
+import { digestDueBucket } from "./digest-days";
 import { daysUntilDue } from "./urgency";
 
 const DENVER = "America/Denver";
@@ -50,28 +50,27 @@ describe("digest day boundaries", () => {
     const weekEnd = addCalendarDays(today, 7);
     assert.equal(today, "2026-12-21");
 
-    const counts = countDigestBuckets(
-      [
-        { dueDate: parseDateOnly("2026-12-20"), status: "CLAIMED" },
-        { dueDate: parseDateOnly("2026-12-21"), status: "OPEN" },
-        { dueDate: parseDateOnly("2026-12-22"), status: "CLAIMED" },
-      ],
-      today,
-      weekEnd,
+    const buckets = [
+      { dueDate: parseDateOnly("2026-12-20"), status: "CLAIMED" },
+      { dueDate: parseDateOnly("2026-12-21"), status: "OPEN" },
+      { dueDate: parseDateOnly("2026-12-22"), status: "CLAIMED" },
+    ].map((task) =>
+      digestDueBucket(task.dueDate, task.status, today, weekEnd),
     );
-    assert.equal(counts.overdue, 1);
-    assert.equal(counts.dueSoon, 2);
+    assert.equal(buckets.filter((bucket) => bucket === "overdue").length, 1);
+    assert.equal(buckets.filter((bucket) => bucket === "dueSoon").length, 2);
 
     // UTC has already rolled to Dec 22 while Denver is still Dec 21 evening.
     const denverEvening = new Date("2026-12-22T04:30:00.000Z");
     assert.equal(zonedDayKey(denverEvening, DENVER), "2026-12-21");
-    const eveningCounts = countDigestBuckets(
-      [{ dueDate: parseDateOnly("2026-12-21"), status: "CLAIMED" }],
+    const eveningBucket = digestDueBucket(
+      parseDateOnly("2026-12-21"),
+      "CLAIMED",
       zonedDayKey(denverEvening, DENVER),
       addCalendarDays(zonedDayKey(denverEvening, DENVER), 7),
     );
-    assert.equal(eveningCounts.overdue, 0);
-    assert.equal(eveningCounts.dueSoon, 1);
+    assert.equal(eveningBucket === "overdue", false);
+    assert.equal(eveningBucket, "dueSoon");
     assert.equal(daysUntilDue(parseDateOnly("2026-12-21"), denverEvening, DENVER), 0);
   });
 });

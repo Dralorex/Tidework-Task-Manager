@@ -1,11 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
-import {
-  canUndoDeleteTask,
-  liveTaskVisible,
-  undoWindowOpen,
-} from "./task-undo";
+import { canUndoDeleteTask } from "./task-undo";
 
 function read(path: string) {
   return readFileSync(path, "utf8");
@@ -30,11 +26,6 @@ describe("task delete path", () => {
       }),
       true,
     );
-    const deletedAt = new Date("2026-12-22T17:00:00Z");
-    assert.equal(undoWindowOpen(deletedAt, deletedAt.getTime() + 9_000), true);
-    assert.equal(undoWindowOpen(deletedAt, deletedAt.getTime() + 16_000), false);
-    assert.equal(liveTaskVisible(null), true);
-    assert.equal(liveTaskVisible(deletedAt), false);
   });
 
   it("hides soft-deleted tasks from workspace, calendar, and chat views", () => {

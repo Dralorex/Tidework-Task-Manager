@@ -4,7 +4,6 @@ import { describe, it } from "node:test";
 import {
   FREE_INCLUDED_SEAT_UPSELL,
   inviteSeatWarning,
-  inviteWouldExceedCap,
   reservedSeatCount,
   seatUsageLabel,
 } from "./invite-seats";
@@ -24,7 +23,6 @@ const freeFive = {
 describe("invite seat warning", () => {
   it("warns before a Free workspace with 5 members invites a 6th", () => {
     assert.equal(reservedSeatCount(5, 0), 5);
-    assert.equal(inviteWouldExceedCap(freeFive), true);
     assert.equal(inviteSeatWarning(freeFive), FREE_INCLUDED_SEAT_UPSELL);
     assert.match(seatUsageLabel(freeFive), /5 members/);
     assert.match(seatUsageLabel(freeFive), /0 pending invites/);
@@ -38,7 +36,6 @@ describe("invite seat warning", () => {
       pendingInviteCount: 4,
     };
     assert.equal(reservedSeatCount(1, 4), 5);
-    assert.equal(inviteWouldExceedCap(input), true);
     assert.equal(inviteSeatWarning(input), FREE_INCLUDED_SEAT_UPSELL);
     assert.match(seatUsageLabel(input), /4 pending invites/);
   });
@@ -49,12 +46,10 @@ describe("invite seat warning", () => {
       memberCount: 5,
       seatQuantity: 8,
     };
-    assert.equal(inviteWouldExceedCap(under), false);
     assert.equal(inviteSeatWarning(under), null);
     assert.match(seatUsageLabel(under), /8 seats/);
 
     const full = { ...under, memberCount: 8 };
-    assert.equal(inviteWouldExceedCap(full), false);
     assert.match(inviteSeatWarning(full) ?? "", /billed seat/);
   });
 

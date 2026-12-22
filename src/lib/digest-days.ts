@@ -15,21 +15,3 @@ export function digestDueBucket(
   if (status === "CLAIMED" || status === "OPEN") return "claimedOpen";
   return "none";
 }
-
-export function countDigestBuckets(
-  tasks: { dueDate: Date | string | null; status: string }[],
-  todayKey: string,
-  weekEndKey: string,
-) {
-  const counts = { overdue: 0, dueSoon: 0, claimedOpen: 0 };
-  for (const task of tasks) {
-    const bucket = digestDueBucket(
-      task.dueDate,
-      task.status,
-      todayKey,
-      weekEndKey,
-    );
-    if (bucket !== "none") counts[bucket] += 1;
-  }
-  return counts;
-}

@@ -1,10 +1,6 @@
 const DATE_ONLY = /^(\d{4})-(\d{2})-(\d{2})$/;
 const TIME_HM = /^(\d{2}):(\d{2})$/;
 
-export function isDateOnly(raw: string) {
-  return DATE_ONLY.test(raw.trim());
-}
-
 /** Store a date-only value at UTC noon so the calendar day stays stable. */
 export function parseDateOnly(raw: string): Date | null {
   const match = DATE_ONLY.exec(raw.trim());

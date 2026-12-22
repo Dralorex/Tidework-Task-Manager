@@ -56,21 +56,6 @@ function planCapMessage(plan: PlanId, maxSeats: number): string {
   return `This plan allows up to ${maxSeats} seats. Upgrade the plan to add more people.`;
 }
 
-/** True when another invite cannot be accepted without buying seats or upgrading. */
-export function inviteWouldExceedCap(input: InviteSeatInput): boolean {
-  const reserved = reservedSeatCount(
-    input.memberCount,
-    input.pendingInviteCount,
-  );
-  const cap = inviteSeatCap(input.plan, input.seatQuantity, input.maxSeats);
-  if (reserved < cap) return false;
-  if (input.maxSeats != null && reserved >= input.maxSeats) return true;
-  if (input.plan === "FREE" && input.seatQuantity <= SEAT_FREE_INCLUDED) {
-    return true;
-  }
-  return false;
-}
-
 /**
  * Warning shown before an invite is sent when members + pending invites
  * already fill the current seat allowance.

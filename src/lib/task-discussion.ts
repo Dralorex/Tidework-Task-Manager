@@ -30,28 +30,6 @@ export function pageTaskCommentsNewestFirst<T>(
   };
 }
 
-export function commentIsOlderThanCursor(
-  comment: { createdAt: Date | string; id: string },
-  cursor: { createdAt: Date | string; id: string },
-) {
-  const commentAt = new Date(comment.createdAt).getTime();
-  const cursorAt = new Date(cursor.createdAt).getTime();
-  if (commentAt < cursorAt) return true;
-  return commentAt === cursorAt && comment.id < cursor.id;
-}
-
-/** Load-older page: comments strictly older than the cursor, newest first. */
-export function loadOlderCommentPage<T extends { createdAt: Date | string; id: string }>(
-  commentsNewestFirst: T[],
-  cursor: { createdAt: Date | string; id: string },
-  pageSize = TASK_COMMENT_PAGE_SIZE,
-) {
-  const older = commentsNewestFirst.filter((comment) =>
-    commentIsOlderThanCursor(comment, cursor),
-  );
-  return pageTaskCommentsNewestFirst(older, pageSize);
-}
-
 export function showingFirstNotice(
   shown: number,
   truncated: boolean,

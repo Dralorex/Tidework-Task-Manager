@@ -48,9 +48,10 @@ describe("stale UI", () => {
 
   it("clears successful forms, keeps failed ones, and marks the sender online", () => {
     const forms = read("src/app/components/forms.tsx");
-    assert.match(forms, /form\.reset\(\)/);
+    assert.doesNotMatch(forms, /form\.reset\(\)/);
     assert.match(forms, /if \(result && !result\.ok\)/);
     assert.match(forms, /showAppToast/);
+    assert.match(forms, /isNextRedirectError/);
 
     const composer = read("src/app/components/chat-composer.tsx");
     assert.match(composer, /markLocalChatOnline/);

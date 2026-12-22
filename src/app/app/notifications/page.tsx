@@ -416,9 +416,7 @@ export default async function NotificationsPage() {
             const liveTask = meta.taskId ? taskById.get(meta.taskId) : undefined;
             const deepLink = !showTaskCopy
               ? null
-              : n.type === "CHAT_MESSAGE" && meta.groupId
-                ? `/app/chat?group=${meta.groupId}`
-                : n.type === "DEADLINE_SOON" && meta.workspaceId
+              : n.type === "DEADLINE_SOON" && meta.workspaceId
                   ? `/app/w/${meta.workspaceId}?${[
                       liveTask?.folderId
                         ? `folder=${liveTask.folderId}`

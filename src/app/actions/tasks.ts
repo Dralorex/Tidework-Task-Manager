@@ -38,6 +38,7 @@ import {
   CLEARED_COMPLETION_STATE,
   restoreCompletedStatus,
   spawnedInstanceSafeToRemove,
+  TASK_UNDO_WINDOW_MS,
 } from "@/lib/task-undo";
 import { recordTaskActivity } from "@/lib/task-activity";
 import { spawnNextRecurringTask } from "@/lib/recurrence";
@@ -1172,7 +1173,7 @@ export async function undoDeleteTaskAction(
     where: { id: taskId, workspaceId, deletedAt: { not: null } },
   });
   if (!task?.deletedAt) return { ok: false, error: "That task is no longer deleted." };
-  if (Date.now() - task.deletedAt.getTime() > 15_000) {
+  if (Date.now() - task.deletedAt.getTime() > TASK_UNDO_WINDOW_MS) {
     return { ok: false, error: "Undo is no longer available." };
   }
 
@@ -1433,7 +1434,7 @@ export async function undoCompleteTaskAction(
   if (!task || task.status !== "DONE" || !task.completedAt) {
     return { ok: false, error: "That task is no longer completed." };
   }
-  if (Date.now() - task.completedAt.getTime() > 15_000) {
+  if (Date.now() - task.completedAt.getTime() > TASK_UNDO_WINDOW_MS) {
     return { ok: false, error: "Undo is no longer available." };
   }
 

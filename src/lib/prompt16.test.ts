@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 import { parseDateOnly } from "./calendar-date";
-import { countDigestBuckets } from "./digest-days";
+import { digestDueBucket } from "./digest-days";
 
 function read(path: string) {
   return readFileSync(path, "utf8");
@@ -40,16 +40,19 @@ describe("prompt 16 calendar, digest, alerts, and search", () => {
     assert.match(digest, /status: \{ not: "DONE" \}/);
     assert.match(digest, /filterTasksByFolderView/);
     assert.doesNotMatch(digest, /assigneeId: userId/);
-    const counts = countDigestBuckets(
-      [
-        { dueDate: parseDateOnly("2026-12-20"), status: "OPEN" },
-        { dueDate: parseDateOnly("2026-12-22"), status: "CLAIMED" },
-      ],
-      "2026-12-21",
-      "2026-12-28",
+    assert.equal(
+      digestDueBucket(parseDateOnly("2026-12-20"), "OPEN", "2026-12-21", "2026-12-28"),
+      "overdue",
     );
-    assert.equal(counts.overdue, 1);
-    assert.equal(counts.dueSoon, 1);
+    assert.equal(
+      digestDueBucket(
+        parseDateOnly("2026-12-22"),
+        "CLAIMED",
+        "2026-12-21",
+        "2026-12-28",
+      ),
+      "dueSoon",
+    );
   });
 
   it("adds mark all read and searches notes plus checklist", () => {

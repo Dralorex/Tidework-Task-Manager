@@ -3,6 +3,7 @@ import {
   dateOnlyKey,
   diffCalendarDays,
   parseDateOnly,
+  shiftInstantToDay,
   zonedDayKey,
   zonedWallTimeToUtc,
 } from "@/lib/calendar-date";
@@ -165,11 +166,11 @@ export function shiftSpanByDays<T extends CalendarSpanInput>(
     nextEnd === nextStart ? null : parseDateOnly(nextEnd);
   const startAt =
     !event.allDay && event.startAt
-      ? shiftTimedInstant(event.startAt, nextStart, timeZone)
+      ? shiftInstantToDay(event.startAt, nextStart, timeZone)
       : event.startAt ?? null;
   const endAt =
     !event.allDay && event.endAt
-      ? shiftTimedInstant(event.endAt, nextEnd, timeZone)
+      ? shiftInstantToDay(event.endAt, nextEnd, timeZone)
       : event.endAt ?? null;
   return {
     ...event,
@@ -178,20 +179,6 @@ export function shiftSpanByDays<T extends CalendarSpanInput>(
     startAt,
     endAt,
   };
-}
-
-function shiftTimedInstant(
-  value: Date | string,
-  toDay: string,
-  timeZone: string,
-) {
-  const clock = new Intl.DateTimeFormat("en-GB", {
-    timeZone,
-    hour: "2-digit",
-    minute: "2-digit",
-    hourCycle: "h23",
-  }).format(value instanceof Date ? value : new Date(value));
-  return zonedWallTimeToUtc(toDay, clock, timeZone);
 }
 
 /** Move a series by the same day delta as dragging one occurrence. */

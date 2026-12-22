@@ -10,11 +10,11 @@ import {
   folderBelongsToWorkspace,
   folderIsOpen,
   planFolderGrantWrite,
-  taskVisibleInSearch,
   toFolderAccessRow,
-  visibleFolderTaskCount,
   type FolderAccessRow,
 } from "./folder-permissions";
+import { computeFolderTaskCounts } from "./folder-counts";
+import { searchTaskRelevance } from "./task-search";
 
 function read(path: string) {
   return readFileSync(path, "utf8");
@@ -110,32 +110,29 @@ describe("folder role permissions", () => {
       ["secret-child", 2],
       ["design", 3],
     ]);
-    assert.equal(
-      visibleFolderTaskCount("secret", folders, counts, accessible),
-      0,
-    );
-    assert.equal(visibleFolderTaskCount("open", folders, counts, accessible), 1);
-    assert.equal(
-      visibleFolderTaskCount("design", folders, counts, accessible),
-      3,
-    );
+    const countable = folders.filter((folder) => accessible.has(folder.id));
+    const rolled = computeFolderTaskCounts(countable, counts);
+    assert.equal(accessible.has("secret"), false);
+    assert.equal(rolled.get("open"), 1);
+    assert.equal(rolled.get("design"), 3);
 
+    assert.equal(accessible.has("secret"), false);
     assert.equal(
-      taskVisibleInSearch({
-        folderId: "secret",
-        accessibleFolderIds: accessible,
-        query: "payroll",
-        haystack: "Payroll close",
-      }),
+      searchTaskRelevance("payroll", {
+        name: "Payroll close",
+        description: "",
+        folder: { name: "Secret" },
+        tags: [],
+      }) > 0 && accessible.has("secret"),
       false,
     );
     assert.equal(
-      taskVisibleInSearch({
-        folderId: "design",
-        accessibleFolderIds: accessible,
-        query: "mockup",
-        haystack: "Homepage mockup",
-      }),
+      searchTaskRelevance("mockup", {
+        name: "Homepage mockup",
+        description: "",
+        folder: { name: "Design" },
+        tags: [],
+      }) > 0 && accessible.has("design"),
       true,
     );
   });

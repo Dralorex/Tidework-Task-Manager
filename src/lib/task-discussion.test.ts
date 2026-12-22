@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 import {
-  loadOlderCommentPage,
   pageTaskCommentsNewestFirst,
   showingFirstNotice,
   taskDiscussionUnread,
@@ -67,7 +66,13 @@ describe("task discussion", () => {
     assert.equal(first.page[0]?.id, "c-101");
     const cursor = first.page[first.page.length - 1];
     assert.ok(cursor);
-    const second = loadOlderCommentPage(comments, cursor, 100);
+    const older = comments.filter(
+      (comment) =>
+        comment.createdAt < cursor.createdAt ||
+        (comment.createdAt.getTime() === cursor.createdAt.getTime() &&
+          comment.id < cursor.id),
+    );
+    const second = pageTaskCommentsNewestFirst(older, 100);
     assert.equal(second.page[0]?.id, "c-001");
     assert.equal(second.hasMore, false);
     const action = read("src/app/actions/task-detail.ts");

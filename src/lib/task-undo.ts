@@ -62,11 +62,3 @@ export function spawnedInstanceSafeToRemove(opts: {
 }
 
 export const TASK_UNDO_WINDOW_MS = 15_000;
-
-export function undoWindowOpen(at: Date, now = Date.now()) {
-  return now - at.getTime() <= TASK_UNDO_WINDOW_MS;
-}
-
-export function liveTaskVisible(deletedAt: Date | string | null | undefined) {
-  return !deletedAt;
-}

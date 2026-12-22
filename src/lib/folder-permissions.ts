@@ -107,14 +107,6 @@ export function folderIsOpen(
   return folder.hideFromUnauthorized !== true;
 }
 
-export function folderIsRestricted(
-  folder: Pick<FolderAccessRow, "grants" | "requiredRoleIds"> & {
-    hideFromUnauthorized?: boolean;
-  },
-) {
-  return !folderIsOpen(folder);
-}
-
 export function folderBelongsToWorkspace(
   folder: { workspaceId: string } | null | undefined,
   workspaceId: string,
@@ -521,38 +513,3 @@ export function accessibleFolderIds(
   );
 }
 
-/** Direct counts plus descendants, limited to folders the viewer may open. */
-export function visibleFolderTaskCount(
-  folderId: string,
-  folders: { id: string; parentId: string | null }[],
-  directCounts: Map<string, number>,
-  accessible: ReadonlySet<string>,
-): number {
-  if (!accessible.has(folderId)) return 0;
-  const children = new Map<string, string[]>();
-  for (const folder of folders) {
-    if (!folder.parentId) continue;
-    const list = children.get(folder.parentId) ?? [];
-    list.push(folder.id);
-    children.set(folder.parentId, list);
-  }
-  const walk = (id: string): number => {
-    if (!accessible.has(id)) return 0;
-    let total = directCounts.get(id) ?? 0;
-    for (const childId of children.get(id) ?? []) total += walk(childId);
-    return total;
-  };
-  return walk(folderId);
-}
-
-export function taskVisibleInSearch(opts: {
-  folderId: string;
-  accessibleFolderIds: ReadonlySet<string>;
-  query: string;
-  haystack: string;
-}): boolean {
-  if (!opts.accessibleFolderIds.has(opts.folderId)) return false;
-  const q = opts.query.trim().toLowerCase();
-  if (!q) return true;
-  return opts.haystack.toLowerCase().includes(q);
-}

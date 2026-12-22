@@ -15,10 +15,8 @@ export {
   canAccessFolder,
   canFolderPermission,
   folderIsOpen,
-  taskVisibleInSearch,
   toFolderAccessRow,
   userMatchesFolderRoles,
-  visibleFolderTaskCount,
   type FolderAccessRow,
   type FolderGrant,
   type FolderPermission,
@@ -185,31 +183,6 @@ export async function filterTasksByFolderView<
   T extends { workspaceId: string; folderId: string },
 >(userId: string, tasks: T[]): Promise<T[]> {
   return filterTasksByFolderPermission(userId, tasks, "view");
-}
-
-export async function viewerCanSeeFolder(opts: {
-  userId: string;
-  workspaceId: string;
-  folderId: string;
-}): Promise<boolean> {
-  const membership = await prisma.membership.findUnique({
-    where: {
-      workspaceId_userId: {
-        workspaceId: opts.workspaceId,
-        userId: opts.userId,
-      },
-    },
-    select: { id: true, role: true },
-  });
-  if (!membership) return false;
-  const access = await loadMembershipFolderAccess({
-    workspaceId: opts.workspaceId,
-    membershipId: membership.id,
-    membershipRole: membership.role,
-  });
-  return canAccessFolder(opts.folderId, access.byId, access.userRoleIds, {
-    membershipRole: membership.role,
-  });
 }
 
 export type RoleActivityUnread = {

@@ -11,7 +11,6 @@ import { loadMembershipFolderAccess } from "@/lib/folder-access";
 import { personLabel } from "@/lib/utils";
 
 export {
-  calendarTaskDayKey,
   calendarTaskHref,
   calendarTaskSourceLabel,
   canMoveCalendarTask,

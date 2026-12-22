@@ -1,5 +1,4 @@
-import type { Role, TaskStatus } from "@/generated/prisma/client";
-import { dateOnlyKey } from "@/lib/calendar-date";
+import type { TaskStatus } from "@/generated/prisma/client";
 
 export function calendarTaskHref(task: {
   workspaceId: string;
@@ -7,11 +6,6 @@ export function calendarTaskHref(task: {
   id: string;
 }) {
   return `/app/w/${task.workspaceId}?folder=${task.folderId}&task=${task.id}`;
-}
-
-/** Date-only due dates stay on the stored calendar day, including west of UTC. */
-export function calendarTaskDayKey(dueDate: Date | string) {
-  return dateOnlyKey(dueDate);
 }
 
 export function calendarTaskSourceLabel(task: {
