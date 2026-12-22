@@ -20,7 +20,17 @@ import {
   canManagePeople,
   requireMembership,
 } from "@/lib/permissions";
-import { assertFolderPermission } from "@/lib/folder-access";
+import {
+  assertFolderPermission,
+  loadMembershipFolderAccess,
+} from "@/lib/folder-access";
+import {
+  canAccessFolder,
+  canDeleteTask,
+  canEditTask,
+  canFolderPermission,
+  type FolderPermission,
+} from "@/lib/folder-permissions";
 import { canCompleteOwnTask } from "@/lib/task-complete";
 import {
   canUndoCompleteTask,
@@ -29,7 +39,6 @@ import {
   restoreCompletedStatus,
   spawnedInstanceSafeToRemove,
 } from "@/lib/task-undo";
-import type { FolderPermission } from "@/lib/folder-permissions";
 import { recordTaskActivity } from "@/lib/task-activity";
 import { spawnNextRecurringTask } from "@/lib/recurrence";
 import type { Role, TaskPriority } from "@/generated/prisma/client";
@@ -107,6 +116,105 @@ async function requireFolderAdmin(
     membershipRole,
     "admin",
   );
+}
+
+async function requireTaskCreateAccess(
+  workspaceId: string,
+  membershipId: string,
+  folderId: string,
+  membershipRole?: Role | null,
+): Promise<ActionResult | null> {
+  const access = await loadMembershipFolderAccess({
+    workspaceId,
+    membershipId,
+    membershipRole,
+  });
+  if (
+    !access.byId.has(folderId) ||
+    !canAccessFolder(folderId, access.byId, access.userRoleIds, {
+      membershipRole: access.membershipRole,
+    })
+  ) {
+    return { ok: false, error: "Folder not found." };
+  }
+  if (
+    !canFolderPermission(
+      folderId,
+      access.byId,
+      access.userRoleIds,
+      "claim",
+      { membershipRole: access.membershipRole },
+    )
+  ) {
+    return { ok: false, error: "You can’t claim tasks in this folder." };
+  }
+  return null;
+}
+
+async function requireTaskEditAccess(opts: {
+  workspaceId: string;
+  membershipId: string;
+  membershipRole?: Role | null;
+  folderId: string;
+  userId: string;
+  createdById: string;
+}): Promise<ActionResult | null> {
+  const access = await loadMembershipFolderAccess({
+    workspaceId: opts.workspaceId,
+    membershipId: opts.membershipId,
+    membershipRole: opts.membershipRole,
+  });
+  if (
+    !access.byId.has(opts.folderId) ||
+    !canAccessFolder(opts.folderId, access.byId, access.userRoleIds, {
+      membershipRole: access.membershipRole,
+    })
+  ) {
+    return { ok: false, error: "Task not found." };
+  }
+  if (
+    !canEditTask(opts.folderId, access.byId, access.userRoleIds, {
+      membershipRole: access.membershipRole,
+      userId: opts.userId,
+      createdById: opts.createdById,
+    })
+  ) {
+    return { ok: false, error: "You can’t edit this task." };
+  }
+  return null;
+}
+
+async function requireTaskDeleteAccess(opts: {
+  workspaceId: string;
+  membershipId: string;
+  membershipRole?: Role | null;
+  folderId: string;
+  userId: string;
+  createdById: string;
+}): Promise<ActionResult | null> {
+  const access = await loadMembershipFolderAccess({
+    workspaceId: opts.workspaceId,
+    membershipId: opts.membershipId,
+    membershipRole: opts.membershipRole,
+  });
+  if (
+    !access.byId.has(opts.folderId) ||
+    !canAccessFolder(opts.folderId, access.byId, access.userRoleIds, {
+      membershipRole: access.membershipRole,
+    })
+  ) {
+    return { ok: false, error: "Task not found." };
+  }
+  if (
+    !canDeleteTask(opts.folderId, access.byId, access.userRoleIds, {
+      membershipRole: access.membershipRole,
+      userId: opts.userId,
+      createdById: opts.createdById,
+    })
+  ) {
+    return { ok: false, error: "You can’t delete this task." };
+  }
+  return null;
 }
 
 export async function createFolderAction(
@@ -497,7 +605,7 @@ export async function createTaskAction(
     return { ok: false, error: "That folder is archived. Restore it to add tasks." };
   }
 
-  const deniedCreate = await requireFolderAdmin(
+  const deniedCreate = await requireTaskCreateAccess(
     workspaceId,
     membership.id,
     folderId,
@@ -964,12 +1072,14 @@ export async function updateTaskAction(
     where: { id: taskId, workspaceId, deletedAt: null },
   });
   if (!task) return { ok: false, error: "Task not found." };
-  const denied = await requireFolderAdmin(
+  const denied = await requireTaskEditAccess({
     workspaceId,
-    membership.id,
-    task.folderId,
-    membership.role,
-  );
+    membershipId: membership.id,
+    membershipRole: membership.role,
+    folderId: task.folderId,
+    userId: user.id,
+    createdById: task.createdById,
+  });
   if (denied) return denied;
 
   await prisma.task.update({
@@ -1010,12 +1120,14 @@ export async function deleteTaskAction(
   });
   if (!task) return { ok: false, error: "Task not found." };
 
-  const denied = await requireFolderAdmin(
+  const denied = await requireTaskDeleteAccess({
     workspaceId,
-    membership.id,
-    task.folderId,
-    membership.role,
-  );
+    membershipId: membership.id,
+    membershipRole: membership.role,
+    folderId: task.folderId,
+    userId: user.id,
+    createdById: task.createdById,
+  });
   if (denied) return denied;
 
   await prisma.task.update({

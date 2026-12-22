@@ -247,6 +247,38 @@ export function canFolderPermission(
   return matchingGrant(folder, userRoleIds, "canAdmin");
 }
 
+/**
+ * Edit requires folder view, then claim, creator, or workspace admin-or-above.
+ * View-only non-creators cannot edit. Hidden folders stay inaccessible.
+ */
+export function canEditTask(
+  folderId: string,
+  foldersById: Map<string, FolderAccessRow>,
+  userRoleIds: ReadonlySet<string>,
+  opts: FolderVisibilityOpts & { userId: string; createdById: string },
+): boolean {
+  if (!canAccessFolder(folderId, foldersById, userRoleIds, opts)) return false;
+  if (isPrivilegedViewer(opts.membershipRole)) return true;
+  if (opts.createdById === opts.userId) return true;
+  return canFolderPermission(folderId, foldersById, userRoleIds, "claim", opts);
+}
+
+/**
+ * Delete requires folder view, then folder admin, creator, or workspace admin-or-above.
+ * Claim-only non-creators cannot delete.
+ */
+export function canDeleteTask(
+  folderId: string,
+  foldersById: Map<string, FolderAccessRow>,
+  userRoleIds: ReadonlySet<string>,
+  opts: FolderVisibilityOpts & { userId: string; createdById: string },
+): boolean {
+  if (!canAccessFolder(folderId, foldersById, userRoleIds, opts)) return false;
+  if (isPrivilegedViewer(opts.membershipRole)) return true;
+  if (opts.createdById === opts.userId) return true;
+  return canFolderPermission(folderId, foldersById, userRoleIds, "admin", opts);
+}
+
 function shouldHideUnauthorized(folder: FolderAccessRow): boolean {
   if (folder.alwaysAccessible) return false;
   if (folder.alwaysVisible) return false;

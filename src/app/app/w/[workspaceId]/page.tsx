@@ -586,6 +586,18 @@ export default async function WorkspacePage({
     !workspaceArchived &&
     !folderArchived &&
     (!currentFolder || accessibleFolderIds.has(currentFolder.id));
+  const canCreateTask =
+    !previewing &&
+    !workspaceArchived &&
+    !folderArchived &&
+    Boolean(currentFolder) &&
+    canFolderPermission(
+      currentFolder!.id,
+      foldersById,
+      userRoleIds,
+      "claim",
+      visibilityOpts,
+    );
   const canInvite =
     !previewing && canManagePeople(membership.role) && !workspaceArchived;
   const canArchive = !previewing && canManagePeople(membership.role);
@@ -1320,7 +1332,7 @@ export default async function WorkspacePage({
               ) : null}
             </div>
 
-            {!inbox && canEdit && currentFolder ? (
+            {!inbox && canCreateTask && currentFolder ? (
               <WorkspaceAddTaskPanel
                 workspaceId={workspaceId}
                 folderId={currentFolder.id}
@@ -1362,6 +1374,7 @@ export default async function WorkspacePage({
                   lastReadAt: readAtByTask.get(task.id) ?? null,
                   comments: commentsByTask.get(task.id) ?? [],
                 }),
+                createdById: task.createdBy.id,
                 canClaimFolder:
                   !previewing &&
                   canFolderPermission(
@@ -1369,6 +1382,15 @@ export default async function WorkspacePage({
                     foldersById,
                     userRoleIds,
                     "claim",
+                    visibilityOpts,
+                  ),
+                canAdminFolder:
+                  !previewing &&
+                  canFolderPermission(
+                    task.folderId,
+                    foldersById,
+                    userRoleIds,
+                    "admin",
                     visibilityOpts,
                   ),
                 canReviewFolder:

@@ -89,7 +89,9 @@ export type WorkspaceTaskData = {
   /** False until checklist and history are loaded for an expanded row. */
   detailsLoaded?: boolean;
   unreadDiscussion?: boolean;
+  createdById?: string;
   canClaimFolder?: boolean;
+  canAdminFolder?: boolean;
   canReviewFolder?: boolean;
 };
 
@@ -103,12 +105,18 @@ function TaskEditorMenu({
   task,
   highlightMenu = false,
   moveOptions = [],
+  canEditTask = false,
+  canDeleteTask = false,
+  canManageTask = false,
 }: {
   workspaceId: string;
   task: WorkspaceTaskData;
   /** Blink the ⋮ during onboarding until the user opens it. */
   highlightMenu?: boolean;
   moveOptions?: FolderMoveOption[];
+  canEditTask?: boolean;
+  canDeleteTask?: boolean;
+  canManageTask?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const [panel, setPanel] = useState<
@@ -264,6 +272,7 @@ function TaskEditorMenu({
     >
       {panel === "menu" ? (
         <>
+          {canEditTask ? (
           <button
             type="button"
             role="menuitem"
@@ -272,7 +281,8 @@ function TaskEditorMenu({
           >
             Rename / modify
           </button>
-          {taskMoveChoices.length > 0 ? (
+          ) : null}
+          {canManageTask && taskMoveChoices.length > 0 ? (
             <button
               type="button"
               role="menuitem"
@@ -285,7 +295,7 @@ function TaskEditorMenu({
               Move…
             </button>
           ) : null}
-          {task.assigneeId && task.status !== "DONE" ? (
+          {canManageTask && task.assigneeId && task.status !== "DONE" ? (
             <button
               type="button"
               role="menuitem"
@@ -295,6 +305,7 @@ function TaskEditorMenu({
               Force unclaim
             </button>
           ) : null}
+          {canDeleteTask ? (
           <button
             type="button"
             role="menuitem"
@@ -307,6 +318,7 @@ function TaskEditorMenu({
           >
             Delete
           </button>
+          ) : null}
           {error ? (
             <p className="px-3 py-2 text-xs text-[#9b2f22]">{error}</p>
           ) : null}
@@ -621,6 +633,11 @@ export function WorkspaceTaskRow({
     (task.status === "CLAIMED" || task.status === "OPEN");
   const canChecklist = task.assigneeId === userId && task.status === "CLAIMED";
   const canAddPrivateTag = task.assigneeId === userId;
+  const canEditThisTask =
+    task.canClaimFolder === true || task.createdById === userId;
+  const canDeleteThisTask =
+    task.canAdminFolder === true || task.createdById === userId;
+  const showTaskMenu = canEdit || canEditThisTask || canDeleteThisTask;
   const claimLabel =
     isOpenAssigned && task.assigneeId === userId
       ? "Claim assignment"
@@ -657,7 +674,7 @@ export function WorkspaceTaskRow({
     ? `Completed ${format(task.completedAt, "MMM d, yyyy")}`
     : "Completed";
   const { blink } = useWorkspaceOnboarding();
-  const highlightTaskMenu = canEdit && blink("task-menu");
+  const highlightTaskMenu = showTaskMenu && blink("task-menu");
 
   const existingPublic = new Set(
     task.tags.filter((tt) => tt.tag.isPublic).map((tt) => tt.tag.name.toLowerCase()),
@@ -916,7 +933,7 @@ export function WorkspaceTaskRow({
                 {task.status.replace("_", " ")}
               </span>
             )}
-            {canEdit ? (
+            {showTaskMenu ? (
               <span
                 className="ml-auto inline-flex"
                 onClick={(e) => e.stopPropagation()}
@@ -927,6 +944,9 @@ export function WorkspaceTaskRow({
                   task={task}
                   highlightMenu={highlightTaskMenu}
                   moveOptions={moveOptions}
+                  canEditTask={canEditThisTask}
+                  canDeleteTask={canDeleteThisTask}
+                  canManageTask={canEdit}
                 />
               </span>
             ) : null}

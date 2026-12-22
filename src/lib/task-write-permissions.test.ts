@@ -1,0 +1,544 @@
+import assert from "node:assert/strict";
+import { after, before, describe, it, mock } from "node:test";
+
+let sessionToken = "";
+
+mock.module("next/headers", {
+  namedExports: {
+    cookies: async () => ({
+      get: (name: string) =>
+        name === "rowgon_session" && sessionToken
+          ? { value: sessionToken }
+          : undefined,
+      set: () => {},
+      delete: () => {},
+    }),
+    headers: async () => new Headers(),
+  },
+});
+
+mock.module("next/cache", {
+  namedExports: {
+    revalidatePath: () => {},
+    revalidateTag: () => {},
+  },
+});
+
+import { prisma } from "./db";
+
+type CreateTaskAction = typeof import("../app/actions/tasks").createTaskAction;
+type UpdateTaskAction = typeof import("../app/actions/tasks").updateTaskAction;
+type DeleteTaskAction = typeof import("../app/actions/tasks").deleteTaskAction;
+type ReviewTaskAction = typeof import("../app/actions/tasks").reviewTaskAction;
+type LoadTaskDetailAction =
+  typeof import("../app/actions/task-detail").loadTaskDetailAction;
+
+let createTaskAction: CreateTaskAction;
+let updateTaskAction: UpdateTaskAction;
+let deleteTaskAction: DeleteTaskAction;
+let reviewTaskAction: ReviewTaskAction;
+let loadTaskDetailAction: LoadTaskDetailAction;
+
+const stamp = `r4p1-${Date.now()}`;
+
+type Actor = {
+  userId: string;
+  membershipId: string;
+  token: string;
+  role: "OWNER" | "ADMIN" | "EDITOR" | "MEMBER";
+};
+
+let workspaceId = "";
+let openFolderId = "";
+let hiddenFolderId = "";
+let viewOnlyFolderId = "";
+let adminFolderId = "";
+let owner: Actor;
+let workspaceAdmin: Actor;
+let editorClaim: Actor;
+let memberClaim: Actor;
+let viewOnlyMember: Actor;
+let hiddenMember: Actor;
+let folderAdminEditor: Actor;
+let createdByMemberTaskId = "";
+let createdByEditorTaskId = "";
+let reviewTaskId = "";
+let hiddenTaskId = "";
+let adminFolderTaskId = "";
+
+function asActor(actor: Actor) {
+  sessionToken = actor.token;
+}
+
+function form(entries: Record<string, string>) {
+  const fd = new FormData();
+  for (const [key, value] of Object.entries(entries)) fd.set(key, value);
+  return fd;
+}
+
+function isNotFound(result: { ok: boolean; error?: string } | null) {
+  return Boolean(
+    result &&
+      !result.ok &&
+      /not found/i.test(result.error ?? ""),
+  );
+}
+
+async function makeUser(suffix: string) {
+  return prisma.user.create({
+    data: {
+      username: `${stamp}-${suffix}`,
+      passwordHash: "test-hash",
+    },
+  });
+}
+
+async function makeMember(
+  userId: string,
+  role: Actor["role"],
+  customRoleId?: string,
+): Promise<Actor> {
+  const membership = await prisma.membership.create({
+    data: { workspaceId, userId, role },
+  });
+  if (customRoleId) {
+    await prisma.membershipRole.create({
+      data: { membershipId: membership.id, roleId: customRoleId },
+    });
+  }
+  const token = `${stamp}-${userId}`;
+  await prisma.session.create({
+    data: {
+      token,
+      userId,
+      expiresAt: new Date(Date.now() + 60 * 60 * 1000),
+    },
+  });
+  return { userId, membershipId: membership.id, token, role };
+}
+
+describe("task create/edit permission matrix", () => {
+  before(async () => {
+    ({ createTaskAction, updateTaskAction, deleteTaskAction, reviewTaskAction } =
+      await import("../app/actions/tasks"));
+    ({ loadTaskDetailAction } = await import("../app/actions/task-detail"));
+    const ownerUser = await makeUser("owner");
+    const workspace = await prisma.workspace.create({
+      data: { name: `${stamp}-ws`, ownerId: ownerUser.id },
+    });
+    workspaceId = workspace.id;
+
+    const claimRole = await prisma.workspaceRole.create({
+      data: { workspaceId, name: `${stamp}-claim` },
+    });
+    const viewRole = await prisma.workspaceRole.create({
+      data: { workspaceId, name: `${stamp}-view` },
+    });
+    const adminRole = await prisma.workspaceRole.create({
+      data: { workspaceId, name: `${stamp}-admin` },
+    });
+    const hiddenRole = await prisma.workspaceRole.create({
+      data: { workspaceId, name: `${stamp}-hidden` },
+    });
+
+    owner = await makeMember(ownerUser.id, "OWNER");
+    workspaceAdmin = await makeMember((await makeUser("admin")).id, "ADMIN");
+    editorClaim = await makeMember(
+      (await makeUser("editor")).id,
+      "EDITOR",
+      claimRole.id,
+    );
+    memberClaim = await makeMember(
+      (await makeUser("member")).id,
+      "MEMBER",
+      claimRole.id,
+    );
+    viewOnlyMember = await makeMember(
+      (await makeUser("view")).id,
+      "MEMBER",
+      viewRole.id,
+    );
+    hiddenMember = await makeMember(
+      (await makeUser("hidden")).id,
+      "MEMBER",
+      hiddenRole.id,
+    );
+    folderAdminEditor = await makeMember(
+      (await makeUser("folder-admin")).id,
+      "EDITOR",
+      adminRole.id,
+    );
+
+    openFolderId = (
+      await prisma.folder.create({
+        data: { workspaceId, name: `${stamp}-open` },
+      })
+    ).id;
+
+    hiddenFolderId = (
+      await prisma.folder.create({
+        data: {
+          workspaceId,
+          name: `${stamp}-hidden`,
+          hideFromUnauthorized: true,
+          requiredRoles: {
+            create: {
+              roleId: claimRole.id,
+              canView: true,
+              canClaim: true,
+              canReview: false,
+              canAdmin: false,
+            },
+          },
+        },
+      })
+    ).id;
+
+    viewOnlyFolderId = (
+      await prisma.folder.create({
+        data: {
+          workspaceId,
+          name: `${stamp}-view`,
+          hideFromUnauthorized: true,
+          requiredRoles: {
+            create: [
+              {
+                roleId: viewRole.id,
+                canView: true,
+                canClaim: false,
+                canReview: false,
+                canAdmin: false,
+              },
+              {
+                roleId: claimRole.id,
+                canView: true,
+                canClaim: true,
+                canReview: false,
+                canAdmin: false,
+              },
+            ],
+          },
+        },
+      })
+    ).id;
+
+    adminFolderId = (
+      await prisma.folder.create({
+        data: {
+          workspaceId,
+          name: `${stamp}-admin-folder`,
+          hideFromUnauthorized: true,
+          requiredRoles: {
+            create: [
+              {
+                roleId: adminRole.id,
+                canView: true,
+                canClaim: true,
+                canReview: false,
+                canAdmin: true,
+              },
+              {
+                roleId: claimRole.id,
+                canView: true,
+                canClaim: true,
+                canReview: false,
+                canAdmin: false,
+              },
+            ],
+          },
+        },
+      })
+    ).id;
+
+    createdByMemberTaskId = (
+      await prisma.task.create({
+        data: {
+          workspaceId,
+          folderId: viewOnlyFolderId,
+          name: "member task",
+          createdById: viewOnlyMember.userId,
+        },
+      })
+    ).id;
+    createdByEditorTaskId = (
+      await prisma.task.create({
+        data: {
+          workspaceId,
+          folderId: openFolderId,
+          name: "editor task",
+          createdById: editorClaim.userId,
+        },
+      })
+    ).id;
+    reviewTaskId = (
+      await prisma.task.create({
+        data: {
+          workspaceId,
+          folderId: openFolderId,
+          name: "review task",
+          createdById: memberClaim.userId,
+          status: "IN_REVIEW",
+          assigneeId: memberClaim.userId,
+        },
+      })
+    ).id;
+    hiddenTaskId = (
+      await prisma.task.create({
+        data: {
+          workspaceId,
+          folderId: hiddenFolderId,
+          name: "hidden task",
+          createdById: memberClaim.userId,
+        },
+      })
+    ).id;
+    adminFolderTaskId = (
+      await prisma.task.create({
+        data: {
+          workspaceId,
+          folderId: adminFolderId,
+          name: "admin folder task",
+          createdById: memberClaim.userId,
+        },
+      })
+    ).id;
+  });
+
+  after(async () => {
+    sessionToken = "";
+    if (!workspaceId) return;
+    await prisma.workspace.delete({ where: { id: workspaceId } }).catch(() => null);
+    await prisma.user.deleteMany({
+      where: { username: { startsWith: stamp } },
+    });
+  });
+
+  it("1. member with claim in open folder creates a task", async () => {
+    asActor(memberClaim);
+    const name = `${stamp}-member-create`;
+    const result = await createTaskAction(
+      null,
+      form({ workspaceId, folderId: openFolderId, name }),
+    );
+    assert.equal(result.ok, true, result.ok ? "" : result.error);
+    const created = await prisma.task.findFirst({
+      where: { workspaceId, folderId: openFolderId, name, deletedAt: null },
+    });
+    assert.ok(created);
+  });
+
+  it("2. editor with claim in open folder creates and edits a task", async () => {
+    asActor(editorClaim);
+    const name = `${stamp}-editor-create`;
+    const created = await createTaskAction(
+      null,
+      form({ workspaceId, folderId: openFolderId, name }),
+    );
+    assert.equal(created.ok, true, created.ok ? "" : created.error);
+    const edited = await updateTaskAction(
+      null,
+      form({
+        workspaceId,
+        taskId: createdByEditorTaskId,
+        name: "editor edited",
+        description: "updated",
+        priority: "HIGH",
+      }),
+    );
+    assert.equal(edited.ok, true, edited.ok ? "" : edited.error);
+    const task = await prisma.task.findUnique({
+      where: { id: createdByEditorTaskId },
+    });
+    assert.equal(task?.name, "editor edited");
+  });
+
+  it("3. view-only member create is rejected", async () => {
+    asActor(viewOnlyMember);
+    const result = await createTaskAction(
+      null,
+      form({
+        workspaceId,
+        folderId: viewOnlyFolderId,
+        name: `${stamp}-view-create`,
+      }),
+    );
+    assert.equal(result.ok, false);
+    if (!result.ok) assert.equal(isNotFound(result), false);
+  });
+
+  it("4. view-only non-creator edit is rejected", async () => {
+    asActor(viewOnlyMember);
+    const other = await prisma.task.create({
+      data: {
+        workspaceId,
+        folderId: viewOnlyFolderId,
+        name: "someone else",
+        createdById: memberClaim.userId,
+      },
+    });
+    const result = await updateTaskAction(
+      null,
+      form({
+        workspaceId,
+        taskId: other.id,
+        name: "hijack",
+        description: "",
+        priority: "MEDIUM",
+      }),
+    );
+    assert.equal(result.ok, false);
+    if (!result.ok) assert.equal(isNotFound(result), false);
+    const task = await prisma.task.findUnique({ where: { id: other.id } });
+    assert.equal(task?.name, "someone else");
+  });
+
+  it("5. creator who is now view-only edits own task", async () => {
+    asActor(viewOnlyMember);
+    const result = await updateTaskAction(
+      null,
+      form({
+        workspaceId,
+        taskId: createdByMemberTaskId,
+        name: "creator edited",
+        description: "",
+        priority: "LOW",
+      }),
+    );
+    assert.equal(result.ok, true, result.ok ? "" : result.error);
+    const task = await prisma.task.findUnique({
+      where: { id: createdByMemberTaskId },
+    });
+    assert.equal(task?.name, "creator edited");
+  });
+
+  it("6. claim-only non-creator delete is rejected", async () => {
+    asActor(memberClaim);
+    const result = await deleteTaskAction(
+      null,
+      form({ workspaceId, taskId: createdByEditorTaskId }),
+    );
+    assert.equal(result.ok, false);
+    const task = await prisma.task.findUnique({
+      where: { id: createdByEditorTaskId },
+    });
+    assert.equal(task?.deletedAt, null);
+  });
+
+  it("7. creator, folder-admin, and workspace admin can delete", async () => {
+    const own = await prisma.task.create({
+      data: {
+        workspaceId,
+        folderId: openFolderId,
+        name: "creator delete",
+        createdById: memberClaim.userId,
+      },
+    });
+    asActor(memberClaim);
+    const creatorDelete = await deleteTaskAction(
+      null,
+      form({ workspaceId, taskId: own.id }),
+    );
+    assert.equal(creatorDelete.ok, true, creatorDelete.ok ? "" : creatorDelete.error);
+
+    asActor(folderAdminEditor);
+    const adminDelete = await deleteTaskAction(
+      null,
+      form({ workspaceId, taskId: adminFolderTaskId }),
+    );
+    assert.equal(adminDelete.ok, true, adminDelete.ok ? "" : adminDelete.error);
+
+    const anyTask = await prisma.task.create({
+      data: {
+        workspaceId,
+        folderId: openFolderId,
+        name: "workspace admin delete",
+        createdById: memberClaim.userId,
+      },
+    });
+    asActor(workspaceAdmin);
+    const workspaceDelete = await deleteTaskAction(
+      null,
+      form({ workspaceId, taskId: anyTask.id }),
+    );
+    assert.equal(
+      workspaceDelete.ok,
+      true,
+      workspaceDelete.ok ? "" : workspaceDelete.error,
+    );
+    asActor(owner);
+  });
+
+  it("8. editor with claim but no canReview cannot approve or send back", async () => {
+    asActor(editorClaim);
+    const approve = await reviewTaskAction(
+      null,
+      form({
+        workspaceId,
+        taskId: reviewTaskId,
+        decision: "approve",
+      }),
+    );
+    assert.equal(approve.ok, false);
+    const sendBack = await reviewTaskAction(
+      null,
+      form({
+        workspaceId,
+        taskId: reviewTaskId,
+        decision: "reopen",
+        reason: "needs work",
+      }),
+    );
+    assert.equal(sendBack.ok, false);
+    const task = await prisma.task.findUnique({ where: { id: reviewTaskId } });
+    assert.equal(task?.status, "IN_REVIEW");
+
+    asActor(folderAdminEditor);
+    const folderAdminReview = await reviewTaskAction(
+      null,
+      form({
+        workspaceId,
+        taskId: reviewTaskId,
+        decision: "approve",
+      }),
+    );
+    assert.equal(folderAdminReview.ok, false);
+  });
+
+  it("9. member with no folder view gets not-found for create, edit, delete, and detail", async () => {
+    asActor(hiddenMember);
+    const created = await createTaskAction(
+      null,
+      form({
+        workspaceId,
+        folderId: hiddenFolderId,
+        name: `${stamp}-hidden-create`,
+      }),
+    );
+    assert.equal(created.ok, false);
+    assert.equal(isNotFound(created), true);
+
+    const edited = await updateTaskAction(
+      null,
+      form({
+        workspaceId,
+        taskId: hiddenTaskId,
+        name: "nope",
+        description: "",
+        priority: "MEDIUM",
+      }),
+    );
+    assert.equal(edited.ok, false);
+    assert.equal(isNotFound(edited), true);
+
+    const deleted = await deleteTaskAction(
+      null,
+      form({ workspaceId, taskId: hiddenTaskId }),
+    );
+    assert.equal(deleted.ok, false);
+    assert.equal(isNotFound(deleted), true);
+
+    const detail = await loadTaskDetailAction(hiddenTaskId);
+    assert.equal(detail.ok, false);
+    assert.equal(isNotFound(detail), true);
+  });
+});
