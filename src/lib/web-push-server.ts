@@ -313,27 +313,30 @@ export async function saveWebPushVapidConfig(input: {
   }
 
   const previous = await resolveVapidCreds();
-  await prisma.webPushVapidConfig.upsert({
-    where: { id: "default" },
-    create: {
-      id: "default",
-      publicKey,
-      privateKey,
-      subject,
-      updatedById: input.updatedById ?? null,
-    },
-    update: {
-      publicKey,
-      privateKey,
-      subject,
-      updatedById: input.updatedById ?? null,
-    },
+  const keyChanged = !previous || previous.publicKey !== publicKey;
+  await prisma.$transaction(async (tx) => {
+    await tx.webPushVapidConfig.upsert({
+      where: { id: "default" },
+      create: {
+        id: "default",
+        publicKey,
+        privateKey,
+        subject,
+        updatedById: input.updatedById ?? null,
+      },
+      update: {
+        publicKey,
+        privateKey,
+        subject,
+        updatedById: input.updatedById ?? null,
+      },
+    });
+    // Browser subscriptions are bound to the public key they were created with.
+    if (keyChanged) {
+      await tx.webPushSubscription.deleteMany({});
+    }
   });
   resetWebPushVapidCache();
-  // Browser subscriptions are bound to the public key they were created with.
-  if (!previous || previous.publicKey !== publicKey) {
-    await prisma.webPushSubscription.deleteMany({});
-  }
   return { ok: true };
 }
 
@@ -347,10 +350,12 @@ export async function rotateWebPushVapidConfig(updatedById: string): Promise<
   | { ok: false; error: string }
 > {
   const generated = webpush.generateVAPIDKeys();
+  const current = await resolveVapidCreds();
   const subscriptionsCleared = await prisma.webPushSubscription.count();
   const saved = await saveWebPushVapidConfig({
     publicKey: generated.publicKey,
     privateKey: generated.privateKey,
+    subject: current?.subject,
     updatedById,
   });
   if (!saved.ok) return saved;

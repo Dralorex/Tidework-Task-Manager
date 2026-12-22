@@ -103,6 +103,7 @@ export async function buildWeeklyDigest(
       },
       include: { workspace: true },
       orderBy: [{ dueDate: "asc" }, { name: "asc" }],
+      take: 400,
     }),
   );
 
@@ -145,10 +146,10 @@ export async function buildWeeklyDigest(
   return {
     username: user.username,
     weekLabel: `${formatDateOnly(todayKey, "short")} – ${formatDateOnly(weekEndKey, "short")}`,
-    overdue,
-    dueSoon,
-    inReview,
-    claimedOpen,
+    overdue: overdue.slice(0, 40),
+    dueSoon: dueSoon.slice(0, 40),
+    inReview: inReview.slice(0, 40),
+    claimedOpen: claimedOpen.slice(0, 40),
   };
 }
 

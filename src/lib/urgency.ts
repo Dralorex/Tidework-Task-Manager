@@ -10,9 +10,10 @@ import {
  * Urgency:
  * - Base: manual priority (10–80, eight levels × 10)
  * - Date: due pressure (0–90) via cubic ease-in toward the due date
- * - Total: Base + Date, uncapped, so a Critical overdue task still ranks
- *   above a Minimal overdue task. Near deadlines, Date can still force the
- *   Critical band even from a Minimal base (~2 days out).
+ * - Total: Base + Date, uncapped internally (max ~170), so sorting keeps
+ *   order between maxed tasks. User-facing Total numbers are min(100, total).
+ *   Near deadlines, Date can still force the Critical band even from a
+ *   Minimal base (~2 days out).
  */
 
 export const PRIORITY_WEIGHT: Record<TaskPriority, number> = {
@@ -135,6 +136,11 @@ export function urgencyScore(
   return urgencyParts(priority, dueDate, now, timeZone).total;
 }
 
+/** User-facing Total. Sorting still uses the unclamped Base + Date. */
+export function displayTotal(total: number): number {
+  return Math.min(100, total);
+}
+
 export type UrgencyLevel = "critical" | "high" | "medium" | "low" | "calm";
 
 /** Map Total onto visual urgency bands. Critical starts at 80. */
@@ -197,8 +203,9 @@ export function formatTotalHover(
   total: number,
   parts?: { base: number; date: number },
 ): string {
-  if (!parts) return `Total urgency: ${total}`;
-  return `Total ${total} = Base ${parts.base} + Date ${parts.date}`;
+  const shown = displayTotal(total);
+  if (!parts) return `Total urgency: ${shown}`;
+  return `Total = Base + Date (shown capped at 100)`;
 }
 
 /** Notify when Date pressure reaches “Soon” (~7 days on the curve). */

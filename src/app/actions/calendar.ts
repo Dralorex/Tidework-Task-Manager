@@ -13,6 +13,8 @@ import {
   zonedDayKey,
 } from "@/lib/calendar-date";
 import {
+  EVENT_DESCRIPTION_MAX,
+  EVENT_TITLE_MAX,
   parseEventTimes,
   parseRecurrenceCadence,
   shiftSpanByDays,
@@ -33,6 +35,18 @@ function parseEventFields(formData: FormData, timeZone: string) {
   const untilRaw = String(formData.get("recurrenceUntil") ?? "").trim();
 
   if (!title) return { ok: false as const, error: "Title is required." };
+  if (title.length > EVENT_TITLE_MAX) {
+    return {
+      ok: false as const,
+      error: `Title can be at most ${EVENT_TITLE_MAX} characters.`,
+    };
+  }
+  if (description.length > EVENT_DESCRIPTION_MAX) {
+    return {
+      ok: false as const,
+      error: `Description can be at most ${EVENT_DESCRIPTION_MAX} characters.`,
+    };
+  }
   if (!dateRaw) return { ok: false as const, error: "Pick a date." };
 
   const times = parseEventTimes({

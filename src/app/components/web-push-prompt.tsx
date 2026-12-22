@@ -27,7 +27,9 @@ export function WebPushPrompt() {
     if (typeof window === "undefined") return;
 
     void registerPushServiceWorker().then(() => {
-      void resubscribeIfPushKeyChanged();
+      void resubscribeIfPushKeyChanged().then((result) => {
+        if (!result.ok) setError(result.error);
+      });
     });
 
     // iPhone / iPad Safari (or other) tab — guided Home Screen / notif help.

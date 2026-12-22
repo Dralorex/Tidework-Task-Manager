@@ -83,6 +83,46 @@ describe("calendar span", () => {
     );
   });
 
+  it("still finds current days for a daily series older than 400 days", () => {
+    const starts = occurrenceStartDays(
+      {
+        date: parseDateOnly("2025-01-01")!,
+        allDay: true,
+        recurrenceCadence: "daily",
+      },
+      DENVER,
+      "2026-12-20",
+      "2026-12-22",
+    );
+    assert.deepEqual(starts, ["2026-12-20", "2026-12-21", "2026-12-22"]);
+  });
+
+  it("keeps a Jan 31 monthly series on month-end without drifting to the 28th", () => {
+    const starts = occurrenceStartDays(
+      {
+        date: parseDateOnly("2026-01-31")!,
+        allDay: true,
+        recurrenceCadence: "monthly",
+      },
+      DENVER,
+      "2026-01-01",
+      "2026-03-31",
+    );
+    assert.deepEqual(starts, ["2026-01-31", "2026-02-28", "2026-03-31"]);
+  });
+
+  it("rejects an event title or span past the server cap", () => {
+    const longSpan = parseEventTimes({
+      dateRaw: "2026-12-01",
+      endDateRaw: "2027-02-01",
+      allDay: true,
+      startTime: "",
+      endTime: "",
+      timeZone: DENVER,
+    });
+    assert.equal(longSpan.ok, false);
+  });
+
   it("expands a weekly series into dated occurrence ids", () => {
     const rows = expandEventOccurrences(
       {

@@ -37,8 +37,8 @@ describe("task discussion", () => {
 
     const detail = read("src/app/actions/task-detail.ts");
     assert.match(detail, /assertCanAccessFolder/);
-    assert.match(detail, /access\.ok/);
-    assert.match(detail, /canDiscuss: access\.ok/);
+    assert.match(detail, /taskDetailAllowed/);
+    assert.match(detail, /hiddenFolderTaskDetail/);
   });
 
   it("keeps chat retention from deleting task comments", () => {

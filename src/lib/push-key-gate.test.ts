@@ -34,7 +34,15 @@ describe("push key admin gate", () => {
     assert.match(action, /if \(!canManageWebPushKeys\(user\)\)/);
     assert.match(action, /Only a site admin can change push keys/);
     assert.match(route, /pushKeyWriteDenied/);
+    assert.match(route, /body\.rotate === true/);
     assert.match(route, /status: denied\?\.status \?\? 401/);
+    const server = read("src/lib/web-push-server.ts");
+    assert.match(server, /prisma\.\$transaction/);
+    assert.match(server, /subject: current\?\.subject/);
+    const client = read("src/lib/web-push-client.ts");
+    assert.match(client, /sub\.unsubscribe\(\)/);
+    const ui = read("src/app/components/web-push-settings.tsx");
+    assert.match(ui, /window\.confirm/);
     assert.doesNotMatch(route, /privateKey: rotated/);
     assert.doesNotMatch(route, /privateKey: generated/);
     assert.doesNotMatch(action, /privateKey: result/);

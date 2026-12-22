@@ -13,7 +13,10 @@ export type PlanDefinition = {
   maxSeats: number | null;
   maxCustomRoles: number | null;
   maxGroupChats: number | null;
-  /** Storage bytes; 0 = none. */
+  /**
+   * Placeholder for future file-sharing / upload storage.
+   * Third pool, not shipped. Do not enforce or publish until file sharing ships.
+   */
   storageBytes: number;
   features: {
     audit: boolean;
@@ -33,7 +36,7 @@ export const PLANS: Record<PlanId, PlanDefinition> = {
     maxSeats: 10,
     maxCustomRoles: 2,
     maxGroupChats: 1,
-    storageBytes: 0,
+    storageBytes: 0, // placeholder: file sharing not shipped
     features: {
       audit: false,
       bulkAdmin: false,
@@ -50,7 +53,7 @@ export const PLANS: Record<PlanId, PlanDefinition> = {
     maxSeats: 25,
     maxCustomRoles: 10,
     maxGroupChats: null,
-    storageBytes: 5 * 1024 * 1024 * 1024,
+    storageBytes: 5 * 1024 * 1024 * 1024, // placeholder: file sharing not shipped
     features: {
       audit: false,
       bulkAdmin: false,
@@ -67,7 +70,7 @@ export const PLANS: Record<PlanId, PlanDefinition> = {
     maxSeats: 100,
     maxCustomRoles: null,
     maxGroupChats: null,
-    storageBytes: 50 * 1024 * 1024 * 1024,
+    storageBytes: 50 * 1024 * 1024 * 1024, // placeholder: file sharing not shipped
     features: {
       audit: true,
       bulkAdmin: true,
@@ -84,7 +87,7 @@ export const PLANS: Record<PlanId, PlanDefinition> = {
     maxSeats: null,
     maxCustomRoles: null,
     maxGroupChats: null,
-    storageBytes: 0, // org-pooled later
+    storageBytes: 100 * 1024 * 1024 * 1024, // placeholder: file sharing not shipped
     features: {
       audit: true,
       bulkAdmin: true,

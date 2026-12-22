@@ -9,6 +9,10 @@ import {
 
 export type CalendarRecurrence = "daily" | "weekly" | "monthly";
 
+export const EVENT_TITLE_MAX = 120;
+export const EVENT_DESCRIPTION_MAX = 2000;
+export const EVENT_SPAN_MAX_DAYS = 31;
+
 export type CalendarSpanInput = {
   date: Date | string;
   endDate?: Date | string | null;
@@ -50,7 +54,10 @@ export function eventSpanDayKeys(
 ): string[] {
   const start = eventStartDayKey(event, timeZone);
   const end = eventEndDayKey(event, timeZone);
-  const span = Math.max(0, diffCalendarDays(end, start));
+  const span = Math.min(
+    EVENT_SPAN_MAX_DAYS - 1,
+    Math.max(0, diffCalendarDays(end, start)),
+  );
   const keys: string[] = [];
   for (let i = 0; i <= span; i++) keys.push(addCalendarDays(start, i));
   return keys;
@@ -69,13 +76,33 @@ function addMonthsToDayKey(dayKey: string, months: number) {
   return dateOnlyKey(date);
 }
 
-function nextOccurrenceDay(
-  dayKey: string,
+function occurrenceDayFromStart(
+  first: string,
   cadence: CalendarRecurrence,
+  index: number,
 ): string {
-  if (cadence === "daily") return addCalendarDays(dayKey, 1);
-  if (cadence === "weekly") return addCalendarDays(dayKey, 7);
-  return addMonthsToDayKey(dayKey, 1);
+  if (cadence === "daily") return addCalendarDays(first, index);
+  if (cadence === "weekly") return addCalendarDays(first, index * 7);
+  return addMonthsToDayKey(first, index);
+}
+
+function startIndexNearRange(
+  first: string,
+  cadence: CalendarRecurrence,
+  rangeStart: string,
+  duration: number,
+): number {
+  if (first >= rangeStart) return 0;
+  const daysBefore = Math.max(0, diffCalendarDays(rangeStart, first) - duration);
+  if (cadence === "daily") return daysBefore;
+  if (cadence === "weekly") return Math.floor(daysBefore / 7);
+  const firstDate = parseDateOnly(first);
+  const rangeDate = parseDateOnly(rangeStart);
+  if (!firstDate || !rangeDate) return 0;
+  const months =
+    (rangeDate.getUTCFullYear() - firstDate.getUTCFullYear()) * 12 +
+    (rangeDate.getUTCMonth() - firstDate.getUTCMonth());
+  return Math.max(0, months - 1);
 }
 
 /**
@@ -100,23 +127,25 @@ export function occurrenceStartDays(
     return [first];
   }
 
+  const duration = Math.min(
+    EVENT_SPAN_MAX_DAYS - 1,
+    Math.max(0, diffCalendarDays(eventEndDayKey(event, timeZone), first)),
+  );
   const starts: string[] = [];
-  let cursor = first;
+  let index = startIndexNearRange(first, cadence, rangeStart, duration);
   let guard = 0;
-  while (cursor <= rangeEnd && guard < limit) {
+  while (guard < limit) {
     guard += 1;
+    const cursor = occurrenceDayFromStart(first, cadence, index);
+    if (cursor > rangeEnd) break;
     if (until && cursor > until) break;
-    const duration = Math.max(
-      0,
-      diffCalendarDays(eventEndDayKey(event, timeZone), first),
-    );
     const occurrenceEnd = addCalendarDays(cursor, duration);
     if (occurrenceEnd >= rangeStart && cursor <= rangeEnd) {
       starts.push(cursor);
     }
-    const next = nextOccurrenceDay(cursor, cadence);
+    const next = occurrenceDayFromStart(first, cadence, index + 1);
     if (next <= cursor) break;
-    cursor = next;
+    index += 1;
   }
   return starts;
 }
@@ -215,6 +244,12 @@ export function parseEventTimes(opts: {
   if (!endDay) return { ok: false, error: "Invalid end date." };
   if (endDateRaw < opts.dateRaw) {
     return { ok: false, error: "End date must be on or after the start date." };
+  }
+  if (diffCalendarDays(endDateRaw, opts.dateRaw) + 1 > EVENT_SPAN_MAX_DAYS) {
+    return {
+      ok: false,
+      error: `Events can span at most ${EVENT_SPAN_MAX_DAYS} days.`,
+    };
   }
 
   if (opts.allDay) {

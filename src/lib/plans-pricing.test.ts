@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 import {
   chatStorageLabel,
   monthlyTotalCents,
   PLANS,
   seatCapLabel,
+  taskHistoryAllowanceBytes,
   taskHistoryLabel,
 } from "./plans";
 
@@ -34,5 +36,32 @@ describe("published plan prices", () => {
     assert.equal(chatStorageLabel("TEAM"), "1 GB");
     assert.equal(chatStorageLabel("BUSINESS"), "5 GB");
     assert.equal(chatStorageLabel("ENTERPRISE"), "10 GB");
+  });
+
+  it("keeps history and chat allowances at 5 and 10 seats, and hides file-sharing storageBytes", () => {
+    assert.equal(taskHistoryLabel("FREE", 5), "56 MB");
+    assert.equal(taskHistoryLabel("TEAM", 5), "104 MB");
+    assert.equal(taskHistoryLabel("BUSINESS", 5), "296 MB");
+    assert.equal(taskHistoryLabel("ENTERPRISE", 5), "552 MB");
+    assert.equal(taskHistoryLabel("FREE", 10), "96 MB");
+    assert.equal(taskHistoryLabel("TEAM", 10), "144 MB");
+    assert.equal(taskHistoryLabel("BUSINESS", 10), "336 MB");
+    assert.equal(taskHistoryLabel("ENTERPRISE", 10), "592 MB");
+    assert.equal(taskHistoryAllowanceBytes("FREE", 10), 96 * 1024 * 1024);
+
+    assert.equal(PLANS.TEAM.storageBytes, 5 * 1024 * 1024 * 1024);
+    assert.equal(PLANS.BUSINESS.storageBytes, 50 * 1024 * 1024 * 1024);
+    assert.equal(PLANS.ENTERPRISE.storageBytes, 100 * 1024 * 1024 * 1024);
+
+    const pricing = readFileSync("src/app/pricing/page.tsx", "utf8");
+    const cards = readFileSync("src/app/components/plan-cards.tsx", "utf8");
+    const home = readFileSync("src/app/page.tsx", "utf8");
+    for (const source of [pricing, cards, home]) {
+      assert.doesNotMatch(source, /storageBytes/);
+      assert.doesNotMatch(source, /100 GB/);
+      assert.doesNotMatch(source, /50 GB/);
+    }
+    assert.match(pricing, /1 workspace/);
+    assert.match(pricing, /Task discussion counts/);
   });
 });

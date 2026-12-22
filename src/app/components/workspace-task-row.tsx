@@ -32,6 +32,8 @@ import {
   updateTaskAction,
 } from "@/app/actions/tasks";
 import { personLabel } from "@/lib/utils";
+import { canCompleteOwnTask } from "@/lib/task-complete";
+import type { Role } from "@/generated/prisma/client";
 import { loadTaskDetailAction } from "@/app/actions/task-detail";
 import { markTaskDiscussionReadAction } from "@/app/actions/task-comments";
 import {
@@ -565,6 +567,8 @@ export function WorkspaceTaskRow({
   canEdit,
   canModerateDiscussion = false,
   mustSendApproval = false,
+  completeRole = "MEMBER",
+  memberCount = 1,
   isRoot,
   publicTagOptions = [],
   privateTagOptions = [],
@@ -582,6 +586,8 @@ export function WorkspaceTaskRow({
   canEdit: boolean;
   canModerateDiscussion?: boolean;
   mustSendApproval?: boolean;
+  completeRole?: Role;
+  memberCount?: number;
   isRoot: boolean;
   publicTagOptions?: string[];
   privateTagOptions?: string[];
@@ -600,11 +606,15 @@ export function WorkspaceTaskRow({
     task.canClaimFolder !== false &&
     !assignedToOther &&
     (task.status === "OPEN" || (task.status === "CLAIMED" && !task.assigneeId));
-  const canCompleteOwn =
-    canEdit &&
-    !mustSendApproval &&
-    task.assigneeId === userId &&
-    (task.status === "CLAIMED" || task.status === "OPEN");
+  const canCompleteOwn = canCompleteOwnTask({
+    role: completeRole,
+    mustSendApproval,
+    memberCount,
+    canReviewFolder: task.canReviewFolder === true,
+    assigneeId: task.assigneeId,
+    userId,
+    status: task.status,
+  });
   const canReadyForReview =
     !canCompleteOwn &&
     task.assigneeId === userId &&

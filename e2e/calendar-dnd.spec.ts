@@ -1,9 +1,9 @@
 import { execFileSync } from "node:child_process";
 import { expect, test } from "@playwright/test";
+import { clearFixtureAuth, readFixtureAuth } from "./fixtures/guard";
 
 type Fixture = {
-  cookieName: string;
-  cookieValue: string;
+  userId: string;
   eventId: string;
   recordId: string;
   fromDay: string;
@@ -33,16 +33,27 @@ function readSavedDay(recordId: string): string | null {
   return (JSON.parse(raw) as { day: string | null }).day;
 }
 
+function databaseConfigured() {
+  return Boolean(
+    process.env.rowgon_storage_DATABASE_URL ||
+      process.env.DATABASE_URL ||
+      process.env.POSTGRES_URL,
+  );
+}
+
 test.describe("calendar HTML5 day drag", () => {
   test("moves a personal event onto another day via DataTransfer", async ({
     page,
     context,
   }) => {
+    test.skip(!databaseConfigured(), "Needs a database URL to seed a calendar event.");
     const fixture = seedFixture();
+    const auth = readFixtureAuth("calendar");
+    try {
     await context.addCookies([
       {
-        name: fixture.cookieName,
-        value: fixture.cookieValue,
+        name: auth.cookieName,
+        value: auth.cookieValue,
         domain: "127.0.0.1",
         path: "/",
         httpOnly: true,
@@ -115,5 +126,9 @@ test.describe("calendar HTML5 day drag", () => {
     await expect(page.getByText("Saving…")).toHaveCount(0);
 
     expect(readSavedDay(fixture.recordId)).toBe(fixture.toDay);
+    } finally {
+      runTsx("e2e/fixtures/cleanup-user.ts", [fixture.userId]);
+      clearFixtureAuth("calendar");
+    }
   });
 });

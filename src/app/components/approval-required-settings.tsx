@@ -64,21 +64,20 @@ export function ApprovalRequiredSettings({
       <div>
         <h2 className="text-base font-semibold text-[#0A3D45]">Approval</h2>
         <p className="mt-1 text-sm text-[#0A3D45]/70">
-          People who can review finish their own claimed tasks in one step.
-          Check anyone who still has to send that work for approval.
+          Admins and the owner finish their own claimed tasks in one step.
+          Editors and members send that work for review unless you uncheck them.
         </p>
       </div>
       <ul className="space-y-2">
         {members.map((member) => {
-          const alwaysReviews = member.role === "MEMBER";
           return (
             <li key={member.userId}>
               <label className="flex items-start gap-2 text-sm text-[#0A3D45]">
                 <input
                   type="checkbox"
                   className="mt-1"
-                  checked={alwaysReviews || selected.has(member.userId)}
-                  disabled={alwaysReviews || pending}
+                  checked={selected.has(member.userId)}
+                  disabled={pending}
                   onChange={() => toggle(member.userId)}
                 />
                 <span>
@@ -86,7 +85,6 @@ export function ApprovalRequiredSettings({
                   <span className="text-[#0A3D45]/60">
                     {" "}
                     · {ROLE_LABEL[member.role] ?? member.role}
-                    {alwaysReviews ? " · always sends for approval" : ""}
                   </span>
                 </span>
               </label>

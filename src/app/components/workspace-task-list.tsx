@@ -36,6 +36,8 @@ export function WorkspaceTaskList({
   canEdit,
   canModerateDiscussion = false,
   mustSendApproval = false,
+  completeRole = "MEMBER",
+  memberCount = 1,
   isRoot,
   folderId = null,
   tasks,
@@ -57,6 +59,8 @@ export function WorkspaceTaskList({
   canEdit: boolean;
   canModerateDiscussion?: boolean;
   mustSendApproval?: boolean;
+  completeRole?: import("@/generated/prisma/client").Role;
+  memberCount?: number;
   isRoot: boolean;
   folderId?: string | null;
   tasks: WorkspaceTaskData[];
@@ -212,6 +216,8 @@ export function WorkspaceTaskList({
                 canEdit={canEdit}
                 canModerateDiscussion={canModerateDiscussion}
                 mustSendApproval={mustSendApproval}
+                completeRole={completeRole}
+                memberCount={memberCount}
                 isRoot={isRoot}
                 task={task}
                 publicTagOptions={publicTagOptions}
@@ -234,6 +240,8 @@ export function WorkspaceTaskList({
         canEdit={canEdit}
         canModerateDiscussion={canModerateDiscussion}
         mustSendApproval={mustSendApproval}
+        completeRole={completeRole}
+        memberCount={memberCount}
         isRoot={isRoot}
         folderId={isRoot ? null : folderId}
         tasks={sorted}

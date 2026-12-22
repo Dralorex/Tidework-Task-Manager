@@ -52,6 +52,8 @@ import { cookies } from "next/headers";
 import {
   FOLDER_PREVIEW_COOKIE,
   parseFolderPreviewCookie,
+  previewPrivateDataUserId,
+  previewTargetIsCurrentMember,
 } from "@/lib/folder-preview";
 import { FolderPreviewBar } from "@/app/components/folder-preview-bar";
 import { canEditContent, canManagePeople, isOwnerOnlyAction } from "@/lib/permissions";
@@ -199,11 +201,18 @@ export default async function WorkspacePage({
         })
       : null;
   const previewing = Boolean(
-    previewMembership && previewMembership.userId !== user.id,
+    previewMembership &&
+      previewMembership.userId !== user.id &&
+      previewTargetIsCurrentMember({
+        membershipFound: true,
+        deletedAt: previewMembership.user.deletedAt,
+      }),
   );
-  const viewer = previewing && previewMembership ? previewMembership : membership;
+  const folderViewer =
+    previewing && previewMembership ? previewMembership : membership;
+  const privateUserId = previewPrivateDataUserId(membership.userId);
 
-  const [folderRecordsAll, userRoleIds, workspaceRoles] = await Promise.all([
+  const [folderRecordsAll, userRoleIds, adminRoleIds, workspaceRoles] = await Promise.all([
     prisma.folder.findMany({
       where: { workspaceId },
       orderBy: { name: "asc" },
@@ -220,7 +229,10 @@ export default async function WorkspacePage({
         },
       },
     }),
-    loadUserCustomRoleIds(viewer.id),
+    loadUserCustomRoleIds(folderViewer.id),
+    previewing
+      ? loadUserCustomRoleIds(membership.id)
+      : Promise.resolve(new Set<string>()),
     prisma.workspaceRole.findMany({
       where: { workspaceId },
       orderBy: { name: "asc" },
@@ -229,14 +241,14 @@ export default async function WorkspacePage({
   ]);
 
   const folderRecords = folderRecordsAll.filter((f) =>
-    canViewArchived(previewing ? viewer.userId : user.id, viewer.role, f),
+    canViewArchived(folderViewer.userId, folderViewer.role, f),
   );
 
   const folderAccessRows: FolderAccessRow[] = folderRecords.map((f) =>
     toFolderAccessRow(f),
   );
   const foldersById = new Map(folderAccessRows.map((f) => [f.id, f]));
-  const visibilityOpts = { membershipRole: viewer.role };
+  const visibilityOpts = { membershipRole: folderViewer.role };
   const visibleFolders = buildFolderVisibility(
     folderAccessRows,
     userRoleIds,
@@ -363,7 +375,7 @@ export default async function WorkspacePage({
 
   // Folder browse stays local; tag filter includes the folder subtree so
   // tags from lower paths remain useful.
-  const inboxFolderFilter = canManagePeople(viewer.role)
+  const inboxFolderFilter = canManagePeople(folderViewer.role)
     ? {}
     : { folderId: { in: [...accessibleFolderIds] } };
 
@@ -382,12 +394,13 @@ export default async function WorkspacePage({
       ? await prisma.task.findMany({
           where: {
             workspaceId,
-            assigneeId: viewer.userId,
+            assigneeId: privateUserId,
             status: { in: ["OPEN", "CLAIMED", "IN_REVIEW"] },
             deletedAt: null,
             ...inboxFolderFilter,
           },
           include: taskInclude,
+          take: 500,
         })
       : inbox === "review"
         ? await prisma.task.findMany({
@@ -398,6 +411,7 @@ export default async function WorkspacePage({
               ...inboxFolderFilter,
             },
             include: taskInclude,
+            take: 500,
           })
         : taskFolderIds.length === 0
           ? []
@@ -408,6 +422,7 @@ export default async function WorkspacePage({
                 deletedAt: null,
               },
               include: taskInclude,
+              take: 500,
             });
 
   const [publicTagsInScope, privateTagsForUser] = await Promise.all([
@@ -428,7 +443,7 @@ export default async function WorkspacePage({
       where: {
         workspaceId,
         isPublic: false,
-        creatorId: viewer.userId,
+        creatorId: privateUserId,
       },
       orderBy: { name: "asc" },
       select: { name: true },
@@ -448,16 +463,18 @@ export default async function WorkspacePage({
       : await Promise.all([
           prisma.taskComment.findMany({
             where: { taskId: { in: discussionTaskIds }, deletedAt: null },
+            orderBy: { createdAt: "desc" },
+            take: 2000,
             select: {
               taskId: true,
               authorId: true,
-              body: true,
               createdAt: true,
               deletedAt: true,
+              ...(q ? { body: true } : {}),
             },
           }),
           prisma.taskCommentRead.findMany({
-            where: { userId: viewer.userId, taskId: { in: discussionTaskIds } },
+            where: { userId: privateUserId, taskId: { in: discussionTaskIds } },
             select: { taskId: true, lastReadAt: true },
           }),
         ]);
@@ -477,7 +494,7 @@ export default async function WorkspacePage({
       tags: t.tags.filter(
         (tt) =>
           tt.tag.isPublic ||
-          (tt.tag.creatorId === viewer.userId && t.assigneeId === viewer.userId),
+          (tt.tag.creatorId === privateUserId && t.assigneeId === privateUserId),
       ),
     }))
     .sort((a, b) =>
@@ -493,7 +510,9 @@ export default async function WorkspacePage({
         relevance: q
           ? searchTaskRelevance(q, {
               ...t,
-              comments: commentsByTask.get(t.id) ?? [],
+              comments: (commentsByTask.get(t.id) ?? []).map((comment) => ({
+                body: "body" in comment ? String(comment.body ?? "") : "",
+              })),
             })
           : 1,
       }))
@@ -572,11 +591,12 @@ export default async function WorkspacePage({
   const currentRequiredRoleIds = currentFolder
     ? (foldersById.get(currentFolder.id)?.requiredRoleIds ?? [])
     : [];
+  const seenRoleIds = previewing ? adminRoleIds : userRoleIds;
   const markSeenRoleIds = currentRequiredRoleIds.filter((id) =>
-    userRoleIds.has(id),
+    seenRoleIds.has(id),
   );
 
-  const pulseFolderFilter = canManagePeople(viewer.role)
+  const pulseFolderFilter = canManagePeople(folderViewer.role)
     ? {}
     : { folderId: { in: [...accessibleFolderIds] } };
   const now = new Date();
@@ -604,7 +624,7 @@ export default async function WorkspacePage({
     savedTemplates,
   ] = await Promise.all([
     getWorkspaceEntitlements(workspaceId),
-    getRoleActivityUnread(viewer.userId, workspaceId, userRoleIds),
+    getRoleActivityUnread(privateUserId, workspaceId, seenRoleIds),
     canInvite
       ? prisma.invite.findMany({
           where: {
@@ -667,7 +687,7 @@ export default async function WorkspacePage({
         workspaceId,
         deletedAt: null,
         ...pulseFolderFilter,
-        assigneeId: viewer.userId,
+        assigneeId: privateUserId,
         status: { in: ["CLAIMED", "OPEN"] },
       },
     }),
@@ -949,7 +969,7 @@ export default async function WorkspacePage({
           {canManagePeople(membership.role) ? (
             <FolderPreviewBar
               workspaceId={workspaceId}
-              previewUserId={previewing ? viewer.userId : null}
+              previewUserId={previewing && previewMembership ? previewMembership.userId : null}
               previewLabel={
                 previewing && previewMembership
                   ? personLabel(previewMembership.user)
@@ -1280,10 +1300,12 @@ export default async function WorkspacePage({
             ) : null}
             <WorkspaceTaskList
               workspaceId={workspaceId}
-              userId={viewer.userId}
+              userId={privateUserId}
               canEdit={canEdit}
               canModerateDiscussion={!previewing && canManagePeople(membership.role)}
-              mustSendApproval={previewing ? viewer.mustSendApproval : membership.mustSendApproval}
+              mustSendApproval={membership.mustSendApproval}
+              completeRole={membership.role}
+              memberCount={entitlements.memberCount}
               isRoot={listIsRoot}
               folderId={listIsRoot ? null : currentFolder?.id}
               tasks={tasks.map((task) => ({
@@ -1300,7 +1322,7 @@ export default async function WorkspacePage({
                   task.id === focusTaskId ? (focusedDetail?.activities ?? []) : [],
                 detailsLoaded: task.id === focusTaskId && Boolean(focusedDetail),
                 unreadDiscussion: taskDiscussionUnread({
-                  viewerId: viewer.userId,
+                  viewerId: privateUserId,
                   lastReadAt: readAtByTask.get(task.id) ?? null,
                   comments: commentsByTask.get(task.id) ?? [],
                 }),

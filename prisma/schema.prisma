@@ -307,7 +307,7 @@ model Membership {
   workspaceId String
   userId      String
   role        Role
-  /** When true, this person still submits claimed work for review even if they can approve. */
+  /** When true, this person still submits claimed work for review. Editors and members default to true. */
   mustSendApproval Boolean @default(false)
   /** Last time this member opened the workspace. */
   lastVisitedAt DateTime?

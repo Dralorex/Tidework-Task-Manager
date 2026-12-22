@@ -21,6 +21,7 @@ import {
   type InterfaceFeatureKey,
 } from "@/lib/interface-prefs";
 import { canManagePeople, isOwnerOnlyAction, requireMembership } from "@/lib/permissions";
+import { defaultMustSendApproval } from "@/lib/task-complete";
 import { isValidEmail, normalizeUsername, personLabel } from "@/lib/utils";
 import type { Role } from "@/generated/prisma/client";
 import type { ActionResult } from "@/app/actions/auth";
@@ -279,6 +280,7 @@ export async function acceptInviteAction(
         workspaceId: invite.workspaceId,
         userId: user.id,
         role: invite.role,
+        mustSendApproval: defaultMustSendApproval(invite.role),
       },
       update: { role: invite.role },
     }),
@@ -438,7 +440,7 @@ export async function updateMemberRoleAction(
 
   await prisma.membership.update({
     where: { id: target.id },
-    data: { role },
+    data: { role, mustSendApproval: defaultMustSendApproval(role) },
   });
 
   const workspace = await prisma.workspace.findUnique({
@@ -536,8 +538,7 @@ export async function updateApprovalRequiredAction(
       prisma.membership.update({
         where: { id: member.id },
         data: {
-          mustSendApproval:
-            member.role !== "MEMBER" && requiredIds.has(member.userId),
+          mustSendApproval: requiredIds.has(member.userId),
         },
       }),
     ),

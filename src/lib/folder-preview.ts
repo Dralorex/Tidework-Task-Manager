@@ -1,5 +1,17 @@
 export const FOLDER_PREVIEW_COOKIE = "rowgon_folder_preview";
 
+/** Preview may change folder visibility only. Private tags, inbox, and read state stay with the admin. */
+export function previewPrivateDataUserId(adminUserId: string) {
+  return adminUserId;
+}
+
+export function previewTargetIsCurrentMember(opts: {
+  membershipFound: boolean;
+  deletedAt: Date | string | null | undefined;
+}) {
+  return opts.membershipFound && !opts.deletedAt;
+}
+
 export function parseFolderPreviewCookie(
   value: string | undefined,
   workspaceId: string,

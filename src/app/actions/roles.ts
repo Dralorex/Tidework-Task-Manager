@@ -373,9 +373,9 @@ export async function setFolderPreviewAction(formData: FormData) {
     where: {
       workspaceId_userId: { workspaceId, userId: memberUserId },
     },
-    select: { userId: true },
+    select: { userId: true, user: { select: { deletedAt: true } } },
   });
-  if (!target || target.userId === user.id) {
+  if (!target || target.userId === user.id || target.user.deletedAt) {
     store.delete(FOLDER_PREVIEW_COOKIE);
     redirect(`/app/w/${workspaceId}`);
   }

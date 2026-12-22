@@ -1,25 +1,29 @@
 /**
  * Creates a normal member session for the push-key gate test.
- * Requires a Postgres DATABASE_URL.
+ * Refuses non-local/non-test databases. Session cookie is written to e2e/.auth, not stdout.
  */
 import { PrismaNeon } from "@prisma/adapter-neon";
 import bcrypt from "bcryptjs";
 import { nanoid } from "nanoid";
 import { PrismaClient } from "../../src/generated/prisma/client";
-import { getDatabaseUrl } from "../../src/lib/db-url";
+import {
+  assertSafeE2eDatabase,
+  randomFixturePassword,
+  writeFixtureAuth,
+} from "./guard";
 
 const SESSION_COOKIE = "rowgon_session";
 
 async function main() {
   const prisma = new PrismaClient({
-    adapter: new PrismaNeon({ connectionString: getDatabaseUrl() }),
+    adapter: new PrismaNeon({ connectionString: assertSafeE2eDatabase() }),
   });
 
   const username = `e2e_push_${nanoid(6)}`;
   const user = await prisma.user.create({
     data: {
       username,
-      passwordHash: await bcrypt.hash("password123", 10),
+      passwordHash: await bcrypt.hash(randomFixturePassword(), 10),
       platformRole: "member",
     },
   });
@@ -32,12 +36,11 @@ async function main() {
   });
   await prisma.$disconnect();
 
-  process.stdout.write(
-    JSON.stringify({
-      cookieName: SESSION_COOKIE,
-      cookieValue: token,
-    }),
-  );
+  writeFixtureAuth("push-member", {
+    cookieName: SESSION_COOKIE,
+    cookieValue: token,
+  });
+  process.stdout.write(JSON.stringify({ userId: user.id }));
 }
 
 main().catch((err) => {

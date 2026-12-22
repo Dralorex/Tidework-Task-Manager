@@ -3,6 +3,7 @@ import { describe, it } from "node:test";
 import { parseDateOnly } from "./calendar-date";
 import {
   compareTasksByUrgency,
+  displayTotal,
   formatTotalHover,
   urgencyLevel,
   urgencyParts,
@@ -35,6 +36,7 @@ describe("urgency calibration", () => {
   it("keeps Base, Date, and Total separate for the QA cases", () => {
     const lowToday = urgencyParts("LOW", dueIn(0), NOW, "UTC");
     assert.deepEqual(lowToday, { base: 20, date: 90, total: 110 });
+    assert.equal(displayTotal(lowToday.total), 100);
 
     const lowWeek = urgencyParts("LOW", dueIn(7), NOW, "UTC");
     assert.equal(lowWeek.base, 20);
@@ -44,6 +46,7 @@ describe("urgency calibration", () => {
 
     const minimalTomorrow = urgencyParts("MINIMAL", dueIn(1), NOW, "UTC");
     assert.deepEqual(minimalTomorrow, { base: 10, date: 81, total: 91 });
+    assert.equal(displayTotal(minimalTomorrow.total), 91);
 
     const minimalOverdue = urgencyParts("MINIMAL", dueIn(-14), NOW, "UTC");
     assert.deepEqual(minimalOverdue, { base: 10, date: 90, total: 100 });
@@ -94,8 +97,9 @@ describe("urgency calibration", () => {
     const parts = urgencyParts("LOW", dueIn(0), NOW, "UTC");
     assert.equal(
       formatTotalHover(parts.total, parts),
-      "Total 110 = Base 20 + Date 90",
+      "Total = Base + Date (shown capped at 100)",
     );
+    assert.equal(displayTotal(parts.total), 100);
   });
 
   it("scores a Denver evening against the local day", () => {

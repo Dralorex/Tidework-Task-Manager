@@ -1,6 +1,6 @@
 /**
- * Seeds a personal calendar event for Playwright and prints JSON to stdout.
- * Requires a Postgres DATABASE_URL (Neon).
+ * Seeds a personal calendar event for Playwright.
+ * Refuses non-local/non-test databases. Session cookie is written to e2e/.auth, not stdout.
  * Usage: npx tsx e2e/fixtures/seed-calendar.ts
  */
 import { PrismaNeon } from "@prisma/adapter-neon";
@@ -8,16 +8,20 @@ import bcrypt from "bcryptjs";
 import { addDays, format, startOfMonth } from "date-fns";
 import { nanoid } from "nanoid";
 import { PrismaClient } from "../../src/generated/prisma/client";
-import { getDatabaseUrl } from "../../src/lib/db-url";
+import {
+  assertSafeE2eDatabase,
+  randomFixturePassword,
+  writeFixtureAuth,
+} from "./guard";
 
 const SESSION_COOKIE = "rowgon_session";
 
 async function main() {
   const prisma = new PrismaClient({
-    adapter: new PrismaNeon({ connectionString: getDatabaseUrl() }),
+    adapter: new PrismaNeon({ connectionString: assertSafeE2eDatabase() }),
   });
 
-  const passwordHash = await bcrypt.hash("password123", 10);
+  const passwordHash = await bcrypt.hash(randomFixturePassword(), 10);
   const username = `e2e_${nanoid(6)}`;
   const user = await prisma.user.create({
     data: {
@@ -50,11 +54,14 @@ async function main() {
 
   await prisma.$disconnect();
 
+  writeFixtureAuth("calendar", {
+    cookieName: SESSION_COOKIE,
+    cookieValue: token,
+  });
   process.stdout.write(
     JSON.stringify({
       username,
-      cookieName: SESSION_COOKIE,
-      cookieValue: token,
+      userId: user.id,
       eventId: `personal:${event.id}`,
       recordId: event.id,
       fromDay,

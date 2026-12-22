@@ -5,14 +5,14 @@
 import { PrismaNeon } from "@prisma/adapter-neon";
 import { format } from "date-fns";
 import { PrismaClient } from "../../src/generated/prisma/client";
-import { getDatabaseUrl } from "../../src/lib/db-url";
+import { assertSafeE2eDatabase } from "./guard";
 
 async function main() {
   const recordId = process.argv[2];
   if (!recordId) throw new Error("recordId required");
 
   const prisma = new PrismaClient({
-    adapter: new PrismaNeon({ connectionString: getDatabaseUrl() }),
+    adapter: new PrismaNeon({ connectionString: assertSafeE2eDatabase() }),
   });
 
   const row = await prisma.personalCalendarEvent.findUnique({

@@ -82,7 +82,9 @@ export function WebPushSettings({
   useEffect(() => {
     void (async () => {
       void refreshServerStatus();
-      void resubscribeIfPushKeyChanged();
+      void resubscribeIfPushKeyChanged().then((result) => {
+        if (!result.ok) setError(result.error);
+      });
       if (!("Notification" in window) || !("serviceWorker" in navigator)) {
         setStatus("unsupported");
         return;
@@ -192,6 +194,13 @@ export function WebPushSettings({
   function onRotateKeys() {
     setMessage(null);
     setError(null);
+    if (
+      !window.confirm(
+        "Rotate push keys now? Every device will need to turn notifications on again.",
+      )
+    ) {
+      return;
+    }
     startTransition(async () => {
       const result = await rotateWebPushVapidAction();
       await refreshServerStatus();

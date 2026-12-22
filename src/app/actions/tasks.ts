@@ -21,6 +21,7 @@ import {
   requireMembership,
 } from "@/lib/permissions";
 import { assertFolderPermission } from "@/lib/folder-access";
+import { canCompleteOwnTask } from "@/lib/task-complete";
 import type { FolderPermission } from "@/lib/folder-permissions";
 import { recordTaskActivity } from "@/lib/task-activity";
 import { spawnNextRecurringTask } from "@/lib/recurrence";
@@ -1159,9 +1160,6 @@ export async function completeOwnTaskAction(
   const taskId = String(formData.get("taskId") ?? "");
 
   const membership = await requireMembership(workspaceId, user.id);
-  if (!canEditContent(membership.role) || membership.mustSendApproval) {
-    return { ok: false, error: "Send this task for review instead." };
-  }
 
   const task = await prisma.task.findFirst({
     where: { id: taskId, workspaceId, deletedAt: null },
@@ -1179,6 +1177,30 @@ export async function completeOwnTaskAction(
   }
   if (task.status !== "CLAIMED" && task.status !== "OPEN") {
     return { ok: false, error: "This task isn’t ready to complete." };
+  }
+
+  const [memberCount, reviewAccess] = await Promise.all([
+    prisma.membership.count({ where: { workspaceId } }),
+    assertFolderPermission({
+      workspaceId,
+      folderId: task.folderId,
+      membershipId: membership.id,
+      membershipRole: membership.role,
+      permission: "review",
+    }),
+  ]);
+  if (
+    !canCompleteOwnTask({
+      role: membership.role,
+      mustSendApproval: membership.mustSendApproval,
+      memberCount,
+      canReviewFolder: reviewAccess.ok,
+      assigneeId: task.assigneeId,
+      userId: user.id,
+      status: task.status,
+    })
+  ) {
+    return { ok: false, error: "Send this task for review instead." };
   }
 
   await prisma.task.update({

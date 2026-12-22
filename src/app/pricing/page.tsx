@@ -108,6 +108,12 @@ export default function PricingPage() {
                 )}
               />
               <CompareRow
+                label="Workspaces"
+                values={PLAN_IDS.map((id) =>
+                  id === "FREE" ? "1 workspace" : "Included",
+                )}
+              />
+              <CompareRow
                 label="Seats"
                 values={PLAN_IDS.map((id) => `5 included · ${seatCapLabel(id)}`)}
               />
@@ -150,7 +156,8 @@ export default function PricingPage() {
             </tbody>
           </table>
           <p className="mt-3 text-sm text-[#0A3D45]/65">
-            Task history adds 8 MB for each billed seat. Chat file sharing is
+            Task history adds 8 MB for each billed seat. Task discussion counts
+            toward task storage. Free includes 1 workspace. Chat file sharing is
             planned and is not available yet.
           </p>
         </section>

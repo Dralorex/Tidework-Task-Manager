@@ -4,6 +4,10 @@ import { requireUser } from "@/lib/auth";
 import { prisma } from "@/lib/db";
 import { assertCanAccessFolder } from "@/lib/folder-access";
 import { requireMembership } from "@/lib/permissions";
+import {
+  hiddenFolderTaskDetail,
+  taskDetailAllowed,
+} from "@/lib/task-detail-access";
 import { personLabel } from "@/lib/utils";
 
 export async function loadTaskDetailAction(taskId: string) {
@@ -16,15 +20,9 @@ export async function loadTaskDetailAction(taskId: string) {
         workspaceId: true,
         folderId: true,
         deletedAt: true,
-        checklistItems: { orderBy: { sortOrder: "asc" } },
-        activities: {
-          orderBy: { createdAt: "desc" },
-          take: 20,
-          select: { id: true, message: true, createdAt: true, type: true },
-        },
       },
     });
-    if (!task || task.deletedAt) return { ok: false as const, error: "Task not found." };
+    if (!task || task.deletedAt) return hiddenFolderTaskDetail();
     const membership = await requireMembership(task.workspaceId, user.id);
     const access = await assertCanAccessFolder({
       workspaceId: task.workspaceId,
@@ -32,30 +30,41 @@ export async function loadTaskDetailAction(taskId: string) {
       membershipId: membership.id,
       membershipRole: membership.role,
     });
+    if (!taskDetailAllowed(access.ok)) return hiddenFolderTaskDetail();
 
-    const comments = access.ok
-      ? await prisma.taskComment.findMany({
-          where: { taskId: task.id },
-          orderBy: { createdAt: "asc" },
-          take: 100,
-          include: {
-            author: {
-              select: {
-                username: true,
-                nickname: true,
-                deletedAt: true,
-                deletedUsername: true,
-              },
+    const [checklistItems, activities, comments] = await Promise.all([
+      prisma.taskChecklistItem.findMany({
+        where: { taskId: task.id },
+        orderBy: { sortOrder: "asc" },
+      }),
+      prisma.taskActivity.findMany({
+        where: { taskId: task.id },
+        orderBy: { createdAt: "desc" },
+        take: 20,
+        select: { id: true, message: true, createdAt: true, type: true },
+      }),
+      prisma.taskComment.findMany({
+        where: { taskId: task.id },
+        orderBy: { createdAt: "asc" },
+        take: 100,
+        include: {
+          author: {
+            select: {
+              username: true,
+              nickname: true,
+              deletedAt: true,
+              deletedUsername: true,
             },
           },
-        })
-      : [];
+        },
+      }),
+    ]);
 
     return {
       ok: true as const,
-      checklistItems: task.checklistItems,
-      activities: task.activities,
-      canDiscuss: access.ok,
+      checklistItems,
+      activities,
+      canDiscuss: true,
       comments: comments.map((comment) => ({
         id: comment.id,
         body: comment.deletedAt ? "" : comment.body,
