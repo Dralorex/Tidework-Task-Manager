@@ -8,10 +8,7 @@ import {
   setFolderRolePermissionsAction,
   setWorkspaceRoleHideFoldersAction,
 } from "@/app/actions/roles";
-import {
-  OPEN_FOLDER_GRANT,
-  planMatrixGrantChange,
-} from "@/lib/folder-permissions";
+import { OPEN_FOLDER_GRANT } from "@/lib/folder-permissions";
 import { ChatSidebarSection } from "@/app/components/chat-sidebar-section";
 import { blinkRing } from "@/app/components/onboarding-prompt";
 import { useWorkspaceOnboarding } from "@/app/components/workspace-onboarding-context";
@@ -161,37 +158,6 @@ export function WorkspaceRolesPanel({
       canAdmin: boolean;
     },
   ) {
-    const existingGrants = new Map(
-      grants
-        .filter((grant) => grant.folderId === folder.id)
-        .map((grant) => [
-          grant.roleId,
-          {
-            canView: grant.canView,
-            canClaim: grant.canClaim,
-            canReview: grant.canReview,
-            canAdmin: grant.canAdmin,
-          },
-        ]),
-    );
-    const planned = planMatrixGrantChange({
-      roleIds: roles.map((role) => role.id),
-      existingGrants,
-      folderOpen: !folder.restricted,
-      roleId,
-      next,
-    });
-    let confirmRestrict = false;
-    if (planned.losingRoleIds.length > 0) {
-      const names = planned.losingRoleIds
-        .map((id) => roles.find((role) => role.id === id)?.name ?? id)
-        .join(", ");
-      const confirmed = window.confirm(
-        `This restricts ${folder.name}. ${names} will lose access.`,
-      );
-      if (!confirmed) return;
-      confirmRestrict = true;
-    }
     setError(null);
     startTransition(async () => {
       const fd = new FormData();
@@ -202,8 +168,16 @@ export function WorkspaceRolesPanel({
       fd.set("canClaim", next.canClaim ? "1" : "0");
       fd.set("canReview", next.canReview ? "1" : "0");
       fd.set("canAdmin", next.canAdmin ? "1" : "0");
-      if (confirmRestrict) fd.set("confirmRestrict", "1");
-      const result = await setFolderRolePermissionsAction(null, fd);
+      let result = await setFolderRolePermissionsAction(null, fd);
+      if (
+        result &&
+        !result.ok &&
+        /restricts the folder|reopens the folder/i.test(result.error)
+      ) {
+        if (!window.confirm(result.error)) return;
+        fd.set("confirmRestrict", "1");
+        result = await setFolderRolePermissionsAction(null, fd);
+      }
       if (result && !result.ok) {
         setError(result.error);
         return;

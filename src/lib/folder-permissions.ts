@@ -259,6 +259,86 @@ export function restrictedZeroRolesSaveError(
   return "Select at least one role, or open this folder to everyone.";
 }
 
+export function emptyGrantsHideSaveError(
+  access: string,
+  hideFromUnauthorized: boolean,
+): string | null {
+  if (access === "all" && hideFromUnauthorized) {
+    return "A hidden folder needs at least one role. Open it to everyone, or keep a role.";
+  }
+  return null;
+}
+
+/** Open→restricted and auto-reopen both change who can see the folder. */
+export function folderGrantTransitionNeedsConfirm(opts: {
+  folderOpen: boolean;
+  allOpen: boolean;
+  losingRoleIds: string[];
+}): boolean {
+  if (opts.losingRoleIds.length > 0) return true;
+  if (opts.folderOpen && !opts.allOpen) return true;
+  if (!opts.folderOpen && opts.allOpen) return true;
+  return false;
+}
+
+/**
+ * Legacy bulk save: first write on an open folder seeds every role at
+ * view+claim so a subset of roleIds cannot drop the others.
+ */
+export function planLegacyFolderGrantChange(opts: {
+  roleIds: string[];
+  existingGrants: Map<string, FolderGrantFlags>;
+  folderOpen: boolean;
+  access: string;
+  selectedRoleIds: string[];
+}): {
+  grants: Map<string, FolderGrantFlags>;
+  allOpen: boolean;
+  losingRoleIds: string[];
+} {
+  if (opts.access === "all") {
+    return {
+      grants: new Map(),
+      allOpen: true,
+      losingRoleIds: [],
+    };
+  }
+
+  const grants = new Map<string, FolderGrantFlags>();
+  if (opts.folderOpen) {
+    for (const roleId of opts.roleIds) {
+      grants.set(roleId, { ...OPEN_FOLDER_GRANT });
+    }
+  } else {
+    for (const roleId of opts.selectedRoleIds) {
+      const previous = opts.existingGrants.get(roleId);
+      grants.set(roleId, previous ? { ...previous } : { ...OPEN_FOLDER_GRANT });
+    }
+  }
+
+  const allOpen =
+    opts.roleIds.length > 0 &&
+    opts.roleIds.every((roleId) => {
+      const grant = grants.get(roleId);
+      return Boolean(grant && grantFlagsEqual(grant, OPEN_FOLDER_GRANT));
+    });
+
+  const losingRoleIds = opts.roleIds.filter((roleId) => {
+    const before = effectiveRoleGrant(
+      opts.folderOpen,
+      opts.existingGrants.get(roleId),
+    );
+    const after = allOpen
+      ? OPEN_FOLDER_GRANT
+      : (grants.get(roleId) ?? NO_FOLDER_GRANT);
+    return (
+      (before.canView && !after.canView) || (before.canClaim && !after.canClaim)
+    );
+  });
+
+  return { grants, allOpen, losingRoleIds };
+}
+
 function grantsOf(folder: FolderAccessRow): FolderGrant[] {
   if (folder.grants) return folder.grants;
   return folder.requiredRoleIds.map((roleId) => ({

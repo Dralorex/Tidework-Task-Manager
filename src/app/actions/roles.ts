@@ -12,11 +12,15 @@ import { assertCanCreateCustomRole } from "@/lib/entitlements";
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import {
+  emptyGrantsHideSaveError,
   folderBelongsToWorkspace,
+  folderGrantTransitionNeedsConfirm,
   folderIsOpen,
   planFolderGrantWrite,
+  planLegacyFolderGrantChange,
   planMatrixGrantChange,
   restrictedZeroRolesSaveError,
+  type FolderGrantFlags,
 } from "@/lib/folder-permissions";
 import { FOLDER_PREVIEW_COOKIE } from "@/lib/folder-preview";
 
@@ -182,52 +186,95 @@ export async function setFolderRolesAction(
   if (zeroRolesError) {
     return { ok: false, error: zeroRolesError };
   }
-  const existingGrants = await prisma.folderRole.findMany({
-    where: { folderId },
-  });
-  const existingByRole = new Map(existingGrants.map((row) => [row.roleId, row]));
+  const hideRequested =
+    String(formData.get("hideFromUnauthorized") ?? "0") === "1";
+  const hideError = emptyGrantsHideSaveError(access, hideRequested);
+  if (hideError) {
+    return { ok: false, error: hideError };
+  }
 
-  await prisma.$transaction([
-    prisma.folderRole.deleteMany({ where: { folderId } }),
-    ...(validIds.length > 0
-      ? [
-          prisma.folderRole.createMany({
-            data: validIds.map((roleId) => {
-              const previous = existingByRole.get(roleId);
-              return {
-                folderId,
-                roleId,
-                canView: previous?.canView ?? true,
-                canClaim: previous?.canClaim ?? true,
-                canReview: previous?.canReview ?? false,
-                canAdmin: previous?.canAdmin ?? false,
-              };
-            }),
-          }),
-        ]
-      : []),
-    prisma.folder.update({
-      where: { id: folderId },
-      data: {
-        hideFromUnauthorized: workspaceAdmin
-          ? access === "all"
-            ? false
-            : String(formData.get("hideFromUnauthorized") ?? "0") === "1" ||
-              validIds.length === 0
-          : folder.hideFromUnauthorized,
-        alwaysVisible: workspaceAdmin
-          ? String(formData.get("alwaysVisible") ?? "0") === "1"
-          : folder.alwaysVisible,
-        alwaysAccessible: workspaceAdmin
-          ? String(formData.get("alwaysAccessible") ?? "0") === "1"
-          : folder.alwaysAccessible,
-      },
+  const [workspaceRoles, existingGrants] = await Promise.all([
+    prisma.workspaceRole.findMany({
+      where: { workspaceId },
+      select: { id: true },
     }),
+    prisma.folderRole.findMany({ where: { folderId } }),
   ]);
+  const existingByRole = new Map(
+    existingGrants.map((row) => [
+      row.roleId,
+      {
+        canView: row.canView,
+        canClaim: row.canClaim,
+        canReview: row.canReview,
+        canAdmin: row.canAdmin,
+      },
+    ]),
+  );
+  const folderOpen = folderIsOpen({
+    grants: existingGrants.map((row) => ({
+      roleId: row.roleId,
+      canView: row.canView,
+      canClaim: row.canClaim,
+      canReview: row.canReview,
+      canAdmin: row.canAdmin,
+    })),
+    requiredRoleIds: existingGrants
+      .filter((row) => row.canView)
+      .map((row) => row.roleId),
+    hideFromUnauthorized: folder.hideFromUnauthorized,
+  });
+  const planned = planLegacyFolderGrantChange({
+    roleIds: workspaceRoles.map((role) => role.id),
+    existingGrants: existingByRole,
+    folderOpen,
+    access,
+    selectedRoleIds: validIds,
+  });
 
-  const { syncWorkspaceSideChats } = await import("@/lib/side-chats");
-  await syncWorkspaceSideChats(workspaceId);
-  touched(workspaceId);
+  if (
+    folderGrantTransitionNeedsConfirm({
+      folderOpen,
+      allOpen: planned.allOpen,
+      losingRoleIds: planned.losingRoleIds,
+    }) &&
+    String(formData.get("confirmRestrict") ?? "") !== "1"
+  ) {
+    return {
+      ok: false,
+      error: await folderGrantConfirmError({
+        workspaceId,
+        folderOpen,
+        allOpen: planned.allOpen,
+        losingRoleIds: planned.losingRoleIds,
+      }),
+    };
+  }
+
+  await writeFolderGrantPlan({
+    workspaceId,
+    folderId,
+    grants: planned.grants,
+    allOpen: planned.allOpen,
+  });
+  await prisma.folder.update({
+    where: { id: folderId },
+    data: {
+      hideFromUnauthorized: workspaceAdmin
+        ? planned.allOpen
+          ? false
+          : true
+        : planned.allOpen
+          ? false
+          : true,
+      alwaysVisible: workspaceAdmin
+        ? String(formData.get("alwaysVisible") ?? "0") === "1"
+        : folder.alwaysVisible,
+      alwaysAccessible: workspaceAdmin
+        ? String(formData.get("alwaysAccessible") ?? "0") === "1"
+        : folder.alwaysAccessible,
+    },
+  });
   return { ok: true };
 }
 
@@ -261,6 +308,85 @@ export async function setWorkspaceRoleHideFoldersAction(
 
 function flag(formData: FormData, name: string) {
   return String(formData.get(name) ?? "0") === "1";
+}
+
+async function folderGrantConfirmError(opts: {
+  workspaceId: string;
+  folderOpen: boolean;
+  allOpen: boolean;
+  losingRoleIds: string[];
+}): Promise<string> {
+  const parts: string[] = [];
+  if (!opts.folderOpen && opts.allOpen) {
+    parts.push("This reopens the folder to everyone.");
+  } else {
+    parts.push("This restricts the folder.");
+  }
+  if (opts.losingRoleIds.length > 0) {
+    const losingRoles = await prisma.workspaceRole.findMany({
+      where: { workspaceId: opts.workspaceId, id: { in: opts.losingRoleIds } },
+      select: { name: true },
+      orderBy: { name: "asc" },
+    });
+    parts.push(`${losingRoles.map((row) => row.name).join(", ")} will lose access.`);
+  }
+  if (opts.folderOpen && !opts.allOpen) {
+    const unroled = await prisma.membership.findMany({
+      where: {
+        workspaceId: opts.workspaceId,
+        role: { in: ["EDITOR", "MEMBER"] },
+        customRoles: { none: {} },
+        user: { deletedAt: null },
+      },
+      select: { user: { select: { username: true } } },
+    });
+    const names = unroled
+      .map((row) => row.user.username)
+      .sort((a, b) => a.localeCompare(b));
+    if (names.length > 0) {
+      parts.push(`Members with no custom role: ${names.join(", ")}.`);
+    }
+  }
+  return parts.join(" ");
+}
+
+async function writeFolderGrantPlan(opts: {
+  workspaceId: string;
+  folderId: string;
+  grants: Map<string, FolderGrantFlags>;
+  allOpen: boolean;
+  extraFolderData?: {
+    alwaysVisible?: boolean;
+    alwaysAccessible?: boolean;
+  };
+}) {
+  const plan = planFolderGrantWrite({
+    grants: opts.grants,
+    allOpen: opts.allOpen,
+  });
+  await prisma.$transaction([
+    prisma.folderRole.deleteMany({ where: { folderId: opts.folderId } }),
+    ...(plan.grants.length > 0
+      ? [
+          prisma.folderRole.createMany({
+            data: plan.grants.map((grant) => ({
+              folderId: opts.folderId,
+              ...grant,
+            })),
+          }),
+        ]
+      : []),
+    prisma.folder.update({
+      where: { id: opts.folderId },
+      data: {
+        hideFromUnauthorized: plan.hideFromUnauthorized,
+        ...opts.extraFolderData,
+      },
+    }),
+  ]);
+  const { syncWorkspaceSideChats } = await import("@/lib/side-chats");
+  await syncWorkspaceSideChats(opts.workspaceId);
+  touched(opts.workspaceId);
 }
 
 export async function setFolderRolePermissionsAction(
@@ -345,49 +471,45 @@ export async function setFolderRolePermissionsAction(
     return { ok: true };
   }
 
+  const folderOpen = folderIsOpen({
+    grants: existing.map((row) => ({
+      roleId: row.roleId,
+      canView: row.canView,
+      canClaim: row.canClaim,
+      canReview: row.canReview,
+      canAdmin: row.canAdmin,
+    })),
+    requiredRoleIds: existing
+      .filter((row) => row.canView)
+      .map((row) => row.roleId),
+    hideFromUnauthorized: folder.hideFromUnauthorized,
+  });
+
   if (
-    planned.losingRoleIds.length > 0 &&
+    folderGrantTransitionNeedsConfirm({
+      folderOpen,
+      allOpen: planned.allOpen,
+      losingRoleIds: planned.losingRoleIds,
+    }) &&
     String(formData.get("confirmRestrict") ?? "") !== "1"
   ) {
-    const losingRoles = await prisma.workspaceRole.findMany({
-      where: { workspaceId, id: { in: planned.losingRoleIds } },
-      select: { name: true },
-      orderBy: { name: "asc" },
-    });
-    const names = losingRoles.map((row) => row.name).join(", ");
     return {
       ok: false,
-      error: `This restricts the folder. ${names} will lose access.`,
+      error: await folderGrantConfirmError({
+        workspaceId,
+        folderOpen,
+        allOpen: planned.allOpen,
+        losingRoleIds: planned.losingRoleIds,
+      }),
     };
   }
 
-  const grants = planned.grants;
-  const allOpen = planned.allOpen;
-  const plan = planFolderGrantWrite({ grants, allOpen });
-
-  await prisma.$transaction([
-    prisma.folderRole.deleteMany({ where: { folderId } }),
-    ...(plan.grants.length > 0
-      ? [
-          prisma.folderRole.createMany({
-            data: plan.grants.map((grant) => ({
-              folderId,
-              ...grant,
-            })),
-          }),
-        ]
-      : []),
-    prisma.folder.update({
-      where: { id: folderId },
-      data: {
-        hideFromUnauthorized: plan.hideFromUnauthorized,
-      },
-    }),
-  ]);
-
-  const { syncWorkspaceSideChats } = await import("@/lib/side-chats");
-  await syncWorkspaceSideChats(workspaceId);
-  touched(workspaceId);
+  await writeFolderGrantPlan({
+    workspaceId,
+    folderId,
+    grants: planned.grants,
+    allOpen: planned.allOpen,
+  });
   return { ok: true };
 }
 
