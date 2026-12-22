@@ -6,6 +6,7 @@ import {
   expandEventOccurrences,
   occurrenceStartDays,
   parseEventTimes,
+  seriesStartAfterOccurrenceDrag,
   shiftSpanByDays,
 } from "./calendar-span";
 
@@ -138,6 +139,17 @@ describe("calendar span", () => {
     assert.deepEqual(
       rows.map((row) => row.id),
       ["series-1:2026-12-21", "series-1:2026-12-28"],
+    );
+  });
+
+  it("moves a series by the same delta as dragging occurrence 3", () => {
+    assert.equal(
+      seriesStartAfterOccurrenceDrag({
+        seriesStart: "2026-12-07",
+        occurrenceStart: "2026-12-21",
+        toDay: "2026-12-23",
+      }),
+      "2026-12-09",
     );
   });
 });

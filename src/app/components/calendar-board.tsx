@@ -26,6 +26,7 @@ import {
   eventSpanDayKeys,
   expandEventOccurrences,
   parseRecurrenceCadence,
+  seriesStartAfterOccurrenceDrag,
   shiftSpanByDays,
 } from "@/lib/calendar-span";
 import {
@@ -175,20 +176,26 @@ function eventEndDateKey(event: CalendarBoardEvent, timeZone: string) {
 function EventForm({
   action,
   event,
+  seriesEvent,
   workspaceId,
   defaultDate,
   onSaved,
 }: {
   action: EventAction;
   event?: CalendarBoardEvent;
+  seriesEvent?: CalendarBoardEvent;
   workspaceId?: string | null;
   defaultDate?: string;
   onSaved?: () => void;
 }) {
   const router = useRouter();
   const timeZone = useCalendarTimeZone();
-  const initialDate = event ? eventDateKey(event, timeZone) : (defaultDate ?? "");
-  const initialEnd = event ? eventEndDateKey(event, timeZone) : initialDate;
+  const origin = seriesEvent ?? event;
+  const initialDate = origin ? eventDateKey(origin, timeZone) : (defaultDate ?? "");
+  const initialEnd = origin ? eventEndDateKey(origin, timeZone) : initialDate;
+  const editsWholeSeries = Boolean(
+    origin && parseRecurrenceCadence(origin.recurrenceCadence),
+  );
   const [title, setTitle] = useState(event?.title ?? "");
   const [description, setDescription] = useState(event?.description ?? "");
   const [date, setDate] = useState(initialDate);
@@ -217,6 +224,15 @@ function EventForm({
     formEvent.preventDefault();
     if (pending) return;
     const formData = new FormData(formEvent.currentTarget);
+    if (editsWholeSeries) {
+      if (
+        !window.confirm(
+          "This edits the whole series. Save changes to every occurrence?",
+        )
+      ) {
+        return;
+      }
+    }
     setPending(true);
     try {
       const result = await action(null, formData);
@@ -245,6 +261,11 @@ function EventForm({
   return (
     <form onSubmit={onSubmit} className="grid min-w-0 gap-3 sm:grid-cols-2">
       {event ? <input type="hidden" name="eventId" value={event.recordId} /> : null}
+      {editsWholeSeries ? (
+        <p className="text-sm text-[#0A3D45]/75 sm:col-span-2">
+          This edits the whole series. Dates start from the series origin.
+        </p>
+      ) : null}
       {workspaceId ? (
         <input type="hidden" name="workspaceId" value={workspaceId} />
       ) : null}
@@ -631,12 +652,14 @@ function EventRow({
   expanded,
   focused,
   canEditWorkspace,
+  seriesEvent,
   onToggle,
 }: {
   event: CalendarBoardEvent;
   expanded: boolean;
   focused: boolean;
   canEditWorkspace: boolean;
+  seriesEvent?: CalendarBoardEvent;
   onToggle: () => void;
 }) {
   const timeZone = useCalendarTimeZone();
@@ -697,6 +720,7 @@ function EventRow({
                   : updateWorkspaceEventAction
               }
               event={event}
+              seriesEvent={seriesEvent}
               onSaved={() => setEditing(false)}
             />
           ) : (
@@ -872,6 +896,14 @@ export function CalendarBoard({
     return grouped;
   }, [expandedEvents, timeZone]);
 
+  function seriesFor(event: CalendarBoardEvent) {
+    return localEvents.find(
+      (row) =>
+        row.id === (event.seriesId ?? event.recordId) ||
+        row.recordId === event.recordId,
+    );
+  }
+
   function moveEvent(eventId: string, toDay: string) {
     const event =
       expandedEvents.find((e) => e.id === eventId) ??
@@ -884,14 +916,20 @@ export function CalendarBoard({
     const fromDay = eventDateKey(event, timeZone);
     if (fromDay === toDay) return;
     const seriesFrom = series ? eventDateKey(series, timeZone) : fromDay;
-    const seriesTo = addCalendarDays(
-      seriesFrom,
-      Math.round(
-        (Date.parse(`${toDay}T12:00:00.000Z`) -
-          Date.parse(`${fromDay}T12:00:00.000Z`)) /
-          86_400_000,
-      ),
-    );
+    const seriesTo = seriesStartAfterOccurrenceDrag({
+      seriesStart: seriesFrom,
+      occurrenceStart: fromDay,
+      toDay,
+    });
+    if (
+      series &&
+      parseRecurrenceCadence(series.recurrenceCadence) &&
+      !window.confirm(
+        "This moves the whole series. Move every occurrence by the same number of days?",
+      )
+    ) {
+      return;
+    }
 
     const prev = localEvents;
     setDragError(null);
@@ -1417,6 +1455,7 @@ export function CalendarBoard({
                 <EventRow
                   key={event.id}
                   event={event}
+                  seriesEvent={seriesFor(event)}
                   expanded={expandedId === event.id}
                   focused
                   canEditWorkspace={Boolean(selectedWorkspace?.canEdit)}

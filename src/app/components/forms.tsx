@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import type { ActionResult } from "@/app/actions/auth";
 import { showAppToast } from "@/app/components/app-toast";
 import { enterAdvancesFocus } from "@/lib/form-keyboard";
+import { isNextRedirectError } from "@/lib/next-redirect";
 
 export type { ActionResult };
 
@@ -110,11 +111,11 @@ export function InlineActionForm({
         showAppToast(result.error, "error");
         return;
       }
-      form.reset();
-      showAppToast(successMessage ?? "Saved.");
+      if (successMessage) showAppToast(successMessage);
       onSuccess?.();
       router.refresh();
-    } catch {
+    } catch (error) {
+      if (isNextRedirectError(error)) throw error;
       const message = "Something went wrong. Try again.";
       setState({ ok: false, error: message });
       showAppToast(message, "error");
@@ -130,9 +131,6 @@ export function InlineActionForm({
       onKeyDown={enterAdvancesFocus}
     >
       {children}
-      {state && !state.ok ? (
-        <p className="text-sm text-[#9b2f22]">{state.error}</p>
-      ) : null}
       {state && state.ok && successMessage ? (
         <p className="text-sm text-[#0A3D45]/75">{successMessage}</p>
       ) : null}

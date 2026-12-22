@@ -194,6 +194,18 @@ function shiftTimedInstant(
   return zonedWallTimeToUtc(toDay, clock, timeZone);
 }
 
+/** Move a series by the same day delta as dragging one occurrence. */
+export function seriesStartAfterOccurrenceDrag(opts: {
+  seriesStart: string;
+  occurrenceStart: string;
+  toDay: string;
+}): string {
+  return addCalendarDays(
+    opts.seriesStart,
+    diffCalendarDays(opts.toDay, opts.occurrenceStart),
+  );
+}
+
 export function expandEventOccurrences<
   T extends CalendarSpanInput & { id: string },
 >(
