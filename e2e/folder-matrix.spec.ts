@@ -51,7 +51,8 @@ test.describe("roles matrix inheritance", () => {
 
       await page.goto(`/app/w/${fixture.workspaceId}`);
       await page.getByRole("button", { name: "Edit Workspace" }).click();
-      await page.getByRole("button", { name: "Roles" }).click();
+      await page.getByRole("button", { name: "Roles", exact: true }).first().click();
+      await page.locator("#workspace-roles").getByRole("button").click();
 
       const view = page.getByRole("checkbox", {
         name: `${fixture.roleName} canView ${fixture.alwaysFolder}`,
