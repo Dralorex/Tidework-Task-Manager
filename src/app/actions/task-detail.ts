@@ -7,10 +7,7 @@ import {
   assertFolderPermission,
 } from "@/lib/folder-access";
 import { canManagePeople, requireMembership } from "@/lib/permissions";
-import {
-  hiddenFolderTaskDetail,
-  taskDetailAllowed,
-} from "@/lib/task-detail-access";
+import { hiddenFolderTaskDetail } from "@/lib/task-detail-access";
 import {
   pageTaskCommentsNewestFirst,
   TASK_COMMENT_PAGE_SIZE,
@@ -97,7 +94,7 @@ async function requireVisibleTask(taskId: string) {
     membershipId: membership.id,
     membershipRole: membership.role,
   });
-  if (!taskDetailAllowed(access.ok)) return { ok: false as const };
+  if (!access.ok) return { ok: false as const };
   const canClaim = await assertFolderPermission({
     workspaceId: task.workspaceId,
     folderId: task.folderId,

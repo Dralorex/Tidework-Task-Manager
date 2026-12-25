@@ -5,6 +5,7 @@ import {
   clearFixtureAuth,
   readFixtureAuth,
 } from "./fixtures/guard";
+import { TASK_UNDO_WINDOW_MS } from "../src/lib/task-undo";
 
 type Fixture = {
   userId: string;
@@ -67,6 +68,10 @@ test.describe("task delete", () => {
 
       await expect(page.getByText(taskName, { exact: true })).toHaveCount(0);
       await expect(page.getByRole("button", { name: "Undo" })).toBeVisible();
+      await expect(page.locator(".rowgon-undo-countdown")).toHaveCSS(
+        "animation-duration",
+        `${TASK_UNDO_WINDOW_MS / 1000}s`,
+      );
       await page.waitForTimeout(11_000);
       await expect(page.getByRole("button", { name: "Undo" })).toBeVisible();
       await expect(page.getByRole("button", { name: "Undo" })).toHaveCount(0, {

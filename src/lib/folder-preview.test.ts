@@ -5,10 +5,7 @@ import {
   canSeedTestDatabase,
   prismaTestDatabaseUrl,
 } from "../../e2e/fixtures/guard";
-import {
-  previewPrivateDataUserId,
-  previewTargetIsCurrentMember,
-} from "./folder-preview";
+import { previewTargetIsCurrentMember } from "./folder-preview";
 import { createPrismaAdapter } from "./prisma-adapter";
 
 describe("workspace preview privacy", () => {
@@ -65,7 +62,7 @@ describe("workspace preview privacy", () => {
         ],
       });
 
-      const privateUserId = previewPrivateDataUserId(admin.id);
+      const privateUserId = admin.id;
       assert.equal(privateUserId, admin.id);
       const privateTagsForUser = await prisma.tag.findMany({
         where: {

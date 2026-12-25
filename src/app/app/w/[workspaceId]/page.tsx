@@ -52,7 +52,6 @@ import { canEditTask } from "@/lib/folder-permissions";
 import { cookies } from "next/headers";
 import {
   FOLDER_PREVIEW_COOKIE,
-  previewPrivateDataUserId,
   previewTargetIsCurrentMember,
   resolveFolderPreviewTarget,
 } from "@/lib/folder-preview";
@@ -219,7 +218,7 @@ export default async function WorkspacePage({
   );
   const folderViewer =
     previewing && previewMembership ? previewMembership : membership;
-  const privateUserId = previewPrivateDataUserId(membership.userId);
+  const privateUserId = membership.userId;
 
   const [folderRecordsAll, userRoleIds, adminRoleIds, workspaceRoles] = await Promise.all([
     prisma.folder.findMany({
