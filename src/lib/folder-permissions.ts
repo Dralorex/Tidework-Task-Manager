@@ -398,6 +398,60 @@ export function canAccessFolder(
   return Boolean(foldersById.get(folderId));
 }
 
+function folderAllowsLocalPermission(
+  folder: FolderAccessRow,
+  userRoleIds: ReadonlySet<string>,
+  permission: FolderPermission,
+) {
+  if (permission === "view") return folderAllowsView(folder, userRoleIds);
+  if (folder.alwaysAccessible) return false;
+  if (permission === "claim") {
+    if (folderIsOpen(folder)) return true;
+    return matchingGrant(folder, userRoleIds, "canClaim");
+  }
+  if (permission === "review") {
+    return matchingGrant(folder, userRoleIds, "canReview");
+  }
+  return matchingGrant(folder, userRoleIds, "canAdmin");
+}
+
+export function localGrantForRole(
+  folder: Pick<
+    FolderAccessRow,
+    "grants" | "requiredRoleIds" | "hideFromUnauthorized" | "alwaysAccessible"
+  >,
+  roleId: string,
+): FolderGrantFlags {
+  if (folder.alwaysAccessible) {
+    return { canView: true, canClaim: false, canReview: false, canAdmin: false };
+  }
+  if (folderIsOpen(folder)) return { ...OPEN_FOLDER_GRANT };
+  const grant = grantsOf(folder as FolderAccessRow).find(
+    (row) => row.roleId === roleId,
+  );
+  return grant
+    ? {
+        canView: grant.canView,
+        canClaim: grant.canClaim,
+        canReview: grant.canReview,
+        canAdmin: grant.canAdmin,
+      }
+    : { canView: false, canClaim: false, canReview: false, canAdmin: false };
+}
+
+export function minGrantFlags(
+  left: FolderGrantFlags,
+  right: FolderGrantFlags,
+): FolderGrantFlags {
+  const canView = left.canView && right.canView;
+  return {
+    canView,
+    canClaim: canView && left.canClaim && right.canClaim,
+    canReview: canView && left.canReview && right.canReview,
+    canAdmin: canView && left.canAdmin && right.canAdmin,
+  };
+}
+
 export function canFolderPermission(
   folderId: string,
   foldersById: Map<string, FolderAccessRow>,
@@ -409,19 +463,19 @@ export function canFolderPermission(
   if (permission === "view") return true;
   if (isPrivilegedViewer(opts.membershipRole)) return true;
 
-  const folder = foldersById.get(folderId);
-  if (!folder) return false;
-
-  if (permission === "claim") {
-    if (folderIsOpen(folder)) return true;
-    return matchingGrant(folder, userRoleIds, "canClaim");
+  let current: FolderAccessRow | undefined = foldersById.get(folderId);
+  const seen = new Set<string>();
+  while (current) {
+    if (seen.has(current.id)) break;
+    seen.add(current.id);
+    if (!folderAllowsLocalPermission(current, userRoleIds, permission)) {
+      return false;
+    }
+    current = current.parentId
+      ? foldersById.get(current.parentId)
+      : undefined;
   }
-
-  if (permission === "review") {
-    return matchingGrant(folder, userRoleIds, "canReview");
-  }
-
-  return matchingGrant(folder, userRoleIds, "canAdmin");
+  return Boolean(foldersById.get(folderId));
 }
 
 /**

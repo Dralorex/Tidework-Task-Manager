@@ -311,11 +311,7 @@ export async function createFolderAction(
   }
 
   const adminExplicitAccess =
-    canSetAccess &&
-    (roleIds.length > 0 ||
-      hideFromUnauthorized ||
-      alwaysAccessible ||
-      alwaysVisible);
+    canSetAccess && (roleIds.length > 0 || alwaysAccessible);
   let inheritedGrants: Array<{
     roleId: string;
     canView: boolean;
@@ -324,15 +320,20 @@ export async function createFolderAction(
     canAdmin: boolean;
   }> = [];
   if (parent && !adminExplicitAccess) {
-    const parentOpen = folderIsOpen({
-      grants: parent.requiredRoles,
-      requiredRoleIds: parent.requiredRoles
-        .filter((row) => row.canView)
-        .map((row) => row.roleId),
-      hideFromUnauthorized: parent.hideFromUnauthorized,
-    });
+    const parentOpen =
+      !parent.alwaysAccessible &&
+      folderIsOpen({
+        grants: parent.requiredRoles,
+        requiredRoleIds: parent.requiredRoles
+          .filter((row) => row.canView)
+          .map((row) => row.roleId),
+        hideFromUnauthorized: parent.hideFromUnauthorized,
+      });
     if (!parentOpen) {
-      hideFromUnauthorized = parent.hideFromUnauthorized || parent.requiredRoles.length > 0;
+      hideFromUnauthorized =
+        parent.alwaysAccessible ||
+        parent.hideFromUnauthorized ||
+        parent.requiredRoles.length > 0;
       alwaysAccessible = parent.alwaysAccessible;
       inheritedGrants = parent.requiredRoles.map((row) => ({
         roleId: row.roleId,
@@ -485,10 +486,45 @@ export async function moveFolderAction(
     return { ok: true };
   }
 
+  const workspaceAdmin = canManagePeople(membership.role);
+  if (!workspaceAdmin && !newParentId) {
+    const restricted =
+      folder.hideFromUnauthorized ||
+      folder.alwaysAccessible ||
+      (await prisma.folderRole.count({ where: { folderId } })) > 0;
+    if (restricted) {
+      return {
+        ok: false,
+        error: "Only workspace admins can move a restricted folder to the workspace root.",
+      };
+    }
+    if (folder.parentId) {
+      const parent = await prisma.folder.findFirst({
+        where: { id: folder.parentId, workspaceId },
+        include: { requiredRoles: true },
+      });
+      if (
+        parent &&
+        (parent.alwaysAccessible ||
+          parent.hideFromUnauthorized ||
+          parent.requiredRoles.length > 0)
+      ) {
+        return {
+          ok: false,
+          error: "Only workspace admins can move a restricted folder to the workspace root.",
+        };
+      }
+    }
+  }
+
   await prisma.folder.update({
     where: { id: folderId },
     data: { parentId: newParentId },
   });
+  if (newParentId) {
+    const { clampFolderTreeToParent } = await import("@/lib/folder-access");
+    await clampFolderTreeToParent(workspaceId, folderId);
+  }
 
   touched(workspaceId);
   revalidatePath("/app", "layout");

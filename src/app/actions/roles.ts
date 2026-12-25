@@ -249,16 +249,32 @@ export async function setFolderRolesAction(
   });
   if (escalation) return { ok: false, error: escalation };
 
+  const parentBlock = await parentGrantLimitError({
+    workspaceAdmin,
+    workspaceId,
+    folderId,
+    parentId: folder.parentId,
+    nextGrants: planned.grants,
+    allOpen: planned.allOpen,
+  });
+  if (parentBlock?.reject) return { ok: false, error: parentBlock.error };
+
+  const reviewExpand = workspaceAdmin
+    ? reviewOrAdminExpanded(existingByRole, planned.grants)
+    : false;
   if (
-    folderGrantTransitionNeedsConfirm({
+    (folderGrantTransitionNeedsConfirm({
       folderOpen,
       allOpen: planned.allOpen,
       losingRoleIds: planned.losingRoleIds,
-    }) &&
+    }) ||
+      parentBlock?.needsConfirm ||
+      reviewExpand) &&
     String(formData.get("confirmRestrict") ?? "") !== "1"
   ) {
     return {
       ok: false,
+      needsConfirm: true,
       error: await folderGrantConfirmError({
         workspaceId,
         folderOpen,
@@ -331,30 +347,113 @@ async function folderAdminEscalationError(opts: {
     return "Only workspace admins can reopen a restricted folder to everyone.";
   }
   const actorRoleIds = await loadUserCustomRoleIds(opts.membershipId);
+  const heldView =
+    opts.folderOpen ||
+    [...actorRoleIds].some(
+      (roleId) => opts.existingGrants.get(roleId)?.canView,
+    );
+  const heldClaim =
+    opts.folderOpen ||
+    [...actorRoleIds].some(
+      (roleId) => opts.existingGrants.get(roleId)?.canClaim,
+    );
   const heldReview = [...actorRoleIds].some(
     (roleId) => opts.existingGrants.get(roleId)?.canReview,
   );
   const heldAdmin = [...actorRoleIds].some(
     (roleId) => opts.existingGrants.get(roleId)?.canAdmin,
   );
-  for (const roleId of actorRoleIds) {
-    const next = opts.nextGrants.get(roleId);
-    if (!next) continue;
+  for (const [roleId, next] of opts.nextGrants) {
+    if (next.canView && !heldView) {
+      return "Folder admins can’t grant view they don’t hold.";
+    }
+    if (next.canClaim && !heldClaim) {
+      return "Folder admins can’t grant claim they don’t hold.";
+    }
     if (next.canReview && !heldReview) {
-      return "Folder admins can’t grant review to their own role.";
+      return actorRoleIds.has(roleId)
+        ? "Folder admins can’t grant review to their own role."
+        : "Folder admins can’t grant review they don’t hold.";
     }
     if (next.canAdmin && !heldAdmin) {
       return "Folder admins can’t grant admin beyond what they hold.";
     }
+    if (!actorRoleIds.has(roleId)) {
+      const before = opts.existingGrants.get(roleId);
+      if (next.canReview && !before?.canReview) {
+        return "Folder admins can’t grant review to another role.";
+      }
+      if (next.canAdmin && !before?.canAdmin) {
+        return "Folder admins can’t grant admin to another role.";
+      }
+    }
+  }
+  return null;
+}
+
+function reviewOrAdminExpanded(
+  existing: Map<string, FolderGrantFlags>,
+  next: Map<string, FolderGrantFlags>,
+) {
+  for (const [roleId, grant] of next) {
+    const before = existing.get(roleId);
+    if (grant.canReview && !before?.canReview) return true;
+    if (grant.canAdmin && !before?.canAdmin) return true;
+  }
+  return false;
+}
+
+async function parentGrantLimitError(opts: {
+  workspaceAdmin: boolean;
+  workspaceId: string;
+  folderId: string;
+  parentId: string | null;
+  nextGrants: Map<string, FolderGrantFlags>;
+  allOpen: boolean;
+}): Promise<{ reject: boolean; needsConfirm: boolean; error: string } | null> {
+  if (!opts.parentId) return null;
+  const { loadFolderAccessRows, localGrantForRole } = await import(
+    "@/lib/folder-access"
+  );
+  const folders = await loadFolderAccessRows(opts.workspaceId);
+  const parent = folders.find((row) => row.id === opts.parentId);
+  if (!parent) return null;
+  const parentRestricted = parent.alwaysAccessible || !folderIsOpen(parent);
+  if (!parentRestricted) return null;
+  if (opts.allOpen) {
+    if (!opts.workspaceAdmin) {
+      return {
+        reject: true,
+        needsConfirm: false,
+        error: "Folder admins can’t reopen a folder beyond its parent.",
+      };
+    }
+    return {
+      reject: false,
+      needsConfirm: true,
+      error: "This grants access beyond the parent folder.",
+    };
   }
   for (const [roleId, next] of opts.nextGrants) {
-    if (actorRoleIds.has(roleId)) continue;
-    const before = opts.existingGrants.get(roleId);
-    if (next.canReview && !before?.canReview && !heldReview) {
-      return "Folder admins can’t grant review they don’t hold.";
-    }
-    if (next.canAdmin && !before?.canAdmin && !heldAdmin) {
-      return "Folder admins can’t grant admin beyond what they hold.";
+    const parentGrant = localGrantForRole(parent, roleId);
+    if (
+      (next.canView && !parentGrant.canView) ||
+      (next.canClaim && !parentGrant.canClaim) ||
+      (next.canReview && !parentGrant.canReview) ||
+      (next.canAdmin && !parentGrant.canAdmin)
+    ) {
+      if (!opts.workspaceAdmin) {
+        return {
+          reject: true,
+          needsConfirm: false,
+          error: "Folder admins can’t grant access beyond the parent folder.",
+        };
+      }
+      return {
+        reject: false,
+        needsConfirm: true,
+        error: "This grants access beyond the parent folder.",
+      };
     }
   }
   return null;
@@ -434,6 +533,8 @@ async function writeFolderGrantPlan(opts: {
       },
     }),
   ]);
+  const { cascadeFolderRestrictions } = await import("@/lib/folder-access");
+  await cascadeFolderRestrictions(opts.workspaceId, opts.folderId);
   const { syncWorkspaceSideChats } = await import("@/lib/side-chats");
   await syncWorkspaceSideChats(opts.workspaceId);
   touched(opts.workspaceId);
@@ -529,23 +630,39 @@ export async function setFolderRolePermissionsAction(
   });
   if (escalation) return { ok: false, error: escalation };
 
+  const parentBlock = await parentGrantLimitError({
+    workspaceAdmin,
+    workspaceId,
+    folderId,
+    parentId: folder.parentId,
+    nextGrants: planned.grants,
+    allOpen: planned.allOpen,
+  });
+  if (parentBlock?.reject) return { ok: false, error: parentBlock.error };
+
   const viewOpenToEveryone = folderOpen || folder.alwaysAccessible;
   if (planned.unchangedOpen && !folder.alwaysAccessible) {
     touched(workspaceId);
     return { ok: true };
   }
 
+  const reviewExpand = workspaceAdmin
+    ? reviewOrAdminExpanded(existingGrants, planned.grants)
+    : false;
   if (
     (folder.alwaysAccessible && !next.canView) ||
     folderGrantTransitionNeedsConfirm({
       folderOpen: viewOpenToEveryone,
       allOpen: planned.allOpen,
       losingRoleIds: planned.losingRoleIds,
-    })
+    }) ||
+    parentBlock?.needsConfirm ||
+    reviewExpand
   ) {
     if (String(formData.get("confirmRestrict") ?? "") !== "1") {
       return {
         ok: false,
+        needsConfirm: true,
         error: await folderGrantConfirmError({
           workspaceId,
           folderOpen: viewOpenToEveryone,

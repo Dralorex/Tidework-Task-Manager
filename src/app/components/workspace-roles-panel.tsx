@@ -8,7 +8,10 @@ import {
   setFolderRolePermissionsAction,
   setWorkspaceRoleHideFoldersAction,
 } from "@/app/actions/roles";
-import { OPEN_FOLDER_GRANT } from "@/lib/folder-permissions";
+import {
+  minGrantFlags,
+  OPEN_FOLDER_GRANT,
+} from "@/lib/folder-permissions";
 import { ChatSidebarSection } from "@/app/components/chat-sidebar-section";
 import { blinkRing } from "@/app/components/onboarding-prompt";
 import { useWorkspaceOnboarding } from "@/app/components/workspace-onboarding-context";
@@ -43,7 +46,7 @@ const ALWAYS_ACCESSIBLE_GRANT = {
   canAdmin: false,
 };
 
-function grantFor(
+function localMatrixGrant(
   folder: MatrixFolder,
   roleId: string,
   grants: FolderGrantView[],
@@ -60,6 +63,25 @@ function grantFor(
       canAdmin: false,
     }
   );
+}
+
+function grantFor(
+  folder: MatrixFolder,
+  roleId: string,
+  grants: FolderGrantView[],
+  folders: MatrixFolder[],
+) {
+  let grant = localMatrixGrant(folder, roleId, grants);
+  let parentId = folder.parentId;
+  const seen = new Set<string>([folder.id]);
+  while (parentId && !seen.has(parentId)) {
+    seen.add(parentId);
+    const parent = folders.find((row) => row.id === parentId);
+    if (!parent) break;
+    grant = minGrantFlags(grant, localMatrixGrant(parent, roleId, grants));
+    parentId = parent.parentId;
+  }
+  return grant;
 }
 
 function folderDepth(folder: MatrixFolder, folders: MatrixFolder[]) {
@@ -178,11 +200,7 @@ export function WorkspaceRolesPanel({
       fd.set("canReview", next.canReview ? "1" : "0");
       fd.set("canAdmin", next.canAdmin ? "1" : "0");
       let result = await setFolderRolePermissionsAction(null, fd);
-      if (
-        result &&
-        !result.ok &&
-        /restricts the folder|reopens the folder/i.test(result.error)
-      ) {
+      if (result && !result.ok && result.needsConfirm) {
         if (!window.confirm(result.error)) return;
         fd.set("confirmRestrict", "1");
         result = await setFolderRolePermissionsAction(null, fd);
@@ -298,7 +316,7 @@ export function WorkspaceRolesPanel({
                     </thead>
                     <tbody>
                       {folders.map((folder) => {
-                        const grant = grantFor(folder, role.id, grants);
+                        const grant = grantFor(folder, role.id, grants, folders);
                         const depth = folderDepth(folder, folders);
                         return (
                           <tr key={folder.id} className="border-t border-[color:var(--tide-deep)]/8">
@@ -331,7 +349,12 @@ export function WorkspaceRolesPanel({
                                   type="checkbox"
                                   aria-label={`${role.name} ${key} ${folder.name}`}
                                   checked={checked}
-                                  disabled={!canManage || pending || (key !== "canView" && !grant.canView)}
+                                  disabled={
+                                    !canManage ||
+                                    pending ||
+                                    (folder.alwaysAccessible && key !== "canView") ||
+                                    (key !== "canView" && !grant.canView)
+                                  }
                                   onChange={(event) => {
                                     const on = event.target.checked;
                                     const next = {

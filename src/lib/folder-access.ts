@@ -4,6 +4,9 @@ import {
   accessibleFolderIds,
   canAccessFolder,
   canFolderPermission,
+  folderIsOpen,
+  localGrantForRole,
+  minGrantFlags,
   toFolderAccessRow,
   type FolderAccessRow,
   type FolderPermission,
@@ -15,10 +18,13 @@ export {
   canAccessFolder,
   canFolderPermission,
   folderIsOpen,
+  localGrantForRole,
+  minGrantFlags,
   toFolderAccessRow,
   userMatchesFolderRoles,
   type FolderAccessRow,
   type FolderGrant,
+  type FolderGrantFlags,
   type FolderPermission,
   type FolderVisibility,
   type FolderVisibilityOpts,
@@ -134,6 +140,103 @@ export async function assertFolderPermission(opts: {
     return { ok: false, error };
   }
   return { ok: true };
+}
+
+function folderRowIsRestricted(folder: FolderAccessRow) {
+  return folder.alwaysAccessible || !folderIsOpen(folder);
+}
+
+async function writeClampedFolder(
+  folderId: string,
+  parent: FolderAccessRow,
+) {
+  const folder = await prisma.folder.findUnique({
+    where: { id: folderId },
+    include: { requiredRoles: true },
+  });
+  if (!folder) return;
+  const child = toFolderAccessRow(folder);
+  if (!folderRowIsRestricted(parent) && !folderRowIsRestricted(child)) return;
+
+  const roleIds = new Set([
+    ...parent.grants.map((grant) => grant.roleId),
+    ...child.grants.map((grant) => grant.roleId),
+  ]);
+  const nextGrants: Array<{
+    roleId: string;
+    canView: boolean;
+    canClaim: boolean;
+    canReview: boolean;
+    canAdmin: boolean;
+  }> = [];
+  if (folderRowIsRestricted(parent) || folderRowIsRestricted(child)) {
+    const ids =
+      folderIsOpen(child) && !child.alwaysAccessible
+        ? parent.grants.map((grant) => grant.roleId)
+        : [...roleIds];
+    for (const roleId of ids) {
+      const next = minGrantFlags(
+        localGrantForRole(child, roleId),
+        localGrantForRole(parent, roleId),
+      );
+      if (!next.canView) continue;
+      nextGrants.push({ roleId, ...next });
+    }
+  }
+
+  await prisma.$transaction([
+    prisma.folderRole.deleteMany({ where: { folderId } }),
+    ...(nextGrants.length > 0
+      ? [
+          prisma.folderRole.createMany({
+            data: nextGrants.map((grant) => ({ folderId, ...grant })),
+          }),
+        ]
+      : []),
+    prisma.folder.update({
+      where: { id: folderId },
+      data: {
+        hideFromUnauthorized:
+          parent.alwaysAccessible || folderRowIsRestricted(parent)
+            ? true
+            : nextGrants.length === 0
+              ? child.hideFromUnauthorized
+              : true,
+        alwaysAccessible: parent.alwaysAccessible
+          ? true
+          : child.alwaysAccessible && !folderRowIsRestricted(parent),
+      },
+    }),
+  ]);
+}
+
+export async function clampFolderTreeToParent(
+  workspaceId: string,
+  folderId: string,
+) {
+  const folders = await loadFolderAccessRows(workspaceId);
+  const byId = new Map(folders.map((folder) => [folder.id, folder]));
+  const folder = byId.get(folderId);
+  if (!folder?.parentId) return;
+  const parent = byId.get(folder.parentId);
+  if (!parent) return;
+  await writeClampedFolder(folderId, parent);
+
+  const children = folders.filter((row) => row.parentId === folderId);
+  for (const child of children) {
+    await clampFolderTreeToParent(workspaceId, child.id);
+  }
+}
+
+export async function cascadeFolderRestrictions(
+  workspaceId: string,
+  folderId: string,
+) {
+  const folders = await loadFolderAccessRows(workspaceId);
+  const children = folders.filter((row) => row.parentId === folderId);
+  for (const child of children) {
+    await clampFolderTreeToParent(workspaceId, child.id);
+  }
 }
 
 export async function filterTasksByFolderPermission<

@@ -122,11 +122,7 @@ export function FolderActions({
       fd.set("alwaysVisible", alwaysShow ? "1" : "0");
       fd.set("alwaysAccessible", alwaysAccess ? "1" : "0");
       let result = await setFolderRolesAction(null, fd);
-      if (
-        result &&
-        !result.ok &&
-        /restricts the folder|reopens the folder/i.test(result.error)
-      ) {
+      if (result && !result.ok && result.needsConfirm) {
         if (!window.confirm(result.error)) return;
         fd.set("confirmRestrict", "1");
         result = await setFolderRolesAction(null, fd);
