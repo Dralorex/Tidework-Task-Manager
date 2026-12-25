@@ -187,12 +187,10 @@ export function WorkspaceBillingEditor({
         if (isNextRedirectError(error)) throw error;
         const message = "The payment page could not be opened. Try Checkout again.";
         setError(message);
-        showAppToast(message, "error");
         return;
       }
       if (!result.ok) {
         setError(result.error);
-        showAppToast(result.error, "error");
         return;
       }
       if (result.url) {

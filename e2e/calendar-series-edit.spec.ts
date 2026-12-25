@@ -35,17 +35,26 @@ function readSavedDay(recordId: string): string | null {
 async function dragOccurrence(
   page: Page,
   fixture: Fixture,
+  fromDay: string,
   toDay: string,
 ) {
   await page.evaluate(
-    ({ eventId, toDay: dest }) => {
-      const src = document.querySelector(`[data-event-id="${eventId}"]`);
-      const dst = document.querySelector(`[data-day="${dest}"]`);
-      if (!src || !dst) {
+    ({ eventId, fromDay: sourceDay, toDay: dest }) => {
+      const visible = (selector: string) =>
+        [...document.querySelectorAll(selector)].find((node) => {
+          const rect = node.getBoundingClientRect();
+          return rect.width > 0 && rect.height > 0;
+        }) ?? null;
+      const src = visible(
+        `[data-day="${sourceDay}"] [data-event-id^="${eventId}"]`,
+      );
+      const dst = visible(`[data-day="${dest}"]`);
+      const occurrenceId = src?.getAttribute("data-event-id");
+      if (!src || !dst || !occurrenceId) {
         throw new Error(`Missing drag nodes: src=${!!src} dst=${!!dst}`);
       }
       const dt = new DataTransfer();
-      dt.setData("text/calendar-event", eventId);
+      dt.setData("text/calendar-event", occurrenceId);
       src.dispatchEvent(
         new DragEvent("dragstart", {
           bubbles: true,
@@ -61,19 +70,22 @@ async function dragOccurrence(
         }),
       );
     },
-    { eventId: fixture.eventId, toDay },
+    { eventId: `personal:${fixture.recordId}`, fromDay, toDay },
   );
 }
 
 async function saveOccurrenceUnchanged(page: Page, fixture: Fixture) {
   await page.getByText("E2E weekly series").first().click();
   await page.getByRole("button", { name: "Edit" }).click();
+  const editForm = page.locator("form").filter({
+    has: page.getByRole("button", { name: "Save changes" }),
+  });
   await expect(
-    page.getByText("This edits the whole series. Dates start from the series origin."),
+    editForm.getByText("This edits the whole series. Dates start from the series origin."),
   ).toBeVisible();
-  await expect(page.locator('input[name="date"]')).toHaveValue(fixture.originDay);
+  await expect(editForm.locator('input[name="date"]')).toHaveValue(fixture.originDay);
   page.once("dialog", (dialog) => dialog.accept());
-  await page.getByRole("button", { name: "Save changes" }).click();
+  await editForm.getByRole("button", { name: "Save changes" }).click();
   await expect(page.getByRole("button", { name: "Save changes" })).toHaveCount(0);
   expect(readSavedDay(fixture.recordId)).toBe(fixture.originDay);
 }
@@ -144,19 +156,16 @@ test.describe("recurring occurrence edit", () => {
       await page.goto(`/app/calendar?view=day`);
       await page.getByText("E2E weekly series").first().click();
       await page.getByRole("button", { name: "Edit" }).click();
-      await page.locator('input[name="title"]').fill("Kept title");
-      await page.route("**/*", async (route) => {
-        if (route.request().method() === "POST") {
-          await route.abort();
-          return;
-        }
-        await route.continue();
+      const editForm = page.locator("form").filter({
+        has: page.getByRole("button", { name: "Save changes" }),
       });
+      await editForm.locator('input[name="title"]').fill("Kept title");
+      runTsx("e2e/fixtures/delete-personal-event.ts", [fixture.recordId]);
       page.once("dialog", (dialog) => dialog.accept());
-      await page.getByRole("button", { name: "Save changes" }).click();
-      await expect(page.getByText("Something went wrong. Try again.")).toHaveCount(1);
-      await expect(page.locator('input[name="title"]')).toHaveValue("Kept title");
-      expect(readSavedDay(fixture.recordId)).toBe(fixture.originDay);
+      await editForm.getByRole("button", { name: "Save changes" }).click();
+      await expect(page.getByText("Event not found.")).toHaveCount(1);
+      await expect(editForm.locator('input[name="title"]')).toHaveValue("Kept title");
+      expect(readSavedDay(fixture.recordId)).toBe(null);
     } finally {
       if (fixture?.userId) {
         runTsx("e2e/fixtures/cleanup-user.ts", [fixture.userId]);
@@ -197,40 +206,44 @@ test.describe("recurring occurrence edit", () => {
       );
 
       await page.goto("/app/calendar?view=month");
-      await expect(page.getByText("E2E weekly series")).toBeVisible();
+      const occurrenceChip = page
+        .locator(
+          `[data-day="${fixture.occurrenceDay}"] [data-event-id="personal:${fixture.recordId}:${fixture.occurrenceDay}"]`,
+        )
+        .filter({ visible: true });
+      await expect(occurrenceChip).toBeVisible();
       page.once("dialog", (dialog) => dialog.dismiss());
-      await dragOccurrence(page, fixture, toDay);
+      await dragOccurrence(page, fixture, fixture.occurrenceDay, toDay);
       expect(readSavedDay(fixture.recordId)).toBe(fixture.originDay);
 
       page.once("dialog", (dialog) => dialog.accept());
-      await dragOccurrence(page, fixture, toDay);
+      await dragOccurrence(page, fixture, fixture.occurrenceDay, toDay);
       await expect
         .poll(() => readSavedDay(fixture!.recordId), { timeout: 15_000 })
         .toBe(movedOrigin);
 
       await page.reload();
-      await expect(page.getByText("E2E weekly series")).toBeVisible();
-      await page.route("**/*", async (route) => {
-        if (route.request().method() === "POST") {
-          await route.abort();
-          return;
-        }
-        await route.continue();
-      });
+      await expect(
+        page
+          .locator(
+            `[data-day="${toDay}"] [data-event-id="personal:${fixture.recordId}:${toDay}"]`,
+          )
+          .filter({ visible: true }),
+      ).toBeVisible();
+      runTsx("e2e/fixtures/delete-personal-event.ts", [fixture.recordId]);
       const failTo = format(
         addDays(new Date(`${toDay}T12:00:00`), 1),
         "yyyy-MM-dd",
       );
       page.once("dialog", (dialog) => dialog.accept());
-      await dragOccurrence(page, fixture, failTo);
+      await dragOccurrence(page, fixture, toDay, failTo);
+      await expect(page.getByText("Event not found.")).toBeVisible();
       await expect(
-        page.getByText("Could not move that event. Try again."),
-      ).toBeVisible();
-      expect(readSavedDay(fixture.recordId)).toBe(movedOrigin);
-      await expect(
-        page.locator(
-          `[data-day="${toDay}"] [data-event-id="${fixture.eventId}"]`,
-        ),
+        page
+          .locator(
+            `[data-day="${toDay}"] [data-event-id="personal:${fixture.recordId}:${toDay}"]`,
+          )
+          .filter({ visible: true }),
       ).toBeVisible();
     } finally {
       if (fixture?.userId) {

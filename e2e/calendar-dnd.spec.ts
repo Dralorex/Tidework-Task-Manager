@@ -62,18 +62,23 @@ test.describe("calendar HTML5 day drag", () => {
     ]);
 
     await page.goto("/app/calendar?view=month");
-    await expect(page.getByText("E2E drag me")).toBeVisible();
-
     await expect(
-      page.locator(
-        `[data-day="${fixture!.fromDay}"] [data-event-id="${fixture!.eventId}"]`,
-      ),
+      page
+        .locator(
+          `[data-day="${fixture!.fromDay}"] [data-event-id="${fixture!.eventId}"]`,
+        )
+        .filter({ visible: true }),
     ).toBeVisible();
 
     await page.evaluate(
       ({ eventId, toDay }) => {
-        const src = document.querySelector(`[data-event-id="${eventId}"]`);
-        const dst = document.querySelector(`[data-day="${toDay}"]`);
+        const visible = (selector: string) =>
+          [...document.querySelectorAll(selector)].find((node) => {
+            const rect = node.getBoundingClientRect();
+            return rect.width > 0 && rect.height > 0;
+          }) ?? null;
+        const src = visible(`[data-event-id="${eventId}"]`);
+        const dst = visible(`[data-day="${toDay}"]`);
         if (!src || !dst) {
           throw new Error(`Missing drag nodes: src=${!!src} dst=${!!dst}`);
         }
@@ -119,9 +124,11 @@ test.describe("calendar HTML5 day drag", () => {
     );
 
     await expect(
-      page.locator(
-        `[data-day="${fixture!.toDay}"] [data-event-id="${fixture!.eventId}"]`,
-      ),
+      page
+        .locator(
+          `[data-day="${fixture!.toDay}"] [data-event-id="${fixture!.eventId}"]`,
+        )
+        .filter({ visible: true }),
     ).toBeVisible({ timeout: 15_000 });
     await expect(page.getByText("Saving…")).toHaveCount(0);
 
