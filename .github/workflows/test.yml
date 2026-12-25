@@ -40,14 +40,14 @@ jobs:
       - run: npx tsc --noEmit
       - name: Unit tests
         run: |
-          mapfile -t files < <(find src/lib -name '*.test.ts' ! -name 'push-key-gate.test.ts' ! -name 'task-write-permissions.test.ts' ! -name 'folder-grant-matrix.test.ts' ! -name 'task-edit-paths.test.ts' ! -name 'inline-form-calendar-series.test.ts' ! -name 'role-approval-rejoin.test.ts' ! -name 'invite-seats-org-payment.test.ts' ! -name 'self-approval.test.ts' ! -name 'folder-preview-auth.test.ts' ! -name 'folder-subfolder-escalation.test.ts' | sort)
+          mapfile -t files < <(find src/lib -name '*.test.ts' ! -name 'push-key-gate.test.ts' ! -name 'task-write-permissions.test.ts' ! -name 'folder-grant-matrix.test.ts' ! -name 'task-edit-paths.test.ts' ! -name 'inline-form-calendar-series.test.ts' ! -name 'role-approval-rejoin.test.ts' ! -name 'invite-seats-org-payment.test.ts' ! -name 'self-approval.test.ts' ! -name 'folder-preview-auth.test.ts' ! -name 'folder-subfolder-escalation.test.ts' ! -name 'seat-reconcile-atomic.test.ts' | sort)
           printf 'Unit test files:\n'
           printf '  %s\n' "${files[@]}"
           npx tsx --test "${files[@]}"
       - name: Push key gate tests
         run: node --conditions=react-server --import tsx --test "src/lib/push-key-gate.test.ts"
       - name: Task permission and roles matrix tests
-        run: node --experimental-test-module-mocks --conditions=react-server --import tsx --test "src/lib/task-write-permissions.test.ts" "src/lib/folder-grant-matrix.test.ts" "src/lib/task-edit-paths.test.ts" "src/lib/inline-form-calendar-series.test.ts" "src/lib/role-approval-rejoin.test.ts" "src/lib/invite-seats-org-payment.test.ts" "src/lib/self-approval.test.ts" "src/lib/folder-preview-auth.test.ts" "src/lib/folder-subfolder-escalation.test.ts"
+        run: node --experimental-test-module-mocks --conditions=react-server --import tsx --test "src/lib/task-write-permissions.test.ts" "src/lib/folder-grant-matrix.test.ts" "src/lib/task-edit-paths.test.ts" "src/lib/inline-form-calendar-series.test.ts" "src/lib/role-approval-rejoin.test.ts" "src/lib/invite-seats-org-payment.test.ts" "src/lib/self-approval.test.ts" "src/lib/folder-preview-auth.test.ts" "src/lib/folder-subfolder-escalation.test.ts" "src/lib/seat-reconcile-atomic.test.ts"
       - name: Install Playwright
         run: npx playwright install --with-deps chromium
       - name: End-to-end tests

@@ -235,33 +235,26 @@ export async function inviteMemberAction(
       try {
         await recountSeatsAfterMembershipChange(workspaceId);
         if (created.needsStripeSync) {
-          const { bumpSubscriptionSeats } = await import("@/lib/billing-sync");
-          await bumpSubscriptionSeats(workspaceId, created.seatsAfterBump);
+          const { reconcileSubscriptionSeatsToDb } = await import(
+            "@/lib/billing-sync"
+          );
+          await reconcileSubscriptionSeatsToDb(workspaceId);
         }
       } catch (err) {
         await prisma.invite.delete({ where: { id: invite.id } }).catch(() => null);
         if (created.bumpedBy > 0) {
-          const billing = await prisma.workspaceBilling.findUnique({
-            where: { workspaceId },
-            select: { seatQuantity: true },
-          });
-          if (billing) {
-            const restored = Math.max(5, billing.seatQuantity - created.bumpedBy);
-            await prisma.workspaceBilling.update({
-              where: { workspaceId },
-              data: { seatQuantity: restored },
-            });
-            try {
-              const { reconcileSubscriptionSeatsToDb } = await import(
-                "@/lib/billing-sync"
-              );
-              await reconcileSubscriptionSeatsToDb(workspaceId);
-            } catch (stripeErr) {
-              console.error(
-                "Invite seat bump compensation could not reconcile Stripe.",
-                stripeErr,
-              );
-            }
+          try {
+            const { decrementSeatBumpAndReconcile } = await import(
+              "@/lib/billing-sync"
+            );
+            await decrementSeatBumpAndReconcile(workspaceId, created.bumpedBy);
+          } catch (stripeErr) {
+            const message =
+              stripeErr instanceof Error
+                ? stripeErr.message
+                : "Could not restore billed seats after a failed invite.";
+            console.error("Invite seat bump compensation failed.", stripeErr);
+            return { ok: false, error: message };
           }
         }
         const message =
