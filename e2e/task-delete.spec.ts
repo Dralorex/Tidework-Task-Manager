@@ -67,6 +67,11 @@ test.describe("task delete", () => {
 
       await expect(page.getByText(taskName, { exact: true })).toHaveCount(0);
       await expect(page.getByRole("button", { name: "Undo" })).toBeVisible();
+      await page.waitForTimeout(11_000);
+      await expect(page.getByRole("button", { name: "Undo" })).toBeVisible();
+      await expect(page.getByRole("button", { name: "Undo" })).toHaveCount(0, {
+        timeout: 6_000,
+      });
 
       await page.reload();
       await expect(page.getByText(taskName, { exact: true })).toHaveCount(0);

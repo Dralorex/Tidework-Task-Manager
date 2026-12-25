@@ -41,6 +41,7 @@ import {
 } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import type { ActionResult } from "@/app/actions/auth";
+import { isNextRedirectError } from "@/lib/next-redirect";
 import {
   createPersonalEventAction,
   createWorkspaceEventAction,
@@ -251,7 +252,8 @@ function EventForm({
       }
       onSaved?.();
       router.refresh();
-    } catch {
+    } catch (error) {
+      if (isNextRedirectError(error)) throw error;
       setState({ ok: false, error: "Something went wrong. Try again." });
     } finally {
       setPending(false);
@@ -942,17 +944,23 @@ export function CalendarBoard({
     );
 
     startDndTransition(async () => {
-      const result = await moveCalendarItemAction(
-        event.kind as "personal" | "task" | "workspace",
-        event.recordId,
-        seriesTo,
-      );
-      if (!result.ok) {
+      try {
+        const result = await moveCalendarItemAction(
+          event.kind as "personal" | "task" | "workspace",
+          event.recordId,
+          seriesTo,
+        );
+        if (!result.ok) {
+          setLocalEvents(prev);
+          setDragError(result.error);
+          return;
+        }
+        router.refresh();
+      } catch (error) {
+        if (isNextRedirectError(error)) throw error;
         setLocalEvents(prev);
-        setDragError(result.error);
-        return;
+        setDragError("Could not move that event. Try again.");
       }
-      router.refresh();
     });
   }
 
@@ -1595,6 +1603,7 @@ export function CalendarBoard({
                 <EventRow
                   key={event.id}
                   event={event}
+                  seriesEvent={seriesFor(event)}
                   expanded={expandedId === event.id}
                   focused
                   canEditWorkspace={Boolean(selectedWorkspace?.canEdit)}
@@ -1637,6 +1646,7 @@ export function CalendarBoard({
                         <EventRow
                           key={`${key}:${event.id}`}
                           event={event}
+                          seriesEvent={seriesFor(event)}
                           expanded={expandedId === event.id}
                           focused={focusedDate === key}
                           canEditWorkspace={Boolean(selectedWorkspace?.canEdit)}

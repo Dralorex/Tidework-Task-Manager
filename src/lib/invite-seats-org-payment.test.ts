@@ -72,6 +72,8 @@ let ownerId = "";
 let bumpWorkspaceId = "";
 let capWorkspaceId = "";
 let failWorkspaceId = "";
+let stripeFailWorkspaceId = "";
+let dupWorkspaceId = "";
 let masterWorkspaceId = "";
 let childWorkspaceId = "";
 let organizationId = "";
@@ -177,6 +179,47 @@ describe(
         },
       });
 
+      const stripeFailWorkspace = await prisma.workspace.create({
+        data: { name: `${stamp}-stripe-fail`, ownerId: owner.id },
+      });
+      stripeFailWorkspaceId = stripeFailWorkspace.id;
+      await prisma.membership.create({
+        data: {
+          workspaceId: stripeFailWorkspaceId,
+          userId: owner.id,
+          role: "OWNER",
+        },
+      });
+      await fillMembers(stripeFailWorkspaceId, 5, "stripe-fail");
+      await prisma.workspaceBilling.create({
+        data: {
+          workspaceId: stripeFailWorkspaceId,
+          plan: "FREE",
+          status: "ACTIVE",
+          seatQuantity: 6,
+          interval: "MONTHLY",
+          stripeSubscriptionId: `${stamp}-stripe-fail-sub`,
+          compAllPlans: false,
+        },
+      });
+
+      const dupWorkspace = await prisma.workspace.create({
+        data: { name: `${stamp}-dup`, ownerId: owner.id },
+      });
+      dupWorkspaceId = dupWorkspace.id;
+      await prisma.membership.create({
+        data: { workspaceId: dupWorkspaceId, userId: owner.id, role: "OWNER" },
+      });
+      await prisma.workspaceBilling.create({
+        data: {
+          workspaceId: dupWorkspaceId,
+          plan: "FREE",
+          status: "ACTIVE",
+          seatQuantity: 10,
+          compAllPlans: true,
+        },
+      });
+
       const masterOwner = await makeUser("master-owner");
       const master = await prisma.workspace.create({
         data: { name: `${stamp}-master`, ownerId: masterOwner.id },
@@ -262,6 +305,8 @@ describe(
         bumpWorkspaceId,
         capWorkspaceId,
         failWorkspaceId,
+        stripeFailWorkspaceId,
+        dupWorkspaceId,
         childWorkspaceId,
         masterWorkspaceId,
       ]) {
@@ -394,6 +439,69 @@ describe(
         where: { workspaceId: capWorkspaceId },
       });
       assert.equal(billing.seatQuantity, 10);
+    });
+
+    it("forced bump failure after invite rolls the invite back and leaves seats unchanged", async () => {
+      sessionToken = ownerToken;
+      const before = await prisma.workspaceBilling.findUniqueOrThrow({
+        where: { workspaceId: stripeFailWorkspaceId },
+      });
+      const invitee = await makeUser("stripe-fail-invitee");
+      const failed = await inviteMemberAction(
+        null,
+        form({
+          workspaceId: stripeFailWorkspaceId,
+          target: invitee.username,
+          role: "MEMBER",
+        }),
+      );
+      assert.equal(failed.ok, false);
+      const after = await prisma.workspaceBilling.findUniqueOrThrow({
+        where: { workspaceId: stripeFailWorkspaceId },
+      });
+      assert.equal(after.seatQuantity, before.seatQuantity);
+      const invites = await prisma.invite.count({
+        where: { workspaceId: stripeFailWorkspaceId, status: "PENDING" },
+      });
+      assert.equal(invites, 0);
+    });
+
+    it("concurrent duplicate pending invites keep one invite only", async () => {
+      sessionToken = ownerToken;
+      const invitee = await makeUser("dup-invitee");
+      const [one, two] = await Promise.all([
+        inviteMemberAction(
+          null,
+          form({
+            workspaceId: dupWorkspaceId,
+            target: invitee.username,
+            role: "MEMBER",
+          }),
+        ),
+        inviteMemberAction(
+          null,
+          form({
+            workspaceId: dupWorkspaceId,
+            target: invitee.username,
+            role: "MEMBER",
+          }),
+        ),
+      ]);
+      const wins = [one, two].filter((row) => row.ok);
+      const losses = [one, two].filter((row) => !row.ok);
+      assert.equal(wins.length, 1);
+      assert.equal(losses.length, 1);
+      if (!losses[0]?.ok) {
+        assert.match(losses[0].error, /already pending/i);
+      }
+      const invites = await prisma.invite.count({
+        where: {
+          workspaceId: dupWorkspaceId,
+          targetUsername: invitee.username,
+          status: "PENDING",
+        },
+      });
+      assert.equal(invites, 1);
     });
 
     it("org admin who does not own the master still gets the payment event; a member is rejected", async () => {

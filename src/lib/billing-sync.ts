@@ -440,6 +440,79 @@ export async function bumpSubscriptionSeats(
   });
 }
 
+/** After a failed invite bump, set Stripe seats to the current DB quantity. */
+export async function reconcileSubscriptionSeatsToDb(workspaceId: string) {
+  const billing = await prisma.workspaceBilling.findUnique({
+    where: { workspaceId },
+  });
+  if (!billing || billing.compAllPlans) return;
+  const stripe = getStripe();
+  if (!stripe || !billing.stripeSubscriptionId || !billing.interval) return;
+
+  const seats = Math.max(billing.seatQuantity, 5);
+  const seatCents =
+    billing.interval === "YEARLY"
+      ? seatPortionCents(seats) * 10
+      : seatPortionCents(seats);
+  const taxUse = billing.taxUse === "personal" ? "personal" : "business";
+  const seatProductId = await seatProduct(stripe, taxUse);
+  const existingSeatItemId =
+    billing.plan === "FREE"
+      ? billing.stripeSeatItemId ?? billing.stripeBaseItemId
+      : billing.stripeSeatItemId;
+  const price = await stripe.prices.create({
+    currency: "usd",
+    unit_amount: Math.max(seatCents, 0),
+    recurring: {
+      interval: billing.interval === "YEARLY" ? "year" : "month",
+    },
+    product: seatProductId,
+    tax_behavior: "exclusive",
+    metadata: { workspaceId, seats: String(seats) },
+  });
+
+  if (existingSeatItemId) {
+    if (seatCents <= 0) {
+      await stripe.subscriptionItems.del(existingSeatItemId, {
+        proration_behavior: "create_prorations",
+      });
+      await prisma.workspaceBilling.update({
+        where: { workspaceId },
+        data: {
+          stripeSeatItemId: null,
+          ...(billing.plan === "FREE" ? { stripeBaseItemId: null } : {}),
+        },
+      });
+    } else {
+      await stripe.subscriptionItems.update(existingSeatItemId, {
+        price: price.id,
+        quantity: 1,
+        proration_behavior: "create_prorations",
+      });
+    }
+  } else if (seatCents > 0) {
+    const item = await stripe.subscriptionItems.create({
+      subscription: billing.stripeSubscriptionId,
+      price: price.id,
+      quantity: 1,
+      proration_behavior: "create_prorations",
+    });
+    await prisma.workspaceBilling.update({
+      where: { workspaceId },
+      data: { stripeSeatItemId: item.id },
+    });
+  }
+
+  await stripe.subscriptions.update(billing.stripeSubscriptionId, {
+    metadata: {
+      workspaceId,
+      plan: billing.plan,
+      seats: String(seats),
+      interval: billing.interval,
+    },
+  });
+}
+
 export async function handleCheckoutCompleted(session: Stripe.Checkout.Session) {
   const stripe = getStripe();
   if (!stripe) return;

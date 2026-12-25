@@ -130,11 +130,11 @@ export function planFolderGrantWrite(opts: {
   hideFromUnauthorized: boolean;
   grants: Array<FolderGrantFlags & { roleId: string }>;
 } {
-  if (opts.grants.size === 0) {
-    return { open: false, hideFromUnauthorized: true, grants: [] };
-  }
   if (opts.allOpen) {
     return { open: true, hideFromUnauthorized: false, grants: [] };
+  }
+  if (opts.grants.size === 0) {
+    return { open: false, hideFromUnauthorized: true, grants: [] };
   }
   return {
     open: false,

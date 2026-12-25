@@ -20,6 +20,7 @@ import {
   type PlanId,
 } from "@/lib/plans";
 import { taxLabel, type TaxUse } from "@/lib/tax-place";
+import { isNextRedirectError } from "@/lib/next-redirect";
 
 const PAID_CHOICES: PlanId[] = ["TEAM", "BUSINESS", "ENTERPRISE"];
 
@@ -182,7 +183,8 @@ export function WorkspaceBillingEditor({
       let result;
       try {
         result = await applyWorkspaceBillingAction(null, fd);
-      } catch {
+      } catch (error) {
+        if (isNextRedirectError(error)) throw error;
         const message = "The payment page could not be opened. Try Checkout again.";
         setError(message);
         showAppToast(message, "error");

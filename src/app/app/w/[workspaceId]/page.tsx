@@ -52,9 +52,9 @@ import { canEditTask } from "@/lib/folder-permissions";
 import { cookies } from "next/headers";
 import {
   FOLDER_PREVIEW_COOKIE,
-  parseFolderPreviewCookie,
   previewPrivateDataUserId,
   previewTargetIsCurrentMember,
+  resolveFolderPreviewTarget,
 } from "@/lib/folder-preview";
 import { FolderPreviewBar } from "@/app/components/folder-preview-bar";
 import { canEditContent, canManagePeople, isOwnerOnlyAction } from "@/lib/permissions";
@@ -181,12 +181,15 @@ export default async function WorkspacePage({
   const workspaceArchived = isArchived(workspace);
 
   const cookieStore = await cookies();
-  const previewRequested =
-    sp.previewAs?.trim() ||
-    parseFolderPreviewCookie(
-      cookieStore.get(FOLDER_PREVIEW_COOKIE)?.value,
-      workspaceId,
-    );
+  const previewRequested = resolveFolderPreviewTarget({
+    queryPreviewAs: sp.previewAs,
+    cookieValue: cookieStore.get(FOLDER_PREVIEW_COOKIE)?.value,
+    workspaceId,
+    sessionToken:
+      cookieStore.get("rowgon_session")?.value ??
+      cookieStore.get("tidework_session")?.value,
+    viewerCanManagePeople: canManagePeople(membership.role),
+  });
   const previewMembership =
     previewRequested && canManagePeople(membership.role)
       ? await prisma.membership.findUnique({
@@ -1137,6 +1140,7 @@ export default async function WorkspacePage({
                   parentId: folder.parentId,
                   restricted:
                     folder.requiredRoles.length > 0 || folder.hideFromUnauthorized,
+                  alwaysAccessible: folder.alwaysAccessible,
                 }))}
                 grants={activeFolders.flatMap((folder) =>
                   folder.requiredRoles.map((grant) => ({

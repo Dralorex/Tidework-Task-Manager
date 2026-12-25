@@ -20,8 +20,9 @@ import {
   TASK_UPDATED_EVENT,
   type TaskLivePatch,
 } from "@/lib/task-live-update";
+import { TASK_UNDO_WINDOW_MS } from "@/lib/task-undo";
 
-const UNDO_MS = 10000;
+const UNDO_MS = TASK_UNDO_WINDOW_MS;
 
 type UndoNotice = {
   kind: "delete" | "complete";
@@ -295,6 +296,7 @@ export function WorkspaceTaskList({
           <div
             key={`${undoNotice.kind}:${undoNotice.taskId}`}
             className="rowgon-undo-countdown h-1 bg-[color:var(--tide-mid)]"
+            style={{ animationDuration: `${TASK_UNDO_WINDOW_MS}ms` }}
             aria-hidden
           />
         </div>

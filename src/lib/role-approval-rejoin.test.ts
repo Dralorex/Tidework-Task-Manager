@@ -69,10 +69,15 @@ let memberAToken = "";
 let memberAUsername = "";
 let memberBId = "";
 
-function form(entries: Record<string, string>, extras: string[] = []) {
+function form(
+  entries: Record<string, string>,
+  extras: string[] = [],
+  memberIds: string[] = [],
+) {
   const fd = new FormData();
   for (const [key, value] of Object.entries(entries)) fd.set(key, value);
   for (const id of extras) fd.append("mustSendApproval", id);
+  for (const id of memberIds) fd.append("memberId", id);
   return fd;
 }
 
@@ -206,7 +211,7 @@ describe(
       sessionToken = ownerToken;
       const saved = await updateApprovalRequiredAction(
         null,
-        form({ workspaceId }, [ownerId, memberAId]),
+        form({ workspaceId }, [ownerId, memberAId], [ownerId, memberAId, memberBId]),
       );
       assert.equal(saved.ok, true, saved.ok ? "" : saved.error);
       const before = await approvalSnapshot();
@@ -337,6 +342,54 @@ describe(
         defaultMustSendApproval("MEMBER"),
       );
       assert.equal(afterMember.mustSendApproval, true);
+    });
+
+    it("stale save after a member joins leaves the new member flag unchanged", async () => {
+      sessionToken = ownerToken;
+      const beforeJoin = await approvalSnapshot();
+      const joiner = await prisma.user.create({
+        data: { username: `${stamp}-join`, passwordHash: "test-hash" },
+      });
+      await prisma.membership.create({
+        data: {
+          workspaceId,
+          userId: joiner.id,
+          role: "MEMBER",
+          mustSendApproval: true,
+        },
+      });
+      const stale = await updateApprovalRequiredAction(
+        null,
+        form(
+          { workspaceId },
+          beforeJoin.filter((row) => row.mustSendApproval).map((row) => row.userId),
+          beforeJoin.map((row) => row.userId),
+        ),
+      );
+      assert.equal(stale.ok, true, stale.ok ? "" : stale.error);
+      const joined = await membershipFlags(joiner.id);
+      assert.equal(joined.mustSendApproval, true);
+    });
+
+    it("save listing only reviewers leaves editor and member flags unchanged", async () => {
+      sessionToken = ownerToken;
+      await prisma.membership.update({
+        where: { workspaceId_userId: { workspaceId, userId: memberBId } },
+        data: { mustSendApproval: true },
+      });
+      const beforeA = await membershipFlags(memberAId);
+      const beforeB = await membershipFlags(memberBId);
+      const saved = await updateApprovalRequiredAction(
+        null,
+        form({ workspaceId }, [ownerId], [ownerId]),
+      );
+      assert.equal(saved.ok, true, saved.ok ? "" : saved.error);
+      const afterA = await membershipFlags(memberAId);
+      const afterB = await membershipFlags(memberBId);
+      assert.equal(afterA.mustSendApproval, beforeA.mustSendApproval);
+      assert.equal(afterB.mustSendApproval, beforeB.mustSendApproval);
+      const ownerFlags = await membershipFlags(ownerId);
+      assert.equal(ownerFlags.mustSendApproval, true);
     });
 
     it("active member re-accepting an invite keeps one membership and the same flags", async () => {

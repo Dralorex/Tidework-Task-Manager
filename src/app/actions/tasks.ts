@@ -28,6 +28,7 @@ import {
   canDeleteTask,
   canEditTask,
   canFolderPermission,
+  folderIsOpen,
   type FolderPermission,
 } from "@/lib/folder-permissions";
 import { canCompleteOwnTask } from "@/lib/task-complete";
@@ -243,9 +244,21 @@ export async function createFolderAction(
   const name = String(formData.get("name") ?? "").trim();
   if (!name) return { ok: false, error: "Folder needs a name." };
 
+  let parent:
+    | (Awaited<ReturnType<typeof prisma.folder.findFirst>> & {
+        requiredRoles: Array<{
+          roleId: string;
+          canView: boolean;
+          canClaim: boolean;
+          canReview: boolean;
+          canAdmin: boolean;
+        }>;
+      })
+    | null = null;
   if (parentId) {
-    const parent = await prisma.folder.findFirst({
+    parent = await prisma.folder.findFirst({
       where: { id: parentId, workspaceId },
+      include: { requiredRoles: true },
     });
     if (!parent) return { ok: false, error: "Parent folder not found." };
     if (isArchived(parent)) {
@@ -261,14 +274,14 @@ export async function createFolderAction(
   }
 
   const canSetAccess = canManagePeople(membership.role);
-  const hideFromUnauthorized =
+  let hideFromUnauthorized =
     canSetAccess && String(formData.get("hideFromUnauthorized") ?? "") === "1";
   const alwaysVisible =
     canSetAccess && String(formData.get("alwaysVisible") ?? "") === "1";
-  const alwaysAccessible =
+  let alwaysAccessible =
     canSetAccess && String(formData.get("alwaysAccessible") ?? "") === "1";
 
-  let roleIds: string[] = [];
+  const roleIds: string[] = [];
   if (canSetAccess) {
     const roleNames = String(formData.get("roles") ?? "")
       .split(",")
@@ -297,6 +310,40 @@ export async function createFolderAction(
     }
   }
 
+  const adminExplicitAccess =
+    canSetAccess &&
+    (roleIds.length > 0 ||
+      hideFromUnauthorized ||
+      alwaysAccessible ||
+      alwaysVisible);
+  let inheritedGrants: Array<{
+    roleId: string;
+    canView: boolean;
+    canClaim: boolean;
+    canReview: boolean;
+    canAdmin: boolean;
+  }> = [];
+  if (parent && !adminExplicitAccess) {
+    const parentOpen = folderIsOpen({
+      grants: parent.requiredRoles,
+      requiredRoleIds: parent.requiredRoles
+        .filter((row) => row.canView)
+        .map((row) => row.roleId),
+      hideFromUnauthorized: parent.hideFromUnauthorized,
+    });
+    if (!parentOpen) {
+      hideFromUnauthorized = parent.hideFromUnauthorized || parent.requiredRoles.length > 0;
+      alwaysAccessible = parent.alwaysAccessible;
+      inheritedGrants = parent.requiredRoles.map((row) => ({
+        roleId: row.roleId,
+        canView: row.canView,
+        canClaim: row.canClaim,
+        canReview: row.canReview,
+        canAdmin: row.canAdmin,
+      }));
+    }
+  }
+
   await prisma.folder.create({
     data: {
       workspaceId,
@@ -305,13 +352,19 @@ export async function createFolderAction(
       hideFromUnauthorized,
       alwaysVisible,
       alwaysAccessible,
-      ...(roleIds.length > 0
+      ...(inheritedGrants.length > 0
         ? {
             requiredRoles: {
-              create: roleIds.map((roleId) => ({ roleId })),
+              create: inheritedGrants,
             },
           }
-        : {}),
+        : roleIds.length > 0
+          ? {
+              requiredRoles: {
+                create: roleIds.map((roleId) => ({ roleId })),
+              },
+            }
+          : {}),
     },
   });
 
@@ -1668,6 +1721,24 @@ export async function reviewTaskAction(
     "review",
   );
   if (deniedReview) return deniedReview;
+
+  if (task.assigneeId && task.assigneeId === user.id) {
+    const claimer = await prisma.membership.findUnique({
+      where: {
+        workspaceId_userId: { workspaceId, userId: task.assigneeId },
+      },
+      select: { mustSendApproval: true },
+    });
+    if (claimer?.mustSendApproval) {
+      return {
+        ok: false,
+        error:
+          decision === "approve"
+            ? "You can’t approve your own task while approval is required."
+            : "You can’t send back your own task while approval is required.",
+      };
+    }
+  }
 
   await prisma.task.update({
     where: { id: taskId },

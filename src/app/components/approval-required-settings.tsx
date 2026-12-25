@@ -18,6 +18,12 @@ const ROLE_LABEL: Record<string, string> = {
   MEMBER: "Member",
 };
 
+function selectedFromMembers(members: ApprovalMember[]) {
+  return new Set(
+    members.filter((member) => member.mustSendApproval).map((member) => member.userId),
+  );
+}
+
 export function ApprovalRequiredSettings({
   workspaceId,
   members,
@@ -26,12 +32,19 @@ export function ApprovalRequiredSettings({
   members: ApprovalMember[];
 }) {
   const router = useRouter();
-  const [selected, setSelected] = useState(
-    () => new Set(members.filter((member) => member.mustSendApproval).map((member) => member.userId)),
-  );
+  const membersKey = members
+    .map((member) => `${member.userId}:${member.mustSendApproval ? "1" : "0"}`)
+    .join("|");
+  const [selected, setSelected] = useState(() => selectedFromMembers(members));
+  const [syncedKey, setSyncedKey] = useState(membersKey);
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
   const [pending, startTransition] = useTransition();
+
+  if (membersKey !== syncedKey) {
+    setSyncedKey(membersKey);
+    setSelected(selectedFromMembers(members));
+  }
 
   function toggle(userId: string) {
     setSaved(false);
@@ -48,6 +61,7 @@ export function ApprovalRequiredSettings({
     startTransition(async () => {
       const fd = new FormData();
       fd.set("workspaceId", workspaceId);
+      for (const member of members) fd.append("memberId", member.userId);
       for (const userId of selected) fd.append("mustSendApproval", userId);
       const result = await updateApprovalRequiredAction(null, fd);
       if (result && !result.ok) {
@@ -64,8 +78,9 @@ export function ApprovalRequiredSettings({
       <div>
         <h2 className="text-base font-semibold text-[#0A3D45]">Approval</h2>
         <p className="mt-1 text-sm text-[#0A3D45]/70">
-          Admins and the owner finish their own claimed tasks in one step.
-          Editors and members send that work for review unless you uncheck them.
+          Checked people must send claimed work for review. Admins and the owner
+          finish in one step only while their box is unchecked. The owner can
+          require approval for anyone, including admins and the owner.
         </p>
       </div>
       <ul className="space-y-2">

@@ -1031,7 +1031,7 @@ body {
 
 .rowgon-undo-countdown {
   transform-origin: left center;
-  animation: rowgon-undo-countdown 10s linear forwards;
+  animation: rowgon-undo-countdown 15s linear forwards;
 }
 
 @media (prefers-reduced-motion: reduce) {

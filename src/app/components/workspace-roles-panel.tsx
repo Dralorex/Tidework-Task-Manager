@@ -33,6 +33,14 @@ type MatrixFolder = {
   name: string;
   parentId: string | null;
   restricted: boolean;
+  alwaysAccessible: boolean;
+};
+
+const ALWAYS_ACCESSIBLE_GRANT = {
+  canView: true,
+  canClaim: false,
+  canReview: false,
+  canAdmin: false,
 };
 
 function grantFor(
@@ -40,6 +48,7 @@ function grantFor(
   roleId: string,
   grants: FolderGrantView[],
 ) {
+  if (folder.alwaysAccessible) return { ...ALWAYS_ACCESSIBLE_GRANT };
   if (!folder.restricted) return { ...OPEN_FOLDER_GRANT };
   return (
     grants.find(
@@ -299,7 +308,11 @@ export function WorkspaceRolesPanel({
                               title={folder.name}
                             >
                               {folder.name}
-                              {!folder.restricted ? (
+                              {folder.alwaysAccessible ? (
+                                <span className="mt-0.5 block text-[10px] font-normal text-[color:var(--tide-deep)]/50">
+                                  View only for everyone
+                                </span>
+                              ) : !folder.restricted ? (
                                 <span className="mt-0.5 block text-[10px] font-normal text-[color:var(--tide-deep)]/50">
                                   Open to everyone
                                 </span>

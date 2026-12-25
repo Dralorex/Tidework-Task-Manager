@@ -13,6 +13,7 @@ const SEED_FILES = [
   "e2e/fixtures/seed-task-delete.ts",
   "e2e/fixtures/seed-push-member.ts",
   "e2e/fixtures/seed-calendar.ts",
+  "e2e/fixtures/seed-calendar-series.ts",
   "e2e/fixtures/read-event-date.ts",
   "e2e/fixtures/cleanup-user.ts",
 ];

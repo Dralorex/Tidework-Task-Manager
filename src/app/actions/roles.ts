@@ -3,7 +3,10 @@
 import { revalidatePath } from "next/cache";
 import type { ActionResult } from "@/app/actions/auth";
 import { requireUser } from "@/lib/auth";
-import { markRoleActivitySeen } from "@/lib/folder-access";
+import {
+  loadUserCustomRoleIds,
+  markRoleActivitySeen,
+} from "@/lib/folder-access";
 import { prisma } from "@/lib/db";
 import { markWorkspaceActivity } from "@/lib/workspace-activity";
 
@@ -22,7 +25,10 @@ import {
   restrictedZeroRolesSaveError,
   type FolderGrantFlags,
 } from "@/lib/folder-permissions";
-import { FOLDER_PREVIEW_COOKIE } from "@/lib/folder-preview";
+import {
+  FOLDER_PREVIEW_COOKIE,
+  signFolderPreviewCookie,
+} from "@/lib/folder-preview";
 
 function touched(workspaceId: string) {
   revalidatePath(`/app/w/${workspaceId}`);
@@ -232,6 +238,17 @@ export async function setFolderRolesAction(
     selectedRoleIds: validIds,
   });
 
+  const escalation = await folderAdminEscalationError({
+    workspaceAdmin,
+    membershipId: membership.id,
+    folderId,
+    folderOpen,
+    allOpen: planned.allOpen,
+    nextGrants: planned.grants,
+    existingGrants: existingByRole,
+  });
+  if (escalation) return { ok: false, error: escalation };
+
   if (
     folderGrantTransitionNeedsConfirm({
       folderOpen,
@@ -298,6 +315,49 @@ export async function setWorkspaceRoleHideFoldersAction(
 
 function flag(formData: FormData, name: string) {
   return String(formData.get(name) ?? "0") === "1";
+}
+
+async function folderAdminEscalationError(opts: {
+  workspaceAdmin: boolean;
+  membershipId: string;
+  folderId: string;
+  folderOpen: boolean;
+  allOpen: boolean;
+  nextGrants: Map<string, FolderGrantFlags>;
+  existingGrants: Map<string, FolderGrantFlags>;
+}): Promise<string | null> {
+  if (opts.workspaceAdmin) return null;
+  if (!opts.folderOpen && opts.allOpen) {
+    return "Only workspace admins can reopen a restricted folder to everyone.";
+  }
+  const actorRoleIds = await loadUserCustomRoleIds(opts.membershipId);
+  const heldReview = [...actorRoleIds].some(
+    (roleId) => opts.existingGrants.get(roleId)?.canReview,
+  );
+  const heldAdmin = [...actorRoleIds].some(
+    (roleId) => opts.existingGrants.get(roleId)?.canAdmin,
+  );
+  for (const roleId of actorRoleIds) {
+    const next = opts.nextGrants.get(roleId);
+    if (!next) continue;
+    if (next.canReview && !heldReview) {
+      return "Folder admins can’t grant review to their own role.";
+    }
+    if (next.canAdmin && !heldAdmin) {
+      return "Folder admins can’t grant admin beyond what they hold.";
+    }
+  }
+  for (const [roleId, next] of opts.nextGrants) {
+    if (actorRoleIds.has(roleId)) continue;
+    const before = opts.existingGrants.get(roleId);
+    if (next.canReview && !before?.canReview && !heldReview) {
+      return "Folder admins can’t grant review they don’t hold.";
+    }
+    if (next.canAdmin && !before?.canAdmin && !heldAdmin) {
+      return "Folder admins can’t grant admin beyond what they hold.";
+    }
+  }
+  return null;
 }
 
 async function folderGrantConfirmError(opts: {
@@ -399,6 +459,7 @@ export async function setFolderRolePermissionsAction(
   if (!canManagePeople(membership.role) && !folderAdmin.ok) {
     return { ok: false, error: "Only admins can set folder permissions." };
   }
+  const workspaceAdmin = canManagePeople(membership.role);
 
   const [folder, role] = await Promise.all([
     prisma.folder.findFirst({ where: { id: folderId, workspaceId } }),
@@ -457,28 +518,42 @@ export async function setFolderRolePermissionsAction(
     next,
   });
 
-  if (planned.unchangedOpen) {
+  const escalation = await folderAdminEscalationError({
+    workspaceAdmin,
+    membershipId: membership.id,
+    folderId,
+    folderOpen,
+    allOpen: planned.allOpen,
+    nextGrants: planned.grants,
+    existingGrants,
+  });
+  if (escalation) return { ok: false, error: escalation };
+
+  const viewOpenToEveryone = folderOpen || folder.alwaysAccessible;
+  if (planned.unchangedOpen && !folder.alwaysAccessible) {
     touched(workspaceId);
     return { ok: true };
   }
 
   if (
+    (folder.alwaysAccessible && !next.canView) ||
     folderGrantTransitionNeedsConfirm({
-      folderOpen,
+      folderOpen: viewOpenToEveryone,
       allOpen: planned.allOpen,
       losingRoleIds: planned.losingRoleIds,
-    }) &&
-    String(formData.get("confirmRestrict") ?? "") !== "1"
+    })
   ) {
-    return {
-      ok: false,
-      error: await folderGrantConfirmError({
-        workspaceId,
-        folderOpen,
-        allOpen: planned.allOpen,
-        losingRoleIds: planned.losingRoleIds,
-      }),
-    };
+    if (String(formData.get("confirmRestrict") ?? "") !== "1") {
+      return {
+        ok: false,
+        error: await folderGrantConfirmError({
+          workspaceId,
+          folderOpen: viewOpenToEveryone,
+          allOpen: planned.allOpen,
+          losingRoleIds: planned.losingRoleIds,
+        }),
+      };
+    }
   }
 
   await writeFolderGrantPlan({
@@ -486,6 +561,9 @@ export async function setFolderRolePermissionsAction(
     folderId,
     grants: planned.grants,
     allOpen: planned.allOpen,
+    extraFolderData: folder.alwaysAccessible && !next.canView
+      ? { alwaysAccessible: false }
+      : undefined,
   });
   return { ok: true };
 }
@@ -516,13 +594,24 @@ export async function setFolderPreviewAction(formData: FormData) {
     redirect(`/app/w/${workspaceId}`);
   }
 
-  store.set(FOLDER_PREVIEW_COOKIE, `${workspaceId}:${target.userId}`, {
-    httpOnly: true,
-    sameSite: "lax",
-    secure: process.env.NODE_ENV === "production",
-    path: "/",
-    maxAge: 60 * 60,
-  });
+  const sessionToken =
+    store.get("rowgon_session")?.value ?? store.get("tidework_session")?.value;
+  if (!sessionToken) {
+    store.delete(FOLDER_PREVIEW_COOKIE);
+    redirect(`/app/w/${workspaceId}`);
+  }
+
+  store.set(
+    FOLDER_PREVIEW_COOKIE,
+    signFolderPreviewCookie(workspaceId, target.userId, sessionToken),
+    {
+      httpOnly: true,
+      sameSite: "lax",
+      secure: process.env.NODE_ENV === "production",
+      path: "/",
+      maxAge: 60 * 60,
+    },
+  );
   redirect(`/app/w/${workspaceId}?previewAs=${target.userId}`);
 }
 
