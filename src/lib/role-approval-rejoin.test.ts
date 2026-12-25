@@ -344,6 +344,34 @@ describe(
       assert.equal(afterMember.mustSendApproval, true);
     });
 
+    it("two sessions saving different dirty members both persist", async () => {
+      sessionToken = ownerToken;
+      await prisma.membership.update({
+        where: { workspaceId_userId: { workspaceId, userId: memberAId } },
+        data: { mustSendApproval: false },
+      });
+      await prisma.membership.update({
+        where: { workspaceId_userId: { workspaceId, userId: memberBId } },
+        data: { mustSendApproval: false },
+      });
+      const [first, second] = await Promise.all([
+        updateApprovalRequiredAction(
+          null,
+          form({ workspaceId }, [memberAId], [memberAId]),
+        ),
+        updateApprovalRequiredAction(
+          null,
+          form({ workspaceId }, [memberBId], [memberBId]),
+        ),
+      ]);
+      assert.equal(first.ok, true, first.ok ? "" : first.error);
+      assert.equal(second.ok, true, second.ok ? "" : second.error);
+      const afterA = await membershipFlags(memberAId);
+      const afterB = await membershipFlags(memberBId);
+      assert.equal(afterA.mustSendApproval, true);
+      assert.equal(afterB.mustSendApproval, true);
+    });
+
     it("stale save after a member joins leaves the new member flag unchanged", async () => {
       sessionToken = ownerToken;
       const beforeJoin = await approvalSnapshot();

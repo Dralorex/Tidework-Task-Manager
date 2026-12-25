@@ -1,21 +1,72 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-import { describe, it } from "node:test";
+import { after, before, describe, it, mock } from "node:test";
+import {
+  canSeedTestDatabase,
+  randomSessionToken,
+} from "../../e2e/fixtures/guard";
 import { canCompleteOwnTask, defaultMustSendApproval } from "./task-complete";
 
-function read(path: string) {
-  return readFileSync(path, "utf8");
+let sessionToken = "";
+
+mock.module("next/headers", {
+  namedExports: {
+    cookies: async () => ({
+      get: (name: string) =>
+        name === "rowgon_session" && sessionToken
+          ? { value: sessionToken }
+          : undefined,
+      set: () => {},
+      delete: () => {},
+    }),
+    headers: async () => new Headers(),
+  },
+});
+
+mock.module("next/cache", {
+  namedExports: {
+    revalidatePath: () => {},
+    revalidateTag: () => {},
+  },
+});
+
+mock.module("next/navigation", {
+  namedExports: {
+    redirect: (url: string) => {
+      const error = new Error("NEXT_REDIRECT") as Error & { digest: string };
+      error.digest = `NEXT_REDIRECT;replace;${url};307;`;
+      throw error;
+    },
+  },
+});
+
+import { prisma } from "./db";
+
+const skipDb = !canSeedTestDatabase();
+const stamp = `r8p3-${Date.now()}`;
+
+type UpdateApprovalRequiredAction =
+  typeof import("../app/actions/workspaces").updateApprovalRequiredAction;
+
+let updateApprovalRequiredAction: UpdateApprovalRequiredAction;
+let workspaceId = "";
+let ownerToken = "";
+let adminToken = "";
+let ownerId = "";
+let memberId = "";
+
+function form(
+  entries: Record<string, string>,
+  requiredIds: string[] = [],
+  memberIds: string[] = [],
+) {
+  const fd = new FormData();
+  for (const [key, value] of Object.entries(entries)) fd.set(key, value);
+  for (const id of requiredIds) fd.append("mustSendApproval", id);
+  for (const id of memberIds) fd.append("memberId", id);
+  return fd;
 }
 
 describe("workspace approval rules", () => {
-  it("lets only the owner save who still sends work for approval", () => {
-    const actions = read("src/app/actions/workspaces.ts");
-    const fn = actions.slice(actions.indexOf("export async function updateApprovalRequiredAction"));
-    assert.match(fn, /isOwnerOnlyAction\(membership\.role\)/);
-    assert.match(fn, /mustSendApproval/);
-    assert.match(fn, /requiredIds\.has\(member\.userId\)/);
-  });
-
   it("defaults editor and member to sending work for review", () => {
     assert.equal(defaultMustSendApproval("EDITOR"), true);
     assert.equal(defaultMustSendApproval("MEMBER"), true);
@@ -32,4 +83,105 @@ describe("workspace approval rules", () => {
       false,
     );
   });
+
+  describe(
+    "owner approval save",
+    { skip: skipDb ? "Needs a local or test-named database." : false },
+    () => {
+      before(async () => {
+        ({ updateApprovalRequiredAction } = await import(
+          "../app/actions/workspaces"
+        ));
+        const owner = await prisma.user.create({
+          data: { username: `${stamp}-owner`, passwordHash: "test-hash" },
+        });
+        ownerId = owner.id;
+        const admin = await prisma.user.create({
+          data: { username: `${stamp}-admin`, passwordHash: "test-hash" },
+        });
+        const member = await prisma.user.create({
+          data: { username: `${stamp}-member`, passwordHash: "test-hash" },
+        });
+        memberId = member.id;
+        const workspace = await prisma.workspace.create({
+          data: { name: `${stamp}-ws`, ownerId: owner.id },
+        });
+        workspaceId = workspace.id;
+        await prisma.membership.create({
+          data: {
+            workspaceId,
+            userId: owner.id,
+            role: "OWNER",
+            mustSendApproval: false,
+          },
+        });
+        await prisma.membership.create({
+          data: {
+            workspaceId,
+            userId: admin.id,
+            role: "ADMIN",
+            mustSendApproval: false,
+          },
+        });
+        await prisma.membership.create({
+          data: {
+            workspaceId,
+            userId: member.id,
+            role: "MEMBER",
+            mustSendApproval: true,
+          },
+        });
+        ownerToken = randomSessionToken();
+        adminToken = randomSessionToken();
+        await prisma.session.create({
+          data: {
+            token: ownerToken,
+            userId: owner.id,
+            expiresAt: new Date(Date.now() + 60 * 60 * 1000),
+          },
+        });
+        await prisma.session.create({
+          data: {
+            token: adminToken,
+            userId: admin.id,
+            expiresAt: new Date(Date.now() + 60 * 60 * 1000),
+          },
+        });
+      });
+
+      after(async () => {
+        sessionToken = "";
+        if (workspaceId) {
+          await prisma.workspace.delete({ where: { id: workspaceId } }).catch(() => null);
+        }
+        await prisma.user.deleteMany({
+          where: { username: { startsWith: stamp } },
+        });
+      });
+
+      it("lets only the owner save who still sends work for approval", async () => {
+        sessionToken = adminToken;
+        const denied = await updateApprovalRequiredAction(
+          null,
+          form({ workspaceId }, [memberId], [memberId]),
+        );
+        assert.equal(denied.ok, false);
+
+        sessionToken = ownerToken;
+        const saved = await updateApprovalRequiredAction(
+          null,
+          form({ workspaceId }, [ownerId], [ownerId]),
+        );
+        assert.equal(saved.ok, true, saved.ok ? "" : saved.error);
+        const owner = await prisma.membership.findUniqueOrThrow({
+          where: { workspaceId_userId: { workspaceId, userId: ownerId } },
+        });
+        const member = await prisma.membership.findUniqueOrThrow({
+          where: { workspaceId_userId: { workspaceId, userId: memberId } },
+        });
+        assert.equal(owner.mustSendApproval, true);
+        assert.equal(member.mustSendApproval, true);
+      });
+    },
+  );
 });

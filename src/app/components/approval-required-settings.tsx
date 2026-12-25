@@ -36,6 +36,7 @@ export function ApprovalRequiredSettings({
     .map((member) => `${member.userId}:${member.mustSendApproval ? "1" : "0"}`)
     .join("|");
   const [selected, setSelected] = useState(() => selectedFromMembers(members));
+  const [dirty, setDirty] = useState(() => new Set<string>());
   const [syncedKey, setSyncedKey] = useState(membersKey);
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
@@ -43,11 +44,23 @@ export function ApprovalRequiredSettings({
 
   if (membersKey !== syncedKey) {
     setSyncedKey(membersKey);
-    setSelected(selectedFromMembers(members));
+    setSelected((current) => {
+      const next = selectedFromMembers(members);
+      for (const userId of dirty) {
+        if (current.has(userId)) next.add(userId);
+        else next.delete(userId);
+      }
+      return next;
+    });
   }
 
   function toggle(userId: string) {
     setSaved(false);
+    setDirty((current) => {
+      const next = new Set(current);
+      next.add(userId);
+      return next;
+    });
     setSelected((current) => {
       const next = new Set(current);
       if (next.has(userId)) next.delete(userId);
@@ -61,13 +74,16 @@ export function ApprovalRequiredSettings({
     startTransition(async () => {
       const fd = new FormData();
       fd.set("workspaceId", workspaceId);
-      for (const member of members) fd.append("memberId", member.userId);
-      for (const userId of selected) fd.append("mustSendApproval", userId);
+      for (const userId of dirty) fd.append("memberId", userId);
+      for (const userId of dirty) {
+        if (selected.has(userId)) fd.append("mustSendApproval", userId);
+      }
       const result = await updateApprovalRequiredAction(null, fd);
       if (result && !result.ok) {
         setError(result.error);
         return;
       }
+      setDirty(new Set());
       setSaved(true);
       router.refresh();
     });
