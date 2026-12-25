@@ -108,7 +108,6 @@ export function InlineActionForm({
       const result = await action(null, formData);
       setState(result);
       if (result && !result.ok) {
-        showAppToast(result.error, "error");
         return;
       }
       if (successMessage) showAppToast(successMessage);
@@ -118,7 +117,6 @@ export function InlineActionForm({
       if (isNextRedirectError(error)) throw error;
       const message = "Something went wrong. Try again.";
       setState({ ok: false, error: message });
-      showAppToast(message, "error");
     } finally {
       setPending(false);
     }
@@ -131,8 +129,13 @@ export function InlineActionForm({
       onKeyDown={enterAdvancesFocus}
     >
       {children}
-      {state && state.ok && successMessage ? (
-        <p className="text-sm text-[#0A3D45]/75">{successMessage}</p>
+      {state && !state.ok ? (
+        <p className="text-sm text-[#9b2f22]" role="alert">
+          {state.error}
+        </p>
+      ) : null}
+      {state && state.ok && !successMessage ? (
+        <p className="text-sm text-[#0A3D45]/75">Saved.</p>
       ) : null}
       <button
         type="submit"

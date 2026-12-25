@@ -626,14 +626,20 @@ function shiftEventToDay(
   };
 }
 
-function expansionRange(view: View, month: Date, focusedDate: string | null) {
+function expansionRange(
+  view: View,
+  month: Date,
+  focusedDate: string | null,
+  timeZone: string,
+) {
+  const today = zonedDayKey(new Date(), timeZone);
   if (view === "day" && focusedDate) {
     return { start: focusedDate, end: focusedDate };
   }
   if (view === "week") {
     const anchor = focusedDate
       ? new Date(`${focusedDate}T12:00:00`)
-      : new Date();
+      : new Date(`${today}T12:00:00`);
     return {
       start: format(startOfWeek(anchor), "yyyy-MM-dd"),
       end: format(endOfWeek(anchor), "yyyy-MM-dd"),
@@ -645,7 +651,6 @@ function expansionRange(view: View, month: Date, focusedDate: string | null) {
       end: format(endOfWeek(endOfMonth(month)), "yyyy-MM-dd"),
     };
   }
-  const today = format(new Date(), "yyyy-MM-dd");
   return { start: addCalendarDays(today, -60), end: addCalendarDays(today, 400) };
 }
 
@@ -874,8 +879,8 @@ export function CalendarBoard({
   );
 
   const range = useMemo(
-    () => expansionRange(activeView, month, focusedDate),
-    [activeView, month, focusedDate],
+    () => expansionRange(activeView, month, focusedDate, timeZone),
+    [activeView, month, focusedDate, timeZone],
   );
 
   const expandedEvents = useMemo(() => {
@@ -973,7 +978,8 @@ export function CalendarBoard({
     [month],
   );
 
-  const weekAnchorKey = focusedDate ?? format(new Date(), "yyyy-MM-dd");
+  const todayKey = zonedDayKey(new Date(), timeZone);
+  const weekAnchorKey = focusedDate ?? todayKey;
   const weekAnchor = new Date(`${weekAnchorKey}T12:00:00`);
   const weekDays = useMemo(
     () =>
@@ -1095,7 +1101,7 @@ export function CalendarBoard({
 
   function chooseView(view: View) {
     if (view === "day" && !focusedDate) {
-      setFocusedDate(format(new Date(), "yyyy-MM-dd"));
+      setFocusedDate(todayKey);
     }
     updateUrl({ view });
   }
@@ -1302,7 +1308,7 @@ export function CalendarBoard({
                   : createWorkspaceEventAction
               }
               workspaceId={selectedWorkspaceId}
-              defaultDate={focusedDate ?? format(new Date(), "yyyy-MM-dd")}
+              defaultDate={focusedDate ?? todayKey}
             />
           </div>
         </details>
@@ -1516,6 +1522,7 @@ export function CalendarBoard({
               return (
                 <div
                   key={key}
+                  data-day={key}
                   className={`min-h-32 rounded-xl border border-[#0A3D45]/10 p-2 ${
                     focusedDate === key ? "ring-2 ring-[#3DBEAB]/70" : "bg-white/25"
                   }`}
@@ -1547,6 +1554,7 @@ export function CalendarBoard({
                         <button
                           key={event.id}
                           type="button"
+                          data-event-id={event.id}
                           draggable={Boolean(event.canMove)}
                           onDragStart={(e) => {
                             if (!event.canMove) return;
@@ -1569,6 +1577,25 @@ export function CalendarBoard({
               );
             })}
           </div>
+          {focusedDate ? (
+            <ul className="mt-4 space-y-3">
+              {(eventsByDay.get(focusedDate) ?? []).map((event) => (
+                <EventRow
+                  key={event.id}
+                  event={event}
+                  seriesEvent={seriesFor(event)}
+                  expanded={expandedId === event.id}
+                  focused
+                  canEditWorkspace={Boolean(selectedWorkspace?.canEdit)}
+                  onToggle={() =>
+                    setExpandedId((current) =>
+                      current === event.id ? null : event.id,
+                    )
+                  }
+                />
+              ))}
+            </ul>
+          ) : null}
         </section>
       ) : null}
 

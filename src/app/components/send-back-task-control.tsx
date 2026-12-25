@@ -31,7 +31,6 @@ export function SendBackTaskControl({
       const result = await reviewTaskAction(null, fd);
       if (result && !result.ok) {
         setError(result.error);
-        showAppToast(result.error, "error");
         return;
       }
       setOpen(false);

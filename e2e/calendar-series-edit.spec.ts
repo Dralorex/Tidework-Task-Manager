@@ -91,7 +91,7 @@ async function saveOccurrenceUnchanged(page: Page, fixture: Fixture) {
 }
 
 test.describe("recurring occurrence edit", () => {
-  test("month, day, and agenda keep the series start when occurrence 3 is saved unchanged", async ({
+  test("month, day, week, and agenda keep the series start when occurrence 3 is saved unchanged", async ({
     page,
     context,
   }) => {
@@ -119,6 +119,9 @@ test.describe("recurring occurrence edit", () => {
       await saveOccurrenceUnchanged(page, fixture);
 
       await page.goto(`/app/calendar?view=day`);
+      await saveOccurrenceUnchanged(page, fixture);
+
+      await page.goto(`/app/calendar?view=week`);
       await saveOccurrenceUnchanged(page, fixture);
 
       await page.goto(`/app/calendar?view=agenda`);
