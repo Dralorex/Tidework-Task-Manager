@@ -109,6 +109,7 @@ function TaskEditorMenu({
   canEditTask = false,
   canDeleteTask = false,
   canManageTask = false,
+  canForceUnclaim = false,
 }: {
   workspaceId: string;
   task: WorkspaceTaskData;
@@ -118,6 +119,7 @@ function TaskEditorMenu({
   canEditTask?: boolean;
   canDeleteTask?: boolean;
   canManageTask?: boolean;
+  canForceUnclaim?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const [panel, setPanel] = useState<
@@ -296,7 +298,7 @@ function TaskEditorMenu({
               Move…
             </button>
           ) : null}
-          {canManageTask && task.assigneeId && task.status !== "DONE" ? (
+          {canForceUnclaim ? (
             <button
               type="button"
               role="menuitem"
@@ -579,9 +581,9 @@ export function WorkspaceTaskRow({
   userId,
   canEdit,
   canModerateDiscussion = false,
-  mustSendApproval = false,
+  mustSendApproval = true,
   completeRole = "MEMBER",
-  memberCount = 1,
+  memberCount = 0,
   isRoot,
   publicTagOptions = [],
   privateTagOptions = [],
@@ -616,7 +618,7 @@ export function WorkspaceTaskRow({
   const isOpenAssigned = task.status === "OPEN" && Boolean(task.assigneeId);
   const assignedToOther = isOpenAssigned && task.assigneeId !== userId;
   const canClaim =
-    task.canClaimFolder !== false &&
+    task.canClaimFolder === true &&
     !assignedToOther &&
     (task.status === "OPEN" || (task.status === "CLAIMED" && !task.assigneeId));
   const canCompleteOwn = canCompleteOwnTask({
@@ -633,10 +635,27 @@ export function WorkspaceTaskRow({
     task.assigneeId === userId &&
     (task.status === "CLAIMED" || task.status === "OPEN");
   const canEditThisTask = task.canEditTask === true;
-  const canChecklist = canEditThisTask;
+  const lockedTask = task.status === "IN_REVIEW" || task.status === "DONE";
+  const canChecklist =
+    canEditThisTask &&
+    (!lockedTask ||
+      task.createdById === userId ||
+      task.canReviewFolder === true ||
+      completeRole === "OWNER" ||
+      completeRole === "ADMIN");
   const canAddPrivateTag = task.assigneeId === userId;
   const canDeleteThisTask =
     task.canAdminFolder === true || task.createdById === userId;
+  const isAdminPlus = completeRole === "OWNER" || completeRole === "ADMIN";
+  const canForceUnclaim =
+    Boolean(task.assigneeId) &&
+    task.status !== "DONE" &&
+    (task.assigneeId === userId ||
+      task.canReviewFolder === true ||
+      isAdminPlus);
+  const canReopenDone =
+    task.status === "DONE" &&
+    (task.canReviewFolder === true || isAdminPlus);
   const showTaskMenu = canEdit || canEditThisTask || canDeleteThisTask;
   const claimLabel =
     isOpenAssigned && task.assigneeId === userId
@@ -947,6 +966,7 @@ export function WorkspaceTaskRow({
                   canEditTask={canEditThisTask}
                   canDeleteTask={canDeleteThisTask}
                   canManageTask={canEditThisTask}
+                  canForceUnclaim={canForceUnclaim}
                 />
               </span>
             ) : null}
@@ -1250,7 +1270,7 @@ export function WorkspaceTaskRow({
                 </div>
               ) : null}
 
-              {isDone && canEditThisTask ? (
+              {canReopenDone ? (
                 <InlineActionForm
                   className="flex flex-col gap-2"
                   action={reopenCompletedTaskAction}

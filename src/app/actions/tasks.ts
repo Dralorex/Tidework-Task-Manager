@@ -184,6 +184,29 @@ async function requireTaskEditAccess(opts: {
   return null;
 }
 
+async function requireLockedTaskMutation(opts: {
+  workspaceId: string;
+  membershipId: string;
+  membershipRole?: Role | null;
+  folderId: string;
+  userId: string;
+  createdById: string;
+  status: string;
+}): Promise<ActionResult | null> {
+  if (opts.status !== "IN_REVIEW" && opts.status !== "DONE") return null;
+  if (opts.membershipRole && canManagePeople(opts.membershipRole)) return null;
+  if (opts.createdById === opts.userId) return null;
+  const review = await assertFolderPermission({
+    workspaceId: opts.workspaceId,
+    folderId: opts.folderId,
+    membershipId: opts.membershipId,
+    membershipRole: opts.membershipRole,
+    permission: "review",
+  });
+  if (review.ok) return null;
+  return { ok: false, error: "You can’t edit this task while it is in review or done." };
+}
+
 async function requireTaskDeleteAccess(opts: {
   workspaceId: string;
   membershipId: string;
@@ -1319,20 +1342,34 @@ export async function forceUnclaimTaskAction(
     },
   });
   if (!task) return { ok: false, error: "Task not found." };
-  const deniedForce = await requireTaskEditAccess({
+  const viewDenied = await requireTaskFolderAccess(
     workspaceId,
-    membershipId: membership.id,
-    membershipRole: membership.role,
-    folderId: task.folderId,
-    userId: user.id,
-    createdById: task.createdById,
-  });
-  if (deniedForce) return deniedForce;
+    membership.id,
+    task.folderId,
+    membership.role,
+  );
+  if (viewDenied) return viewDenied;
   if (!task.assigneeId) {
     return { ok: false, error: "This task isn’t claimed." };
   }
   if (task.status === "DONE") {
     return { ok: false, error: "Done tasks can’t be force-unclaimed." };
+  }
+  const reviewAccess = await assertFolderPermission({
+    workspaceId,
+    folderId: task.folderId,
+    membershipId: membership.id,
+    membershipRole: membership.role,
+    permission: "review",
+  });
+  const isClaimer = task.assigneeId === user.id;
+  const isReviewer = reviewAccess.ok;
+  const isAdmin = canManagePeople(membership.role);
+  if (!isClaimer && !isReviewer && !isAdmin) {
+    return { ok: false, error: "You can’t force-unclaim this task." };
+  }
+  if (task.status === "IN_REVIEW" && !isClaimer && !isReviewer && !isAdmin) {
+    return { ok: false, error: "You can’t force-unclaim a task in review." };
   }
 
   const assigneeId = task.assigneeId;
@@ -1600,15 +1637,23 @@ export async function reopenCompletedTaskAction(
     return { ok: false, error: "That task isn’t completed." };
   }
 
-  const denied = await requireTaskEditAccess({
+  const viewDenied = await requireTaskFolderAccess(
     workspaceId,
+    membership.id,
+    task.folderId,
+    membership.role,
+  );
+  if (viewDenied) return viewDenied;
+  const reviewAccess = await assertFolderPermission({
+    workspaceId,
+    folderId: task.folderId,
     membershipId: membership.id,
     membershipRole: membership.role,
-    folderId: task.folderId,
-    userId: user.id,
-    createdById: task.createdById,
+    permission: "review",
   });
-  if (denied) return denied;
+  if (!canManagePeople(membership.role) && !reviewAccess.ok) {
+    return { ok: false, error: "Only a reviewer can reopen a completed task." };
+  }
 
   await prisma.task.update({
     where: { id: taskId },
@@ -1887,6 +1932,16 @@ export async function addChecklistItemAction(
     createdById: task.createdById,
   });
   if (denied) return denied;
+  const locked = await requireLockedTaskMutation({
+    workspaceId,
+    membershipId: membership.id,
+    membershipRole: membership.role,
+    folderId: task.folderId,
+    userId: user.id,
+    createdById: task.createdById,
+    status: task.status,
+  });
+  if (locked) return locked;
 
   const count = await prisma.taskChecklistItem.count({ where: { taskId } });
   await prisma.taskChecklistItem.create({
@@ -1931,6 +1986,16 @@ async function toggleChecklistItemCore(formData: FormData): Promise<ActionResult
     createdById: task.createdById,
   });
   if (denied) return denied;
+  const locked = await requireLockedTaskMutation({
+    workspaceId,
+    membershipId: membership.id,
+    membershipRole: membership.role,
+    folderId: task.folderId,
+    userId: user.id,
+    createdById: task.createdById,
+    status: task.status,
+  });
+  if (locked) return locked;
 
   const item = await prisma.taskChecklistItem.findFirst({
     where: { id: itemId, taskId },
@@ -1976,6 +2041,16 @@ export async function addPrivateTagAction(
   if (task.assigneeId !== user.id) {
     return { ok: false, error: "Claim the task first to add your private tags." };
   }
+  const locked = await requireLockedTaskMutation({
+    workspaceId,
+    membershipId: membership.id,
+    membershipRole: membership.role,
+    folderId: task.folderId,
+    userId: user.id,
+    createdById: task.createdById,
+    status: task.status,
+  });
+  if (locked) return locked;
 
   const names = parseTagNames(String(formData.get("name") ?? ""));
   if (names.length === 0) return { ok: false, error: "Tag needs a name." };
@@ -2034,6 +2109,16 @@ export async function addPublicTagAction(
     createdById: task.createdById,
   });
   if (denied) return denied;
+  const locked = await requireLockedTaskMutation({
+    workspaceId,
+    membershipId: membership.id,
+    membershipRole: membership.role,
+    folderId: task.folderId,
+    userId: user.id,
+    createdById: task.createdById,
+    status: task.status,
+  });
+  if (locked) return locked;
 
   const names = parseTagNames(String(formData.get("name") ?? ""));
   if (names.length === 0) return { ok: false, error: "Tag needs a name." };
@@ -2076,6 +2161,16 @@ export async function removeTaskTagAction(
   if (!link || link.task.workspaceId !== workspaceId) {
     return { ok: false, error: "Tag not found on this task." };
   }
+  const locked = await requireLockedTaskMutation({
+    workspaceId,
+    membershipId: membership.id,
+    membershipRole: membership.role,
+    folderId: link.task.folderId,
+    userId: user.id,
+    createdById: link.task.createdById,
+    status: link.task.status,
+  });
+  if (locked) return locked;
 
   if (link.tag.isPublic) {
     if (!canEditContent(membership.role)) {

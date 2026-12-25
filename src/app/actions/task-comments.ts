@@ -4,7 +4,10 @@ import { revalidatePath } from "next/cache";
 import { requireUser } from "@/lib/auth";
 import { pushAlertInboxForUsers } from "@/lib/ably-server";
 import { prisma } from "@/lib/db";
-import { assertCanAccessFolder } from "@/lib/folder-access";
+import {
+  assertCanAccessFolder,
+  assertFolderPermission,
+} from "@/lib/folder-access";
 import { parseMentions } from "@/lib/mentions";
 import { canManagePeople, requireMembership } from "@/lib/permissions";
 import { getStorageSnapshot } from "@/lib/storage-usage";
@@ -17,7 +20,13 @@ const MAX_COMMENT_CHARS = 4000;
 async function requireCommentTask(taskId: string, userId: string) {
   const task = await prisma.task.findFirst({
     where: { id: taskId, deletedAt: null },
-    select: { id: true, workspaceId: true, folderId: true, name: true },
+    select: {
+      id: true,
+      workspaceId: true,
+      folderId: true,
+      name: true,
+      createdById: true,
+    },
   });
   if (!task) return { ok: false as const, error: "Task not found." };
 
@@ -30,6 +39,24 @@ async function requireCommentTask(taskId: string, userId: string) {
   });
   if (!access.ok) return access;
   return { ok: true as const, task, membership };
+}
+
+async function requireCommentWrite(taskId: string, userId: string) {
+  const access = await requireCommentTask(taskId, userId);
+  if (!access.ok) return access;
+  if (canManagePeople(access.membership.role)) return access;
+  if (access.task.createdById === userId) return access;
+  const claim = await assertFolderPermission({
+    workspaceId: access.task.workspaceId,
+    folderId: access.task.folderId,
+    membershipId: access.membership.id,
+    membershipRole: access.membership.role,
+    permission: "claim",
+  });
+  if (!claim.ok) {
+    return { ok: false as const, error: "You can’t comment on this task." };
+  }
+  return access;
 }
 
 async function notifyMentions(opts: {
@@ -107,7 +134,7 @@ export async function postTaskCommentAction(
     return { ok: false, error: "That comment is too long." };
   }
 
-  const access = await requireCommentTask(taskId, user.id);
+  const access = await requireCommentWrite(taskId, user.id);
   if (!access.ok) return access;
 
   const snap = await getStorageSnapshot(access.task.workspaceId);
@@ -156,7 +183,7 @@ export async function editTaskCommentAction(
     return { ok: false, error: "You can only edit your own comments." };
   }
 
-  const access = await requireCommentTask(comment.taskId, user.id);
+  const access = await requireCommentWrite(comment.taskId, user.id);
   if (!access.ok) return access;
 
   const extra = Buffer.byteLength(body) - Buffer.byteLength(comment.body);

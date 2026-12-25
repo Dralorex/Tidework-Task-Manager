@@ -2,8 +2,11 @@
 
 import { requireUser } from "@/lib/auth";
 import { prisma } from "@/lib/db";
-import { assertCanAccessFolder } from "@/lib/folder-access";
-import { requireMembership } from "@/lib/permissions";
+import {
+  assertCanAccessFolder,
+  assertFolderPermission,
+} from "@/lib/folder-access";
+import { canManagePeople, requireMembership } from "@/lib/permissions";
 import {
   hiddenFolderTaskDetail,
   taskDetailAllowed,
@@ -82,6 +85,7 @@ async function requireVisibleTask(taskId: string) {
       id: true,
       workspaceId: true,
       folderId: true,
+      createdById: true,
       deletedAt: true,
     },
   });
@@ -94,7 +98,18 @@ async function requireVisibleTask(taskId: string) {
     membershipRole: membership.role,
   });
   if (!taskDetailAllowed(access.ok)) return { ok: false as const };
-  return { ok: true as const, task };
+  const canClaim = await assertFolderPermission({
+    workspaceId: task.workspaceId,
+    folderId: task.folderId,
+    membershipId: membership.id,
+    membershipRole: membership.role,
+    permission: "claim",
+  });
+  const canDiscuss =
+    canManagePeople(membership.role) ||
+    task.createdById === user.id ||
+    canClaim.ok;
+  return { ok: true as const, task, membership, canDiscuss };
 }
 
 export async function loadTaskDetailAction(taskId: string) {
@@ -121,7 +136,7 @@ export async function loadTaskDetailAction(taskId: string) {
       ok: true as const,
       checklistItems,
       activities,
-      canDiscuss: true,
+      canDiscuss: visible.canDiscuss,
       comments: commentPage.comments,
       hasMoreComments: commentPage.hasMoreComments,
       olderCursor: commentPage.olderCursor,

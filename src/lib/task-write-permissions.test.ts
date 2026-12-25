@@ -41,6 +41,14 @@ type LoadTaskDetailAction =
 type ClaimTaskAction = typeof import("../app/actions/tasks").claimTaskAction;
 type AddPrivateTagAction =
   typeof import("../app/actions/tasks").addPrivateTagAction;
+type ForceUnclaimTaskAction =
+  typeof import("../app/actions/tasks").forceUnclaimTaskAction;
+type ReopenCompletedTaskAction =
+  typeof import("../app/actions/tasks").reopenCompletedTaskAction;
+type PostTaskCommentAction =
+  typeof import("../app/actions/task-comments").postTaskCommentAction;
+type EditTaskCommentAction =
+  typeof import("../app/actions/task-comments").editTaskCommentAction;
 
 let createTaskAction: CreateTaskAction;
 let updateTaskAction: UpdateTaskAction;
@@ -49,6 +57,10 @@ let reviewTaskAction: ReviewTaskAction;
 let loadTaskDetailAction: LoadTaskDetailAction;
 let claimTaskAction: ClaimTaskAction;
 let addPrivateTagAction: AddPrivateTagAction;
+let forceUnclaimTaskAction: ForceUnclaimTaskAction;
+let reopenCompletedTaskAction: ReopenCompletedTaskAction;
+let postTaskCommentAction: PostTaskCommentAction;
+let editTaskCommentAction: EditTaskCommentAction;
 
 const stamp = `r4p1-${Date.now()}`;
 
@@ -140,8 +152,13 @@ describe("task create/edit permission matrix", { skip: skipDb ? "Needs a local o
       reviewTaskAction,
       claimTaskAction,
       addPrivateTagAction,
+      forceUnclaimTaskAction,
+      reopenCompletedTaskAction,
     } = await import("../app/actions/tasks"));
     ({ loadTaskDetailAction } = await import("../app/actions/task-detail"));
+    ({ postTaskCommentAction, editTaskCommentAction } = await import(
+      "../app/actions/task-comments"
+    ));
     const ownerUser = await makeUser("owner");
     const workspace = await prisma.workspace.create({
       data: { name: `${stamp}-ws`, ownerId: ownerUser.id },
@@ -663,5 +680,208 @@ describe("task create/edit permission matrix", { skip: skipDb ? "Needs a local o
       assert.equal(hidden.error, "Task not found.");
       assert.equal(missing.error, hidden.error);
     }
+  });
+
+  it("12. alwaysAccessible-only comment post/edit is rejected and view still works", async () => {
+    asActor(alwaysAccessMember);
+    const detail = await loadTaskDetailAction(alwaysAccessTaskId);
+    assert.equal(detail.ok, true, detail.ok ? "" : "error" in detail ? detail.error : "");
+    if (detail.ok) assert.equal(detail.canDiscuss, false);
+
+    const posted = await postTaskCommentAction(
+      null,
+      form({ taskId: alwaysAccessTaskId, body: "view only comment" }),
+    );
+    assert.equal(posted.ok, false);
+
+    const seeded = await prisma.taskComment.create({
+      data: {
+        taskId: alwaysAccessTaskId,
+        authorId: alwaysAccessMember.userId,
+        body: "seeded view-only comment",
+      },
+    });
+    const edited = await editTaskCommentAction(
+      null,
+      form({ commentId: seeded.id, body: "edited view-only comment" }),
+    );
+    assert.equal(edited.ok, false);
+    const still = await prisma.taskComment.findUniqueOrThrow({
+      where: { id: seeded.id },
+    });
+    assert.equal(still.body, "seeded view-only comment");
+  });
+
+  it("13. peer force-unclaim is rejected; claimer, reviewer, and admin succeed", async () => {
+    const reviewRole = await prisma.workspaceRole.create({
+      data: { workspaceId, name: `${stamp}-review` },
+    });
+    const claimRole = await prisma.workspaceRole.findFirstOrThrow({
+      where: { workspaceId, name: `${stamp}-claim` },
+    });
+    const peerFolder = await prisma.folder.create({
+      data: {
+        workspaceId,
+        name: `${stamp}-peer`,
+        hideFromUnauthorized: true,
+        requiredRoles: {
+          create: [
+            {
+              roleId: claimRole.id,
+              canView: true,
+              canClaim: true,
+              canReview: false,
+              canAdmin: false,
+            },
+            {
+              roleId: reviewRole.id,
+              canView: true,
+              canClaim: true,
+              canReview: true,
+              canAdmin: false,
+            },
+          ],
+        },
+      },
+    });
+    const reviewer = await makeMember(
+      (await makeUser("reviewer")).id,
+      "MEMBER",
+      reviewRole.id,
+    );
+
+    const claimed = await prisma.task.create({
+      data: {
+        workspaceId,
+        folderId: peerFolder.id,
+        name: `${stamp}-claimed-peer`,
+        createdById: owner.userId,
+        assigneeId: memberClaim.userId,
+        status: "CLAIMED",
+      },
+    });
+    asActor(editorClaim);
+    const peer = await forceUnclaimTaskAction(
+      null,
+      form({
+        workspaceId,
+        taskId: claimed.id,
+        reason: "peer unclaim",
+      }),
+    );
+    assert.equal(peer.ok, false);
+
+    asActor(memberClaim);
+    const self = await forceUnclaimTaskAction(
+      null,
+      form({
+        workspaceId,
+        taskId: claimed.id,
+        reason: "claimer unclaim",
+      }),
+    );
+    assert.equal(self.ok, true, self.ok ? "" : self.error);
+
+    await prisma.task.update({
+      where: { id: claimed.id },
+      data: { assigneeId: memberClaim.userId, status: "CLAIMED" },
+    });
+    asActor(reviewer);
+    const reviewed = await forceUnclaimTaskAction(
+      null,
+      form({
+        workspaceId,
+        taskId: claimed.id,
+        reason: "reviewer unclaim",
+      }),
+    );
+    assert.equal(reviewed.ok, true, reviewed.ok ? "" : reviewed.error);
+
+    await prisma.task.update({
+      where: { id: claimed.id },
+      data: { assigneeId: memberClaim.userId, status: "CLAIMED" },
+    });
+    asActor(workspaceAdmin);
+    const admin = await forceUnclaimTaskAction(
+      null,
+      form({
+        workspaceId,
+        taskId: claimed.id,
+        reason: "admin unclaim",
+      }),
+    );
+    assert.equal(admin.ok, true, admin.ok ? "" : admin.error);
+  });
+
+  it("14. peer reopen of a DONE task is rejected", async () => {
+    const done = await prisma.task.create({
+      data: {
+        workspaceId,
+        folderId: openFolderId,
+        name: `${stamp}-done-peer`,
+        createdById: owner.userId,
+        assigneeId: memberClaim.userId,
+        status: "DONE",
+        completedAt: new Date(),
+      },
+    });
+    asActor(editorClaim);
+    const peer = await reopenCompletedTaskAction(
+      null,
+      form({ workspaceId, taskId: done.id }),
+    );
+    assert.equal(peer.ok, false);
+    const still = await prisma.task.findUniqueOrThrow({ where: { id: done.id } });
+    assert.equal(still.status, "DONE");
+  });
+
+  it("15. self-approval stays rejected after force-unclaim", async () => {
+    const reviewRole = await prisma.workspaceRole.findFirstOrThrow({
+      where: { workspaceId, name: `${stamp}-review` },
+    });
+    const reviewer = await makeMember(
+      (await makeUser("self-reviewer")).id,
+      "MEMBER",
+      reviewRole.id,
+    );
+    await prisma.membership.update({
+      where: { id: reviewer.membershipId },
+      data: { mustSendApproval: true },
+    });
+    const peerFolder = await prisma.folder.findFirstOrThrow({
+      where: { workspaceId, name: `${stamp}-peer` },
+    });
+    const task = await prisma.task.create({
+      data: {
+        workspaceId,
+        folderId: peerFolder.id,
+        name: `${stamp}-self-approve`,
+        createdById: reviewer.userId,
+        assigneeId: reviewer.userId,
+        status: "IN_REVIEW",
+      },
+    });
+    asActor(reviewer);
+    const unclaimed = await forceUnclaimTaskAction(
+      null,
+      form({
+        workspaceId,
+        taskId: task.id,
+        reason: "reclaim later",
+      }),
+    );
+    assert.equal(unclaimed.ok, true, unclaimed.ok ? "" : unclaimed.error);
+    await prisma.task.update({
+      where: { id: task.id },
+      data: {
+        assigneeId: reviewer.userId,
+        status: "IN_REVIEW",
+      },
+    });
+    const approved = await reviewTaskAction(
+      null,
+      form({ workspaceId, taskId: task.id, decision: "approve" }),
+    );
+    assert.equal(approved.ok, false);
   });
 });
