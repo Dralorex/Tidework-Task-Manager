@@ -368,7 +368,11 @@ describe("folder role permissions", () => {
 
     const roleActions = read("src/app/actions/roles.ts");
     assert.match(roleActions, /workspaceAdmin/);
-    assert.match(roleActions, /alwaysAccessible: workspaceAdmin/);
+    assert.match(roleActions, /alwaysAccessible: nextAlwaysAccessible/);
+    assert.match(
+      roleActions,
+      /workspaceAdmin\s*\?\s*String\(formData\.get\("alwaysAccessible"/,
+    );
     assert.match(roleActions, /hideFromUnauthorized: plan.hideFromUnauthorized/);
     assert.match(roleActions, /planMatrixGrantChange/);
     assert.match(roleActions, /confirmRestrict/);

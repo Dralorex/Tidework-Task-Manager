@@ -34,9 +34,3 @@ export function taskInPersonalCalendarScope(opts: {
 }) {
   return opts.assigneeId === opts.userId;
 }
-
-export function canMoveCalendarTask(opts: {
-  canEdit: boolean;
-}) {
-  return opts.canEdit;
-}

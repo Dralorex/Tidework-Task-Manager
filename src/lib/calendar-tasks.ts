@@ -1,7 +1,6 @@
 import type { Role, TaskStatus } from "@/generated/prisma/client";
 import { canViewArchived, type ArchiveFields } from "@/lib/archive";
 import {
-  canMoveCalendarTask,
   taskInPersonalCalendarScope,
   taskVisibleOnCalendar,
 } from "@/lib/calendar-task-display";
@@ -13,7 +12,6 @@ import { personLabel } from "@/lib/utils";
 export {
   calendarTaskHref,
   calendarTaskSourceLabel,
-  canMoveCalendarTask,
   taskInPersonalCalendarScope,
   taskVisibleOnCalendar,
 } from "@/lib/calendar-task-display";
@@ -137,12 +135,10 @@ export async function loadCalendarTasks(opts: {
           const access = accessByWorkspace.get(task.workspaceId);
           const membership = membershipByWorkspace.get(task.workspaceId);
           if (!access || !membership) return false;
-          return canMoveCalendarTask({
-            canEdit: canEditTask(task.folderId, access.byId, access.userRoleIds, {
-              membershipRole: membership.role,
-              userId: opts.userId,
-              createdById: task.createdById,
-            }),
+          return canEditTask(task.folderId, access.byId, access.userRoleIds, {
+            membershipRole: membership.role,
+            userId: opts.userId,
+            createdById: task.createdById,
           });
         })(),
         workspaceName: task.workspace.name,

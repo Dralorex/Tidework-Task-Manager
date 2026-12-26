@@ -5,6 +5,7 @@ import {
   canAccessFolder,
   canFolderPermission,
   toFolderAccessRow,
+  type FolderAccessRow,
   type FolderPermission,
 } from "@/lib/folder-permissions";
 

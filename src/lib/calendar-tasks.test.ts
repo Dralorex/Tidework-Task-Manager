@@ -4,7 +4,6 @@ import { dateOnlyKey, formatDateOnly, parseDateOnly } from "./calendar-date";
 import {
   calendarTaskHref,
   calendarTaskSourceLabel,
-  canMoveCalendarTask,
   taskInPersonalCalendarScope,
   taskVisibleOnCalendar,
 } from "./calendar-task-display";
@@ -94,32 +93,26 @@ describe("calendar tasks", () => {
     };
     const byId = new Map([[folder.id, folder]]);
     assert.equal(
-      canMoveCalendarTask({
-        canEdit: canEditTask("view", byId, new Set(["view-role"]), {
-          membershipRole: "MEMBER",
-          userId: "assignee",
-          createdById: "other",
-        }),
+      canEditTask("view", byId, new Set(["view-role"]), {
+        membershipRole: "MEMBER",
+        userId: "assignee",
+        createdById: "other",
       }),
       false,
     );
     assert.equal(
-      canMoveCalendarTask({
-        canEdit: canEditTask("view", byId, new Set(["claim-role"]), {
-          membershipRole: "MEMBER",
-          userId: "claimer",
-          createdById: "other",
-        }),
+      canEditTask("view", byId, new Set(["claim-role"]), {
+        membershipRole: "MEMBER",
+        userId: "claimer",
+        createdById: "other",
       }),
       true,
     );
     assert.equal(
-      canMoveCalendarTask({
-        canEdit: canEditTask("view", byId, new Set(["view-role"]), {
-          membershipRole: "MEMBER",
-          userId: "creator",
-          createdById: "creator",
-        }),
+      canEditTask("view", byId, new Set(["view-role"]), {
+        membershipRole: "MEMBER",
+        userId: "creator",
+        createdById: "creator",
       }),
       true,
     );
