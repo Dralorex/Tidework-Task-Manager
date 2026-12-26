@@ -1101,10 +1101,12 @@ describe(
       assert.equal(stripeSeats(`${stamp}-fail-sub`), billing.seatQuantity);
       assert.equal(seatItemsFor(`${stamp}-fail-sub`).length, 1);
       assert.equal(billing.pendingSeatQuantity, null);
-      assert.equal(
-        billing.seatQuantity === 6 || billing.seatQuantity === 9,
-        true,
-      );
+      assert.equal(billing.seatQuantity, 9);
+      assert.equal(stripeSeats(`${stamp}-fail-sub`), 9);
+      const dueItem = seatItemsFor(`${stamp}-fail-sub`)[0];
+      assert.equal(dueItem?.quantity, 1);
+      const duePrice = stripeState.prices.get(dueItem!.price);
+      assert.equal(duePrice?.unit_amount, 1000);
     });
 
     it("webhook lowers DB seats to Stripe truth", async () => {
@@ -1252,6 +1254,253 @@ describe(
         7,
       );
       await prisma.workspace.delete({ where: { id: workspace.id } });
+    });
+
+    it("Business and Enterprise webhooks ignore base price as seats and cancel resets", async () => {
+      const owner = await prisma.workspace.findUniqueOrThrow({
+        where: { id: capWorkspaceId },
+      });
+      for (const plan of ["BUSINESS", "ENTERPRISE"] as const) {
+        const workspace = await prisma.workspace.create({
+          data: { name: `${stamp}-${plan}-hook`, ownerId: owner.ownerId },
+        });
+        const sub = `${stamp}-${plan}-hook-sub`;
+        await prisma.workspaceBilling.create({
+          data: {
+            workspaceId: workspace.id,
+            plan,
+            status: "ACTIVE",
+            interval: "MONTHLY",
+            seatQuantity: 5,
+            stripeSubscriptionId: sub,
+            stripeBaseItemId: `${sub}-base`,
+            compAllPlans: false,
+          },
+        });
+        const baseAmount = plan === "BUSINESS" ? 3000 : 8000;
+        await syncSubscriptionToWorkspace({
+          id: sub,
+          status: "active",
+          metadata: { workspaceId: workspace.id, plan, seats: "5" },
+          items: {
+            data: [
+              {
+                id: `${sub}-base`,
+                quantity: 1,
+                price: {
+                  unit_amount: baseAmount,
+                  recurring: { interval: "month" },
+                },
+              },
+            ],
+          },
+          cancel_at_period_end: false,
+        } as never);
+        let billing = await prisma.workspaceBilling.findUniqueOrThrow({
+          where: { workspaceId: workspace.id },
+        });
+        assert.equal(billing.seatQuantity, 5);
+        assert.equal(billing.seatQuantity <= 5, true);
+
+        await prisma.workspaceBilling.update({
+          where: { workspaceId: workspace.id },
+          data: { seatQuantity: 8, stripeSeatItemId: `${sub}-seat` },
+        });
+        await syncSubscriptionToWorkspace({
+          id: sub,
+          status: "active",
+          metadata: { workspaceId: workspace.id, plan, seats: "8" },
+          items: {
+            data: [
+              {
+                id: `${sub}-base`,
+                quantity: 1,
+                price: {
+                  unit_amount: baseAmount,
+                  recurring: { interval: "month" },
+                },
+              },
+              {
+                id: `${sub}-seat`,
+                quantity: 1,
+                price: {
+                  unit_amount: 750,
+                  recurring: { interval: "month" },
+                },
+              },
+            ],
+          },
+          cancel_at_period_end: false,
+        } as never);
+        billing = await prisma.workspaceBilling.findUniqueOrThrow({
+          where: { workspaceId: workspace.id },
+        });
+        assert.equal(billing.seatQuantity, 8);
+        assert.equal(billing.stripeSeatItemId, `${sub}-seat`);
+
+        await syncSubscriptionToWorkspace({
+          id: sub,
+          status: "canceled",
+          metadata: { workspaceId: workspace.id, plan, seats: "8" },
+          items: {
+            data: [
+              {
+                id: `${sub}-base`,
+                quantity: 1,
+                price: {
+                  unit_amount: baseAmount,
+                  recurring: { interval: "month" },
+                },
+              },
+            ],
+          },
+          cancel_at_period_end: false,
+        } as never);
+        billing = await prisma.workspaceBilling.findUniqueOrThrow({
+          where: { workspaceId: workspace.id },
+        });
+        assert.equal(billing.seatQuantity, 5);
+        await prisma.workspace.delete({ where: { id: workspace.id } });
+      }
+    });
+
+    it("compensation reconcile failure retries without a second decrement", async () => {
+      await prisma.workspaceBilling.update({
+        where: { workspaceId: dupWorkspaceId },
+        data: { seatQuantity: 8 },
+      });
+      await reconcileSubscriptionSeatsToDb(dupWorkspaceId);
+      const bumpId = await recordSeatBump({
+        workspaceId: dupWorkspaceId,
+        amount: 1,
+      });
+      failNextStripeWrite = true;
+      await assert.rejects(() => compensateSeatBump(bumpId!), /forced Stripe failure/);
+      let billing = await prisma.workspaceBilling.findUniqueOrThrow({
+        where: { workspaceId: dupWorkspaceId },
+      });
+      assert.equal(billing.seatQuantity, 7);
+      await retryPendingSeatSyncs();
+      await compensateSeatBump(bumpId!);
+      billing = await prisma.workspaceBilling.findUniqueOrThrow({
+        where: { workspaceId: dupWorkspaceId },
+      });
+      assert.equal(billing.seatQuantity, 7);
+      assert.equal(stripeSeats(`${stamp}-dup-sub`), 7);
+      const item = seatItemsFor(`${stamp}-dup-sub`)[0];
+      assert.equal(item?.quantity, 1);
+      assert.equal(stripeState.prices.get(item!.price)?.unit_amount, 500);
+    });
+
+    it("org same person on two siblings uses one seat and already-member accept does not bump", async () => {
+      sessionToken = ownerToken;
+      const owner = await prisma.workspace.findUniqueOrThrow({
+        where: { id: capWorkspaceId },
+      });
+      const master = await prisma.workspace.create({
+        data: { name: `${stamp}-org2-master`, ownerId: owner.ownerId },
+      });
+      const childA = await prisma.workspace.create({
+        data: { name: `${stamp}-org2-a`, ownerId: owner.ownerId },
+      });
+      const childB = await prisma.workspace.create({
+        data: { name: `${stamp}-org2-b`, ownerId: owner.ownerId },
+      });
+      for (const workspace of [master, childA, childB]) {
+        await prisma.membership.create({
+          data: { workspaceId: workspace.id, userId: owner.ownerId, role: "OWNER" },
+        });
+      }
+      const organization = await prisma.organization.create({
+        data: { name: `${stamp}-org2`, masterWorkspaceId: master.id },
+      });
+      await prisma.workspace.updateMany({
+        where: { id: { in: [master.id, childA.id, childB.id] } },
+        data: { organizationId: organization.id },
+      });
+      await fillMembers(master.id, 4, "org2-fill");
+      await prisma.workspaceBilling.create({
+        data: {
+          workspaceId: master.id,
+          plan: "FREE",
+          status: "ACTIVE",
+          interval: "MONTHLY",
+          seatQuantity: 6,
+          stripeSubscriptionId: `${stamp}-org2-sub`,
+          compAllPlans: false,
+        },
+      });
+      stripeState.subscriptions.set(`${stamp}-org2-sub`, {
+        id: `${stamp}-org2-sub`,
+        metadata: { seats: "6" },
+      });
+      const invitee = await makeUser("org2-same");
+      const first = await inviteMemberAction(
+        null,
+        form({ workspaceId: childA.id, target: invitee.username, role: "MEMBER" }),
+      );
+      const second = await inviteMemberAction(
+        null,
+        form({ workspaceId: childB.id, target: invitee.username, role: "MEMBER" }),
+      );
+      assert.equal(first.ok, true, first.ok ? "" : first.error);
+      assert.equal(second.ok, true, second.ok ? "" : second.error);
+      let billing = await prisma.workspaceBilling.findUniqueOrThrow({
+        where: { workspaceId: master.id },
+      });
+      assert.equal(billing.seatQuantity, 7);
+      const token = await makeSession(invitee.id);
+      const inviteA = await prisma.invite.findFirstOrThrow({
+        where: { workspaceId: childA.id, targetUsername: invitee.username },
+      });
+      await sessionStore.run(token, () =>
+        acceptInviteAction(null, form({ token: inviteA.token })).then(
+          (row) => row,
+          (err: unknown) => {
+            if (
+              err instanceof Error &&
+              String((err as Error & { digest?: string }).digest ?? "").startsWith(
+                "NEXT_REDIRECT",
+              )
+            ) {
+              return { ok: true as const };
+            }
+            throw err;
+          },
+        ),
+      );
+      const inviteB = await prisma.invite.findFirstOrThrow({
+        where: { workspaceId: childB.id, targetUsername: invitee.username },
+      });
+      await sessionStore.run(token, () =>
+        acceptInviteAction(null, form({ token: inviteB.token })).then(
+          (row) => row,
+          (err: unknown) => {
+            if (
+              err instanceof Error &&
+              String((err as Error & { digest?: string }).digest ?? "").startsWith(
+                "NEXT_REDIRECT",
+              )
+            ) {
+              return { ok: true as const };
+            }
+            throw err;
+          },
+        ),
+      );
+      billing = await prisma.workspaceBilling.findUniqueOrThrow({
+        where: { workspaceId: master.id },
+      });
+      assert.equal(billing.seatQuantity, 7);
+      assert.equal(stripeSeats(`${stamp}-org2-sub`), 7);
+      const item = seatItemsFor(`${stamp}-org2-sub`)[0];
+      assert.equal(seatItemsFor(`${stamp}-org2-sub`).length, 1);
+      assert.equal(item?.quantity, 1);
+      assert.equal(stripeState.prices.get(item!.price)?.unit_amount, 500);
+      await prisma.workspace.deleteMany({
+        where: { id: { in: [childA.id, childB.id, master.id] } },
+      });
+      await prisma.organization.delete({ where: { id: organization.id } });
     });
   },
 );

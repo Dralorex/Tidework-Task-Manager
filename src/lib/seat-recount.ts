@@ -1,6 +1,9 @@
 import "server-only";
 import { prisma } from "@/lib/db";
-import { getWorkspaceEntitlements } from "@/lib/entitlements";
+import {
+  countOrgPendingInvites,
+  getWorkspaceEntitlements,
+} from "@/lib/entitlements";
 import { bumpSubscriptionSeats } from "@/lib/billing-sync";
 import { isPaidPlan } from "@/lib/plans";
 
@@ -12,7 +15,8 @@ export async function recountSeatsAfterMembershipChange(
   workspaceId: string,
 ): Promise<{ bumped: boolean; seats: number }> {
   const ent = await getWorkspaceEntitlements(workspaceId);
-  const memberCount = ent.memberCount;
+  const pending = await countOrgPendingInvites(workspaceId);
+  const memberCount = ent.memberCount + pending;
 
   if (!isPaidPlan(ent.plan)) {
     return { bumped: false, seats: ent.seatQuantity };

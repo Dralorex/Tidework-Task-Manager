@@ -21,7 +21,10 @@ import {
   replaceExpiredCheckoutCoupon,
   stripeCouponForCheckout,
 } from "@/lib/promo-codes";
-import { getWorkspaceEntitlements } from "@/lib/entitlements";
+import {
+  getWorkspaceEntitlements,
+  resolveBillingWorkspaceId,
+} from "@/lib/entitlements";
 import {
   checkoutQuoteError,
   checkoutSeatError,
@@ -232,8 +235,10 @@ export async function startWorkspaceCheckoutAction(
     };
   }
 
+  const { billingWorkspaceId: couponWorkspaceId } =
+    await resolveBillingWorkspaceId(workspaceId);
   const couponBilling = await prisma.workspaceBilling.findUnique({
-    where: { workspaceId },
+    where: { workspaceId: couponWorkspaceId },
     select: {
       stripeCouponId: true,
       discountEndsAt: true,
@@ -516,9 +521,16 @@ export async function applyWorkspaceBillingAction(
   const previousTaxUse = parseTaxUse(priorBilling?.taxUse);
   const taxUse = parseTaxUse(String(formData.get("taxUse") ?? ""));
   const taxUseChanged = previousTaxUse !== taxUse;
-  await prisma.workspaceBilling.update({
-    where: { workspaceId: billingWorkspaceId },
-    data: { taxUse },
+  await withBillingSeatSerialization(billingWorkspaceId, async () => {
+    const fresh = await prisma.workspaceBilling.findUnique({
+      where: { workspaceId: billingWorkspaceId },
+      select: { taxUse: true, compAllPlans: true, discountEndsAt: true },
+    });
+    if (!fresh) throw new Error("Workspace billing is missing.");
+    await prisma.workspaceBilling.update({
+      where: { workspaceId: billingWorkspaceId },
+      data: { taxUse },
+    });
   });
 
   const billing = await prisma.workspaceBilling.findUnique({
@@ -663,7 +675,7 @@ export async function applyWorkspaceBillingAction(
   const base = getAppBaseUrl();
   const fullDiscount =
     (billing?.discountPercent ?? 0) >= 100 && percentDiscountActive(billing);
-  let couponId = await stripeCouponForCheckout(workspaceId);
+  let couponId = await stripeCouponForCheckout(billingWorkspaceId);
   const successUrl = `${base}/app/w/${workspaceId}/billing?billing=success`;
   const cancelUrl = `${base}/app/w/${workspaceId}/billing?billing=cancel`;
 
@@ -707,7 +719,7 @@ export async function applyWorkspaceBillingAction(
         where: { workspaceId: billingWorkspaceId },
         data: { stripeCouponId: null },
       });
-      couponId = await stripeCouponForCheckout(workspaceId);
+      couponId = await stripeCouponForCheckout(billingWorkspaceId);
     }
     if (couponExpired(message)) {
       couponId = await replaceExpiredCheckoutCoupon(workspaceId);

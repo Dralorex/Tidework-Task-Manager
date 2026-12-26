@@ -179,9 +179,9 @@ export async function inviteMemberAction(
         throw new Error("An invite is already pending for that person.");
       }
       const pendingInviteCount = await countOrgPendingInvites(workspaceId, tx);
-      const entitlements = await getWorkspaceEntitlements(workspaceId);
+      const entitlements = await getWorkspaceEntitlements(workspaceId, tx);
       const reservedCount = entitlements.memberCount + pendingInviteCount;
-      const seatGate = await assertCanAddMember(workspaceId, reservedCount);
+      const seatGate = await assertCanAddMember(workspaceId, reservedCount, tx);
       if (!seatGate.ok) {
         throw new Error(seatGate.error);
       }
@@ -234,11 +234,11 @@ export async function inviteMemberAction(
         bumpedBy,
         seatsAfterBump,
         entitlements: seatGate.ent,
-        needsStripeSync: Boolean(billing && !billing.compAllPlans && bumpedBy > 0),
+        needsStripeSync: Boolean(billing && !billing.compAllPlans),
       };
     });
     invite = created.row;
-    if (created.bumpedBy > 0) {
+    if (created.bumpedBy > 0 || created.needsStripeSync) {
       try {
         await recountSeatsAfterMembershipChange(billingWorkspaceId);
         if (created.needsStripeSync) {
@@ -263,6 +263,8 @@ export async function inviteMemberAction(
             );
             await compensateInviteBump(invite.id);
           } catch (stripeErr) {
+            const { enqueueSeatSyncRetry } = await import("@/lib/billing-sync");
+            await enqueueSeatSyncRetry(billingWorkspaceId, stripeErr);
             const message =
               stripeErr instanceof Error
                 ? stripeErr.message
@@ -376,37 +378,6 @@ export async function acceptInviteAction(
       if (!pending || pending.status !== "PENDING") {
         throw new Error("Invite is invalid or expired.");
       }
-      const seatGate = await assertCanAddMember(invite.workspaceId);
-      if (!seatGate.ok) throw new Error(seatGate.error);
-      if (
-        (isPaidPlan(seatGate.ent.plan) ||
-          seatGate.ent.seatQuantity > SEAT_FREE_INCLUDED) &&
-        seatGate.ent.memberCount >= seatGate.ent.seatQuantity
-      ) {
-        const billing = await tx.workspaceBilling.findUnique({
-          where: { workspaceId: billingWorkspaceId },
-          select: { seatQuantity: true },
-        });
-        if (!billing) throw new Error("Workspace billing is missing.");
-        const nextSeats = Math.max(
-          seatGate.ent.memberCount + 1,
-          billing.seatQuantity,
-        );
-        bumpedBy = nextSeats - billing.seatQuantity;
-        if (bumpedBy > 0) {
-          await tx.workspaceBilling.update({
-            where: { workspaceId: billingWorkspaceId },
-            data: { seatQuantity: nextSeats },
-          });
-          await tx.seatBump.create({
-            data: {
-              workspaceId: billingWorkspaceId,
-              inviteId: invite.id,
-              amount: bumpedBy,
-            },
-          });
-        }
-      }
       const existingMembership = await tx.membership.findUnique({
         where: {
           workspaceId_userId: {
@@ -416,6 +387,55 @@ export async function acceptInviteAction(
         },
         select: { id: true },
       });
+      const orgMembership = await tx.membership.findFirst({
+        where: {
+          userId: user.id,
+          workspace: {
+            organizationId: (
+              await tx.workspace.findUnique({
+                where: { id: invite.workspaceId },
+                select: { organizationId: true },
+              })
+            )?.organizationId ?? "__none__",
+            pendingDeleteAt: null,
+          },
+        },
+        select: { id: true },
+      });
+      const alreadySeated = Boolean(existingMembership || orgMembership);
+      if (!alreadySeated) {
+        const seatGate = await assertCanAddMember(invite.workspaceId, undefined, tx);
+        if (!seatGate.ok) throw new Error(seatGate.error);
+        if (
+          (isPaidPlan(seatGate.ent.plan) ||
+            seatGate.ent.seatQuantity > SEAT_FREE_INCLUDED) &&
+          seatGate.ent.memberCount >= seatGate.ent.seatQuantity
+        ) {
+          const billing = await tx.workspaceBilling.findUnique({
+            where: { workspaceId: billingWorkspaceId },
+            select: { seatQuantity: true },
+          });
+          if (!billing) throw new Error("Workspace billing is missing.");
+          const nextSeats = Math.max(
+            seatGate.ent.memberCount + 1,
+            billing.seatQuantity,
+          );
+          bumpedBy = nextSeats - billing.seatQuantity;
+          if (bumpedBy > 0) {
+            await tx.workspaceBilling.update({
+              where: { workspaceId: billingWorkspaceId },
+              data: { seatQuantity: nextSeats },
+            });
+            await tx.seatBump.create({
+              data: {
+                workspaceId: billingWorkspaceId,
+                inviteId: invite.id,
+                amount: bumpedBy,
+              },
+            });
+          }
+        }
+      }
       if (!existingMembership) {
         await tx.membership.create({
           data: {
@@ -440,22 +460,20 @@ export async function acceptInviteAction(
         data: { read: true },
       });
     });
-    if (bumpedBy > 0) {
-      const billing = await prisma.workspaceBilling.findUnique({
-        where: { workspaceId: billingWorkspaceId },
-        select: { compAllPlans: true },
-      });
-      if (billing && !billing.compAllPlans) {
-        const { reconcileSubscriptionSeatsToDb } = await import(
-          "@/lib/billing-sync"
-        );
-        try {
-          await reconcileSubscriptionSeatsToDb(billingWorkspaceId);
-        } catch (syncErr) {
-          const { enqueueSeatSyncRetry } = await import("@/lib/billing-sync");
-          await enqueueSeatSyncRetry(billingWorkspaceId, syncErr);
-          throw syncErr;
-        }
+    const billing = await prisma.workspaceBilling.findUnique({
+      where: { workspaceId: billingWorkspaceId },
+      select: { compAllPlans: true, stripeSubscriptionId: true, seatQuantity: true },
+    });
+    if (billing && !billing.compAllPlans && billing.stripeSubscriptionId) {
+      const { reconcileSubscriptionSeatsToDb } = await import(
+        "@/lib/billing-sync"
+      );
+      try {
+        await reconcileSubscriptionSeatsToDb(billingWorkspaceId);
+      } catch (syncErr) {
+        const { enqueueSeatSyncRetry } = await import("@/lib/billing-sync");
+        await enqueueSeatSyncRetry(billingWorkspaceId, syncErr);
+        throw syncErr;
       }
     }
   } catch (err) {
@@ -464,8 +482,13 @@ export async function acceptInviteAction(
       select: { status: true },
     });
     if (bumpedBy > 0 && accepted?.status !== "ACCEPTED") {
-      const { compensateInviteBump } = await import("@/lib/billing-sync");
-      await compensateInviteBump(invite.id);
+      try {
+        const { compensateInviteBump } = await import("@/lib/billing-sync");
+        await compensateInviteBump(invite.id);
+      } catch (compErr) {
+        const { enqueueSeatSyncRetry } = await import("@/lib/billing-sync");
+        await enqueueSeatSyncRetry(billingWorkspaceId, compErr);
+      }
     }
     const message =
       err instanceof Error ? err.message : "Could not accept that invite.";
