@@ -632,7 +632,7 @@ describe("task create/edit permission matrix", { skip: skipDb ? "Needs a local o
     assert.equal(isNotFound(detail), true);
   });
 
-  it("10. alwaysAccessible member can view, and create/edit/claim are rejected", async () => {
+  it("10. alwaysAccessible non-holder is view-only; claim grant holder can create/edit/claim", async () => {
     asActor(alwaysAccessMember);
     const detail = await loadTaskDetailAction(alwaysAccessTaskId);
     assert.equal(detail.ok, true, detail.ok ? "" : detail.error);
@@ -672,6 +672,41 @@ describe("task create/edit permission matrix", { skip: skipDb ? "Needs a local o
       where: { id: alwaysAccessTaskId },
     });
     assert.equal(afterClaim?.assigneeId, null);
+
+    asActor(memberClaim);
+    const grantedCreate = await createTaskAction(
+      null,
+      form({
+        workspaceId,
+        folderId: alwaysAccessFolderId,
+        name: `${stamp}-always-granted-create`,
+      }),
+    );
+    assert.equal(grantedCreate.ok, true, grantedCreate.ok ? "" : grantedCreate.error);
+    const grantTask = await prisma.task.create({
+      data: {
+        workspaceId,
+        folderId: alwaysAccessFolderId,
+        name: `${stamp}-always-grant-task`,
+        createdById: owner.userId,
+      },
+    });
+    const grantedEdit = await updateTaskAction(
+      null,
+      form({
+        workspaceId,
+        taskId: grantTask.id,
+        name: `${stamp}-always-grant-edited`,
+        description: "",
+        priority: "MEDIUM",
+      }),
+    );
+    assert.equal(grantedEdit.ok, true, grantedEdit.ok ? "" : grantedEdit.error);
+    const grantedClaim = await claimTaskAction(
+      null,
+      form({ workspaceId, taskId: grantTask.id }),
+    );
+    assert.equal(grantedClaim.ok, true, grantedClaim.ok ? "" : grantedClaim.error);
   });
 
   it("11. private tag on a hidden or missing task returns the same not-found", async () => {
@@ -700,7 +735,7 @@ describe("task create/edit permission matrix", { skip: skipDb ? "Needs a local o
     }
   });
 
-  it("12. alwaysAccessible-only comment post/edit is rejected and view still works", async () => {
+  it("12. alwaysAccessible non-holder comment post/edit is rejected and view still works", async () => {
     asActor(alwaysAccessMember);
     const detail = await loadTaskDetailAction(alwaysAccessTaskId);
     assert.equal(detail.ok, true, detail.ok ? "" : "error" in detail ? detail.error : "");
@@ -1156,5 +1191,75 @@ describe("task create/edit permission matrix", { skip: skipDb ? "Needs a local o
       form({ workspaceId, taskId: doneEdit.id, name: `${stamp}-locked-tag` }),
     );
     assert.equal(tagDenied.ok, false);
+  });
+
+  it("alwaysAccessible review grant approves and undo-completes", async () => {
+    const reviewRole = await prisma.workspaceRole.create({
+      data: { workspaceId, name: `${stamp}-always-review` },
+    });
+    const reviewer = await makeMember(
+      (await makeUser("always-reviewer")).id,
+      "MEMBER",
+      reviewRole.id,
+    );
+    const folder = await prisma.folder.create({
+      data: {
+        workspaceId,
+        name: `${stamp}-always-review-folder`,
+        hideFromUnauthorized: true,
+        alwaysAccessible: true,
+        requiredRoles: {
+          create: {
+            roleId: reviewRole.id,
+            canView: true,
+            canClaim: false,
+            canReview: true,
+            canAdmin: false,
+          },
+        },
+      },
+    });
+    const reviewTask = await prisma.task.create({
+      data: {
+        workspaceId,
+        folderId: folder.id,
+        name: `${stamp}-always-review-task`,
+        createdById: owner.userId,
+        assigneeId: alwaysAccessMember.userId,
+        status: "IN_REVIEW",
+      },
+    });
+    asActor(reviewer);
+    const approved = await reviewTaskAction(
+      null,
+      form({
+        workspaceId,
+        taskId: reviewTask.id,
+        decision: "approve",
+      }),
+    );
+    assert.equal(approved.ok, true, approved.ok ? "" : approved.error);
+    const done = await prisma.task.findUniqueOrThrow({
+      where: { id: reviewTask.id },
+    });
+    assert.equal(done.status, "DONE");
+
+    const completed = await prisma.task.create({
+      data: {
+        workspaceId,
+        folderId: folder.id,
+        name: `${stamp}-always-undo-task`,
+        createdById: owner.userId,
+        status: "DONE",
+        completedAt: new Date(),
+        completedById: owner.userId,
+        completedFromStatus: "CLAIMED",
+      },
+    });
+    const undone = await undoCompleteTaskAction(
+      null,
+      form({ workspaceId, taskId: completed.id }),
+    );
+    assert.equal(undone.ok, true, undone.ok ? "" : undone.error);
   });
 });

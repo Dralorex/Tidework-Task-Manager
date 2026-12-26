@@ -811,7 +811,7 @@ describe(
       assert.equal(after.requiredRoles[0]?.canReview, true);
     });
 
-    it("r9-4. beyond-parent create needs confirmation and alwaysAccessible claim is rejected", async () => {
+    it("r9-4. beyond-parent create needs confirmation and alwaysAccessible claim grant is stored", async () => {
       sessionToken = ownerToken;
       const beyondRole = await prisma.workspaceRole.create({
         data: { workspaceId, name: `${stamp}-beyond` },
@@ -840,25 +840,29 @@ describe(
       });
       assert.equal(createdCount, 0);
 
-      const claim = await setFolderRolePermissionsAction(
-        null,
-        form({
-          workspaceId,
-          folderId: alwaysFolderId,
-          roleId: outsiderRoleId,
-          canView: "1",
-          canClaim: "1",
-          canReview: "0",
-          canAdmin: "0",
-        }),
-      );
-      assert.equal(claim.ok, false);
+      const claimForm = form({
+        workspaceId,
+        folderId: alwaysFolderId,
+        roleId: outsiderRoleId,
+        canView: "1",
+        canClaim: "1",
+        canReview: "0",
+        canAdmin: "0",
+      });
+      const claimAsk = await setFolderRolePermissionsAction(null, claimForm);
+      if (!claimAsk.ok && claimAsk.needsConfirm) {
+        claimForm.set("confirmRestrict", claimAsk.confirmKey ?? "");
+      }
+      const claim = claimAsk.ok
+        ? claimAsk
+        : await setFolderRolePermissionsAction(null, claimForm);
+      assert.equal(claim.ok, true, claim.ok ? "" : claim.error);
       const stored = await prisma.folderRole.findUnique({
         where: {
           folderId_roleId: { folderId: alwaysFolderId, roleId: outsiderRoleId },
         },
       });
-      assert.equal(stored?.canClaim ?? false, false);
+      assert.equal(stored?.canClaim ?? false, true);
     });
 
     it("r9-5. restrict confirmation names descendant losers and re-prompts when losers change", async () => {
@@ -992,6 +996,32 @@ describe(
       const again = await setFolderRolesAction(null, stale);
       assert.equal(again.ok, false);
       if (!again.ok) assert.equal(again.needsConfirm, true);
+    });
+
+    it("createFolder stores alwaysAccessible grants as chosen", async () => {
+      sessionToken = ownerToken;
+      const role = await prisma.workspaceRole.findUniqueOrThrow({
+        where: { id: outsiderRoleId },
+      });
+      const created = await createFolderAction(
+        null,
+        form({
+          workspaceId,
+          name: `${stamp}-always-created`,
+          alwaysAccessible: "1",
+          hideFromUnauthorized: "1",
+          roles: role.name,
+        }),
+      );
+      assert.equal(created.ok, true, created.ok ? "" : created.error);
+      const folder = await prisma.folder.findFirstOrThrow({
+        where: { workspaceId, name: `${stamp}-always-created` },
+        include: { requiredRoles: true },
+      });
+      assert.equal(folder.alwaysAccessible, true);
+      assert.equal(folder.requiredRoles[0]?.roleId, outsiderRoleId);
+      assert.equal(folder.requiredRoles[0]?.canView, true);
+      assert.equal(folder.requiredRoles[0]?.canClaim, true);
     });
   },
 );

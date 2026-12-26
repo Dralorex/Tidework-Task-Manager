@@ -576,4 +576,65 @@ describe("roles matrix open-folder grants", { skip: skipDb ? "Needs a local or t
       true,
     );
   });
+
+  it("legacy save and alwaysAccessible flip preserve claim and review grants", async () => {
+    sessionToken = ownerToken;
+    const folder = await prisma.folder.create({
+      data: {
+        workspaceId,
+        name: `${stamp}-always-legacy`,
+        hideFromUnauthorized: true,
+        alwaysAccessible: true,
+        requiredRoles: {
+          create: {
+            roleId: roleA,
+            canView: true,
+            canClaim: true,
+            canReview: true,
+            canAdmin: false,
+          },
+        },
+      },
+    });
+
+    async function saveLegacy(alwaysAccessible: "0" | "1") {
+      const fd = form(
+        {
+          workspaceId,
+          folderId: folder.id,
+          access: "roles",
+          hideFromUnauthorized: "1",
+          alwaysAccessible,
+        },
+        [roleA],
+      );
+      const first = await setFolderRolesAction(null, fd);
+      if (!first.ok && first.needsConfirm) {
+        fd.set("confirmRestrict", first.confirmKey ?? "");
+        return setFolderRolesAction(null, fd);
+      }
+      return first;
+    }
+
+    const saved = await saveLegacy("1");
+    assert.equal(saved.ok, true, saved.ok ? "" : saved.error);
+    let stored = await folderState(folder.id);
+    assert.equal(stored.alwaysAccessible, true);
+    assert.equal(stored.requiredRoles[0]?.canClaim, true);
+    assert.equal(stored.requiredRoles[0]?.canReview, true);
+
+    const flippedOff = await saveLegacy("0");
+    assert.equal(flippedOff.ok, true, flippedOff.ok ? "" : flippedOff.error);
+    stored = await folderState(folder.id);
+    assert.equal(stored.alwaysAccessible, false);
+    assert.equal(stored.requiredRoles[0]?.canClaim, true);
+    assert.equal(stored.requiredRoles[0]?.canReview, true);
+
+    const flippedOn = await saveLegacy("1");
+    assert.equal(flippedOn.ok, true, flippedOn.ok ? "" : flippedOn.error);
+    stored = await folderState(folder.id);
+    assert.equal(stored.alwaysAccessible, true);
+    assert.equal(stored.requiredRoles[0]?.canClaim, true);
+    assert.equal(stored.requiredRoles[0]?.canReview, true);
+  });
 });

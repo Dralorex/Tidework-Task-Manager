@@ -9,6 +9,7 @@ import {
   canFolderPermission,
   folderBelongsToWorkspace,
   folderIsOpen,
+  localGrantForRole,
   planFolderGrantWrite,
   toFolderAccessRow,
   type FolderAccessRow,
@@ -265,7 +266,7 @@ describe("folder role permissions", () => {
     assert.equal(accessible.size, 4);
   });
 
-  it("lets alwaysAccessible members view a restricted folder without claim or edit", () => {
+  it("lets alwaysAccessible members view, and a real claim grant wins for holders", () => {
     const openView = folder({
       id: "lobby",
       name: "Lobby",
@@ -303,6 +304,12 @@ describe("folder role permissions", () => {
       false,
     );
     assert.equal(
+      canFolderPermission("lobby", lobbyById, new Set([designer]), "claim", {
+        membershipRole: "MEMBER",
+      }),
+      true,
+    );
+    assert.equal(
       canEditTask("lobby", lobbyById, new Set(), {
         membershipRole: "MEMBER",
         userId: "viewer",
@@ -310,6 +317,18 @@ describe("folder role permissions", () => {
       }),
       true,
     );
+    assert.deepEqual(localGrantForRole(openView, designer), {
+      canView: true,
+      canClaim: true,
+      canReview: false,
+      canAdmin: false,
+    });
+    assert.deepEqual(localGrantForRole(openView, "role-other"), {
+      canView: true,
+      canClaim: false,
+      canReview: false,
+      canAdmin: false,
+    });
   });
 
   it("enforces claim and review separately from view", () => {

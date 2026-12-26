@@ -39,19 +39,23 @@ type MatrixFolder = {
   alwaysAccessible: boolean;
 };
 
-const ALWAYS_ACCESSIBLE_GRANT = {
-  canView: true,
-  canClaim: false,
-  canReview: false,
-  canAdmin: false,
-};
-
 function localMatrixGrant(
   folder: MatrixFolder,
   roleId: string,
   grants: FolderGrantView[],
 ) {
-  if (folder.alwaysAccessible) return { ...ALWAYS_ACCESSIBLE_GRANT };
+  const stored =
+    grants.find(
+      (grant) => grant.folderId === folder.id && grant.roleId === roleId,
+    ) ?? null;
+  if (folder.alwaysAccessible) {
+    return {
+      canView: true,
+      canClaim: Boolean(stored?.canClaim),
+      canReview: Boolean(stored?.canReview),
+      canAdmin: Boolean(stored?.canAdmin),
+    };
+  }
   if (!folder.restricted) return { ...OPEN_FOLDER_GRANT };
   return (
     grants.find(
@@ -328,7 +332,7 @@ export function WorkspaceRolesPanel({
                               {folder.name}
                               {folder.alwaysAccessible ? (
                                 <span className="mt-0.5 block text-[10px] font-normal text-[color:var(--tide-deep)]/50">
-                                  View only for everyone
+                                  View for everyone
                                 </span>
                               ) : !folder.restricted ? (
                                 <span className="mt-0.5 block text-[10px] font-normal text-[color:var(--tide-deep)]/50">
@@ -352,7 +356,7 @@ export function WorkspaceRolesPanel({
                                   disabled={
                                     !canManage ||
                                     pending ||
-                                    (folder.alwaysAccessible && key !== "canView") ||
+                                    (folder.alwaysAccessible && key === "canView") ||
                                     (key !== "canView" && !grant.canView)
                                   }
                                   onChange={(event) => {

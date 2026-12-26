@@ -25,7 +25,7 @@ function runTsx(script: string, args: string[] = []): string {
 }
 
 test.describe("roles matrix inheritance", () => {
-  test("alwaysAccessible is view-only; restrict confirm names losers and cancel leaves grants", async ({
+  test("alwaysAccessible is a view floor; restrict confirm names losers and cancel leaves grants", async ({
     page,
     context,
   }) => {
@@ -67,12 +67,13 @@ test.describe("roles matrix inheritance", () => {
         name: `${fixture.roleName} canAdmin ${fixture.alwaysFolder}`,
       });
       await expect(view).toBeChecked();
-      await expect(claim).not.toBeChecked();
+      await expect(view).toBeDisabled();
+      await expect(claim).toBeChecked();
       await expect(review).not.toBeChecked();
       await expect(admin).not.toBeChecked();
-      await expect(claim).toBeDisabled();
-      await expect(review).toBeDisabled();
-      await expect(admin).toBeDisabled();
+      await expect(claim).toBeEnabled();
+      await expect(review).toBeEnabled();
+      await expect(admin).toBeEnabled();
 
       const openView = page.getByRole("checkbox", {
         name: `${fixture.roleName} canView ${fixture.openFolder}`,

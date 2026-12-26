@@ -25,7 +25,7 @@ export type FolderAccessRow = {
   hideFromUnauthorized: boolean;
   /** Always show in the tree; overrides hide rules. Does not grant access. */
   alwaysVisible: boolean;
-  /** Anyone may view this folder. Claim, create, and edit still need a role. */
+  /** Anyone may view this folder. Claim, review, and admin still need a real grant. */
   alwaysAccessible: boolean;
   /** True when any required role has hideFolders enabled. */
   roleHidesFolder: boolean;
@@ -410,7 +410,6 @@ function folderAllowsLocalPermission(
   permission: FolderPermission,
 ) {
   if (permission === "view") return folderAllowsView(folder, userRoleIds);
-  if (folder.alwaysAccessible) return false;
   if (permission === "claim") {
     if (folderIsOpen(folder)) return true;
     return matchingGrant(folder, userRoleIds, "canClaim");
@@ -429,7 +428,15 @@ export function localGrantForRole(
   roleId: string,
 ): FolderGrantFlags {
   if (folder.alwaysAccessible) {
-    return { canView: true, canClaim: false, canReview: false, canAdmin: false };
+    const grant = grantsOf(folder as FolderAccessRow).find(
+      (row) => row.roleId === roleId,
+    );
+    return {
+      canView: true,
+      canClaim: Boolean(grant?.canClaim),
+      canReview: Boolean(grant?.canReview),
+      canAdmin: Boolean(grant?.canAdmin),
+    };
   }
   if (folderIsOpen(folder)) return { ...OPEN_FOLDER_GRANT };
   const grant = grantsOf(folder as FolderAccessRow).find(
@@ -526,7 +533,7 @@ function shouldHideUnauthorized(folder: FolderAccessRow): boolean {
 /**
  * Visibility:
  * - Owner/Admin see everything they can reach (parents ok).
- * - alwaysAccessible grants view only, never claim, create, or edit.
+ * - alwaysAccessible grants view to everyone. Claim, review, and admin still need a real grant.
  * - alwaysVisible forces show even when the member cannot view (still locked).
  * - Otherwise a folder the member cannot view is omitted, along with its descendants.
  */

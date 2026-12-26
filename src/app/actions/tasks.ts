@@ -402,7 +402,7 @@ export async function createFolderAction(
       : roleIds.map((roleId) => ({
           roleId,
           canView: true,
-          canClaim: !alwaysAccessible,
+          canClaim: true,
           canReview: false,
           canAdmin: false,
         }));

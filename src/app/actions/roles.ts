@@ -265,16 +265,6 @@ export async function setFolderRolesAction(
   const nextAlwaysVisible = workspaceAdmin
     ? String(formData.get("alwaysVisible") ?? "0") === "1"
     : folder.alwaysVisible;
-  if (nextAlwaysAccessible) {
-    for (const [roleId, grant] of planned.grants) {
-      planned.grants.set(roleId, {
-        ...grant,
-        canClaim: false,
-        canReview: false,
-        canAdmin: false,
-      });
-    }
-  }
   const reviewExpand = workspaceAdmin
     ? reviewOrAdminExpanded(existingByRole, planned.grants)
     : false;
@@ -756,17 +746,6 @@ export async function setFolderRolePermissionsAction(
   if (planned.unchangedOpen && !folder.alwaysAccessible) {
     touched(workspaceId);
     return { ok: true };
-  }
-
-  if (
-    folder.alwaysAccessible &&
-    next.canView &&
-    (next.canClaim || next.canReview || next.canAdmin)
-  ) {
-    return {
-      ok: false,
-      error: "Always-viewable folders are view-only. Claim, review, and admin need a real grant after that flag is off.",
-    };
   }
 
   const reviewExpand = workspaceAdmin

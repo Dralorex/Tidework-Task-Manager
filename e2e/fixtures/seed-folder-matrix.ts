@@ -67,6 +67,15 @@ async function main() {
         name: "Lobby",
         hideFromUnauthorized: true,
         alwaysAccessible: true,
+        requiredRoles: {
+          create: {
+            roleId: role.id,
+            canView: true,
+            canClaim: true,
+            canReview: false,
+            canAdmin: false,
+          },
+        },
       },
     });
     const open = await prisma.folder.create({
