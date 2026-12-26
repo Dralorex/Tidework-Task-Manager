@@ -207,6 +207,34 @@ async function requireLockedTaskMutation(opts: {
   return { ok: false, error: "You can’t edit this task while it is in review or done." };
 }
 
+async function requireAssigneeWriteAccess(opts: {
+  workspaceId: string;
+  membershipId: string;
+  membershipRole?: Role | null;
+  folderId: string;
+  userId: string;
+  createdById: string;
+}): Promise<ActionResult | null> {
+  const viewDenied = await requireTaskFolderAccess(
+    opts.workspaceId,
+    opts.membershipId,
+    opts.folderId,
+    opts.membershipRole,
+  );
+  if (viewDenied) return viewDenied;
+  if (opts.membershipRole && canManagePeople(opts.membershipRole)) return null;
+  if (opts.createdById === opts.userId) return null;
+  const claim = await assertFolderPermission({
+    workspaceId: opts.workspaceId,
+    folderId: opts.folderId,
+    membershipId: opts.membershipId,
+    membershipRole: opts.membershipRole,
+    permission: "claim",
+  });
+  if (claim.ok) return null;
+  return { ok: false, error: "You can’t claim tasks in this folder." };
+}
+
 async function requireTaskDeleteAccess(opts: {
   workspaceId: string;
   membershipId: string;
@@ -670,6 +698,36 @@ export async function moveTaskToFolderAction(
     createdById: task.createdById,
   });
   if (sourceDenied) return sourceDenied;
+  const lockedMove = await requireLockedTaskMutation({
+    workspaceId,
+    membershipId: membership.id,
+    membershipRole: membership.role,
+    folderId: task.folderId,
+    userId: user.id,
+    createdById: task.createdById,
+    status: task.status,
+  });
+  if (lockedMove) return lockedMove;
+  if (
+    task.status === "CLAIMED" &&
+    task.assigneeId !== user.id &&
+    task.createdById !== user.id &&
+    !canManagePeople(membership.role)
+  ) {
+    const sourceReview = await assertFolderPermission({
+      workspaceId,
+      folderId: task.folderId,
+      membershipId: membership.id,
+      membershipRole: membership.role,
+      permission: "review",
+    });
+    if (!sourceReview.ok) {
+      return {
+        ok: false,
+        error: "You can’t move a claimed task you could not unclaim in this folder.",
+      };
+    }
+  }
 
   const dest = await prisma.folder.findFirst({
     where: { id: folderId, workspaceId },
@@ -1033,6 +1091,22 @@ export async function assignTaskAction(
   if (!targetMembership) {
     return { ok: false, error: "Assignee must be a workspace member." };
   }
+  const targetAccess = await loadMembershipFolderAccess({
+    workspaceId,
+    membershipId: targetMembership.id,
+    membershipRole: targetMembership.role,
+  });
+  if (
+    !canFolderPermission(
+      task.folderId,
+      targetAccess.byId,
+      targetAccess.userRoleIds,
+      "claim",
+      { membershipRole: targetAccess.membershipRole },
+    )
+  ) {
+    return { ok: false, error: "That member can’t claim tasks in this folder." };
+  }
 
   await prisma.task.update({
     where: { id: taskId },
@@ -1178,12 +1252,14 @@ export async function unclaimTaskAction(
     },
   });
   if (!task) return { ok: false, error: "Task not found." };
-  const denied = await requireTaskFolderAccess(
+  const denied = await requireAssigneeWriteAccess({
     workspaceId,
-    membership.id,
-    task.folderId,
-    membership.role,
-  );
+    membershipId: membership.id,
+    membershipRole: membership.role,
+    folderId: task.folderId,
+    userId: user.id,
+    createdById: task.createdById,
+  });
   if (denied) return denied;
   if (task.assigneeId !== user.id) {
     return { ok: false, error: "Only the assignee can unclaim this task." };
@@ -1283,6 +1359,16 @@ export async function updateTaskAction(
     createdById: task.createdById,
   });
   if (denied) return denied;
+  const locked = await requireLockedTaskMutation({
+    workspaceId,
+    membershipId: membership.id,
+    membershipRole: membership.role,
+    folderId: task.folderId,
+    userId: user.id,
+    createdById: task.createdById,
+    status: task.status,
+  });
+  if (locked) return locked;
 
   await prisma.task.update({
     where: { id: taskId },
@@ -1543,12 +1629,14 @@ export async function completeOwnTaskAction(
     where: { id: taskId, workspaceId, deletedAt: null },
   });
   if (!task) return { ok: false, error: "Task not found." };
-  const denied = await requireTaskFolderAccess(
+  const denied = await requireAssigneeWriteAccess({
     workspaceId,
-    membership.id,
-    task.folderId,
-    membership.role,
-  );
+    membershipId: membership.id,
+    membershipRole: membership.role,
+    folderId: task.folderId,
+    userId: user.id,
+    createdById: task.createdById,
+  });
   if (denied) return denied;
   if (task.assigneeId !== user.id) {
     return { ok: false, error: "Only the person who claimed this task can complete it." };
@@ -1641,18 +1729,17 @@ export async function undoCompleteTaskAction(
   );
   if (denied) return denied;
 
-  const reviewOnlyGrant = await prisma.folderRole.findFirst({
-    where: {
-      folderId: task.folderId,
-      canReview: true,
-      role: { members: { some: { membershipId: membership.id } } },
-    },
-    select: { id: true },
+  const reviewAccess = await assertFolderPermission({
+    workspaceId,
+    folderId: task.folderId,
+    membershipId: membership.id,
+    membershipRole: membership.role,
+    permission: "review",
   });
   if (
     !canUndoCompleteTask({
       role: membership.role,
-      canReviewGrant: Boolean(reviewOnlyGrant),
+      canReviewGrant: reviewAccess.ok,
       completedById: task.completedById,
       userId: user.id,
       completedFromStatus: task.completedFromStatus,
@@ -1776,12 +1863,14 @@ export async function completeTaskAction(
     where: { id: taskId, workspaceId, deletedAt: null },
   });
   if (!task) return { ok: false, error: "Task not found." };
-  const deniedComplete = await requireTaskFolderAccess(
+  const deniedComplete = await requireAssigneeWriteAccess({
     workspaceId,
-    membership.id,
-    task.folderId,
-    membership.role,
-  );
+    membershipId: membership.id,
+    membershipRole: membership.role,
+    folderId: task.folderId,
+    userId: user.id,
+    createdById: task.createdById,
+  });
   if (deniedComplete) return deniedComplete;
   if (task.assigneeId !== user.id) {
     return { ok: false, error: "Only the assignee can mark this ready for review." };
@@ -2119,6 +2208,15 @@ export async function addPrivateTagAction(
   if (task.assigneeId !== user.id) {
     return { ok: false, error: "Claim the task first to add your private tags." };
   }
+  const assigneeDenied = await requireAssigneeWriteAccess({
+    workspaceId,
+    membershipId: membership.id,
+    membershipRole: membership.role,
+    folderId: task.folderId,
+    userId: user.id,
+    createdById: task.createdById,
+  });
+  if (assigneeDenied) return assigneeDenied;
   const locked = await requireLockedTaskMutation({
     workspaceId,
     membershipId: membership.id,
@@ -2238,6 +2336,24 @@ export async function removeTaskTagAction(
   });
   if (!link || link.task.workspaceId !== workspaceId) {
     return { ok: false, error: "Tag not found on this task." };
+  }
+  const viewDenied = await requireTaskFolderAccess(
+    workspaceId,
+    membership.id,
+    link.task.folderId,
+    membership.role,
+  );
+  if (viewDenied) return viewDenied;
+  if (link.tag.isPublic) {
+    const editDenied = await requireTaskEditAccess({
+      workspaceId,
+      membershipId: membership.id,
+      membershipRole: membership.role,
+      folderId: link.task.folderId,
+      userId: user.id,
+      createdById: link.task.createdById,
+    });
+    if (editDenied) return editDenied;
   }
   const locked = await requireLockedTaskMutation({
     workspaceId,
