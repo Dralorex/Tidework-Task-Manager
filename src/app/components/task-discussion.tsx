@@ -46,6 +46,7 @@ export function TaskDiscussion({
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editBody, setEditBody] = useState("");
   const [error, setError] = useState<string | null>(null);
+  const [savedNote, setSavedNote] = useState<string | null>(null);
   const [pending, startTransition] = useTransition();
   const submitLock = useRef(false);
 
@@ -81,7 +82,13 @@ export function TaskDiscussion({
           return;
         }
         setBody("");
-        onChanged();
+        try {
+          onChanged();
+        } catch {
+          setSavedNote("Saved. Reload if the discussion does not update.");
+        }
+      } catch {
+        setError("Could not post that comment. Try again.");
       } finally {
         submitLock.current = false;
       }
@@ -103,7 +110,13 @@ export function TaskDiscussion({
           return;
         }
         setEditingId(null);
-        onChanged();
+        try {
+          onChanged();
+        } catch {
+          setSavedNote("Saved. Reload if the discussion does not update.");
+        }
+      } catch {
+        setError("Could not save that comment. Try again.");
       } finally {
         submitLock.current = false;
       }
@@ -123,7 +136,13 @@ export function TaskDiscussion({
           setError(result.error);
           return;
         }
-        onChanged();
+        try {
+          onChanged();
+        } catch {
+          setSavedNote("Saved. Reload if the discussion does not update.");
+        }
+      } catch {
+        setError("Could not delete that comment. Try again.");
       } finally {
         submitLock.current = false;
       }
@@ -233,6 +252,7 @@ export function TaskDiscussion({
           maxLength={4000}
         />
         {error ? <p className="text-xs text-[#9b2f22]">{error}</p> : null}
+        {savedNote ? <p className="text-xs text-[#0A3D45]/70">{savedNote}</p> : null}
         <button
           type="button"
           className="tide-btn-secondary text-xs"

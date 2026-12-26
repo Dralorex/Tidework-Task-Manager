@@ -484,7 +484,9 @@ export function canFolderPermission(
   while (current) {
     if (seen.has(current.id)) break;
     seen.add(current.id);
-    if (!folderAllowsLocalPermission(current, userRoleIds, permission)) {
+    const isTarget = current.id === folderId;
+    const openAncestor = !isTarget && folderIsOpen(current);
+    if (!openAncestor && !folderAllowsLocalPermission(current, userRoleIds, permission)) {
       return false;
     }
     current = current.parentId
@@ -492,6 +494,13 @@ export function canFolderPermission(
       : undefined;
   }
   return Boolean(foldersById.get(folderId));
+}
+
+function folderIsAlwaysAccessibleViewFloor(
+  folderId: string,
+  foldersById: Map<string, FolderAccessRow>,
+) {
+  return Boolean(foldersById.get(folderId)?.alwaysAccessible);
 }
 
 /**
@@ -506,7 +515,12 @@ export function canEditTask(
 ): boolean {
   if (!canAccessFolder(folderId, foldersById, userRoleIds, opts)) return false;
   if (isPrivilegedViewer(opts.membershipRole)) return true;
-  if (opts.createdById === opts.userId) return true;
+  if (
+    opts.createdById === opts.userId &&
+    !folderIsAlwaysAccessibleViewFloor(folderId, foldersById)
+  ) {
+    return true;
+  }
   return canFolderPermission(folderId, foldersById, userRoleIds, "claim", opts);
 }
 
@@ -522,7 +536,12 @@ export function canDeleteTask(
 ): boolean {
   if (!canAccessFolder(folderId, foldersById, userRoleIds, opts)) return false;
   if (isPrivilegedViewer(opts.membershipRole)) return true;
-  if (opts.createdById === opts.userId) return true;
+  if (
+    opts.createdById === opts.userId &&
+    !folderIsAlwaysAccessibleViewFloor(folderId, foldersById)
+  ) {
+    return true;
+  }
   return canFolderPermission(folderId, foldersById, userRoleIds, "admin", opts);
 }
 

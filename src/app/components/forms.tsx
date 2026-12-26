@@ -95,6 +95,7 @@ export function InlineActionForm({
   const [pending, setPending] = useState(false);
   const [locked, setLocked] = useState(false);
   const [state, setState] = useState<ActionResult | null>(null);
+  const [refreshNote, setRefreshNote] = useState<string | null>(null);
   const submitBase =
     submitVariant === "primary"
       ? "tide-btn-primary text-sm"
@@ -108,6 +109,7 @@ export function InlineActionForm({
     const formData = new FormData(form);
     setPending(true);
     setState(null);
+    setRefreshNote(null);
     let hold = false;
     try {
       let result = await action(null, formData);
@@ -130,10 +132,9 @@ export function InlineActionForm({
       } catch (refreshError) {
         hold = true;
         setLocked(true);
-        setState({
-          ok: false,
-          error: "Saved. Reload if the page does not update.",
-        });
+        setPending(false);
+        setState({ ok: true });
+        setRefreshNote("Saved. Reload if the page does not update.");
         throw refreshError;
       }
       submitLock.current = false;
@@ -169,7 +170,9 @@ export function InlineActionForm({
           {state.error}
         </p>
       ) : null}
-      {state && state.ok && !successMessage ? (
+      {refreshNote ? (
+        <p className="text-sm text-[#0A3D45]/75">{refreshNote}</p>
+      ) : state && state.ok && !successMessage ? (
         <p className="text-sm text-[#0A3D45]/75">Saved.</p>
       ) : null}
       <button

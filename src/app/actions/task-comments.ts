@@ -37,15 +37,24 @@ async function requireCommentTask(taskId: string, userId: string) {
     membershipId: membership.id,
     membershipRole: membership.role,
   });
-  if (!access.ok) return access;
+  if (!access.ok) return { ok: false as const, error: "Task not found." };
   return { ok: true as const, task, membership };
+}
+
+async function folderAlwaysAccessible(folderId: string) {
+  const folder = await prisma.folder.findUnique({
+    where: { id: folderId },
+    select: { alwaysAccessible: true },
+  });
+  return Boolean(folder?.alwaysAccessible);
 }
 
 async function requireCommentWrite(taskId: string, userId: string) {
   const access = await requireCommentTask(taskId, userId);
   if (!access.ok) return access;
   if (canManagePeople(access.membership.role)) return access;
-  if (access.task.createdById === userId) return access;
+  const alwaysAccessible = await folderAlwaysAccessible(access.task.folderId);
+  if (access.task.createdById === userId && !alwaysAccessible) return access;
   const claim = await assertFolderPermission({
     workspaceId: access.task.workspaceId,
     folderId: access.task.folderId,
@@ -228,6 +237,10 @@ export async function deleteTaskCommentAction(
   const canDeleteAny = canManagePeople(access.membership.role);
   if (comment.authorId !== user.id && !canDeleteAny) {
     return { ok: false, error: "You can only delete your own comments." };
+  }
+  if (comment.authorId === user.id && !canDeleteAny) {
+    const write = await requireCommentWrite(comment.taskId, user.id);
+    if (!write.ok) return write;
   }
 
   await prisma.taskComment.update({

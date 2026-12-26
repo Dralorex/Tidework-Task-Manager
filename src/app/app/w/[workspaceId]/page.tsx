@@ -627,13 +627,7 @@ export default async function WorkspacePage({
   const showPulse = ui.pulse;
   const showInboxTabs = ui.inbox;
 
-  const currentRequiredRoleIds = currentFolder
-    ? (foldersById.get(currentFolder.id)?.requiredRoleIds ?? [])
-    : [];
   const seenRoleIds = previewing ? adminRoleIds : userRoleIds;
-  const markSeenRoleIds = currentRequiredRoleIds.filter((id) =>
-    seenRoleIds.has(id),
-  );
 
   const pulseFolderFilter = canManagePeople(folderViewer.role)
     ? {}
@@ -1226,10 +1220,10 @@ export default async function WorkspacePage({
           </div>
         ) : null}
 
-        {markSeenRoleIds.length > 0 ? (
+        {currentFolder ? (
           <MarkRoleActivitySeen
             workspaceId={workspaceId}
-            roleIds={markSeenRoleIds}
+            folderId={currentFolder.id}
           />
         ) : null}
 

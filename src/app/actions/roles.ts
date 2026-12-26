@@ -4,6 +4,8 @@ import { revalidatePath } from "next/cache";
 import type { ActionResult } from "@/app/actions/auth";
 import { requireUser } from "@/lib/auth";
 import {
+  canAccessFolder,
+  loadMembershipFolderAccess,
   loadUserCustomRoleIds,
   markRoleActivitySeen,
 } from "@/lib/folder-access";
@@ -269,11 +271,7 @@ export async function setFolderRolesAction(
     ? reviewOrAdminExpanded(existingByRole, planned.grants)
     : false;
   const turningOffAlways =
-    folder.alwaysAccessible &&
-    !nextAlwaysAccessible &&
-    [...existingByRole.values()].some(
-      (grant) => grant.canClaim || grant.canReview || grant.canAdmin,
-    );
+    folder.alwaysAccessible && !nextAlwaysAccessible;
   const confirm = await boundFolderConfirm({
     formData,
     workspaceId,
@@ -289,16 +287,28 @@ export async function setFolderRolesAction(
   });
   if (confirm) return confirm;
 
-  await writeFolderGrantPlan({
-    workspaceId,
-    folderId,
-    grants: planned.grants,
-    allOpen: planned.allOpen,
-    extraFolderData: {
-      alwaysVisible: nextAlwaysVisible,
-      alwaysAccessible: nextAlwaysAccessible,
-    },
-  });
+  try {
+    await writeFolderGrantPlan({
+      workspaceId,
+      folderId,
+      grants: planned.grants,
+      allOpen: planned.allOpen,
+      extraFolderData: {
+        alwaysVisible: nextAlwaysVisible,
+        alwaysAccessible: nextAlwaysAccessible,
+      },
+      expectedUpdatedAt: folder.updatedAt,
+      legacyPlan: {
+        roleIds: workspaceRoles.map((role) => role.id),
+        access,
+        selectedRoleIds: validIds,
+      },
+    });
+  } catch (error) {
+    const message =
+      error instanceof Error ? error.message : "Could not save folder roles.";
+    return { ok: false, error: message };
+  }
   return { ok: true };
 }
 
@@ -611,11 +621,56 @@ async function writeFolderGrantPlan(opts: {
     alwaysAccessible?: boolean;
   };
   mergeRole?: { roleId: string; next: FolderGrantFlags; roleIds: string[] };
+  expectedUpdatedAt?: Date;
+  legacyPlan?: {
+    roleIds: string[];
+    access: string;
+    selectedRoleIds: string[];
+  };
 }) {
   await prisma.$transaction(async (tx) => {
     await tx.$executeRaw`SELECT id FROM "Folder" WHERE id = ${opts.folderId} FOR UPDATE`;
+    const lockedFolder = await tx.folder.findUniqueOrThrow({
+      where: { id: opts.folderId },
+    });
+    if (
+      opts.expectedUpdatedAt &&
+      lockedFolder.updatedAt.getTime() !== opts.expectedUpdatedAt.getTime()
+    ) {
+      throw new Error("This folder changed. Reload and try again.");
+    }
     let grants = opts.grants;
     let allOpen = opts.allOpen;
+    if (opts.legacyPlan) {
+      const current = await tx.folderRole.findMany({
+        where: { folderId: opts.folderId },
+      });
+      const existingGrants = new Map(
+        current.map((row) => [
+          row.roleId,
+          {
+            canView: row.canView,
+            canClaim: row.canClaim,
+            canReview: row.canReview,
+            canAdmin: row.canAdmin,
+          },
+        ]),
+      );
+      const folderOpen = folderIsOpen({
+        grants: current,
+        requiredRoleIds: current.filter((row) => row.canView).map((row) => row.roleId),
+        hideFromUnauthorized: lockedFolder.hideFromUnauthorized,
+      });
+      const planned = planLegacyFolderGrantChange({
+        roleIds: opts.legacyPlan.roleIds,
+        existingGrants,
+        folderOpen,
+        access: opts.legacyPlan.access,
+        selectedRoleIds: opts.legacyPlan.selectedRoleIds,
+      });
+      grants = planned.grants;
+      allOpen = planned.allOpen;
+    }
     if (opts.mergeRole) {
       const current = await tx.folderRole.findMany({
         where: { folderId: opts.folderId },
@@ -810,18 +865,24 @@ export async function setFolderRolePermissionsAction(
   });
   if (confirm) return confirm;
 
-  await writeFolderGrantPlan({
-    workspaceId,
-    folderId,
-    grants: planned.grants,
-    allOpen: planned.allOpen,
-    extraFolderData: undefined,
-    mergeRole: {
-      roleId,
-      next,
-      roleIds: roles.map((workspaceRole) => workspaceRole.id),
-    },
-  });
+  try {
+    await writeFolderGrantPlan({
+      workspaceId,
+      folderId,
+      grants: planned.grants,
+      allOpen: planned.allOpen,
+      extraFolderData: undefined,
+      mergeRole: {
+        roleId,
+        next,
+        roleIds: roles.map((workspaceRole) => workspaceRole.id),
+      },
+    });
+  } catch (error) {
+    const message =
+      error instanceof Error ? error.message : "Could not save folder permissions.";
+    return { ok: false, error: message };
+  }
   return { ok: true };
 }
 
@@ -878,23 +939,32 @@ export async function markRoleActivitySeenAction(
 ): Promise<ActionResult> {
   const user = await requireUser();
   const workspaceId = String(formData.get("workspaceId") ?? "");
-  await requireMembership(workspaceId, user.id);
+  const membership = await requireMembership(workspaceId, user.id);
+  const folderId = String(formData.get("folderId") ?? "").trim();
+  if (!folderId) return { ok: true };
 
-  const roleIds = formData
-    .getAll("roleId")
-    .map((v) => String(v).trim())
-    .filter(Boolean);
-
-  if (roleIds.length === 0) return { ok: true };
-
-  const owned = await prisma.workspaceRole.findMany({
-    where: { workspaceId, id: { in: roleIds } },
-    select: { id: true },
+  const access = await loadMembershipFolderAccess({
+    workspaceId,
+    membershipId: membership.id,
+    membershipRole: membership.role,
   });
+  if (
+    !access.byId.has(folderId) ||
+    !canAccessFolder(folderId, access.byId, access.userRoleIds, {
+      membershipRole: access.membershipRole,
+    })
+  ) {
+    return { ok: true };
+  }
+  const folder = access.byId.get(folderId);
+  const roleIds = (folder?.requiredRoleIds ?? []).filter((id) =>
+    access.userRoleIds.has(id),
+  );
+  if (roleIds.length === 0) return { ok: true };
 
   await markRoleActivitySeen({
     userId: user.id,
-    roleIds: owned.map((r) => r.id),
+    roleIds,
   });
 
   touched(workspaceId);

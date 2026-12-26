@@ -28,6 +28,16 @@ mock.module("next/cache", {
   },
 });
 
+mock.module("next/navigation", {
+  namedExports: {
+    redirect: (url: string) => {
+      const error = new Error("NEXT_REDIRECT") as Error & { digest: string };
+      error.digest = `NEXT_REDIRECT;replace;${url};307;`;
+      throw error;
+    },
+  },
+});
+
 import { prisma } from "./db";
 
 const skipDb = !canSeedTestDatabase();
@@ -70,6 +80,10 @@ let completeTaskAction: typeof import("../app/actions/tasks").completeTaskAction
 let unclaimTaskAction: typeof import("../app/actions/tasks").unclaimTaskAction;
 let undoCompleteTaskAction: typeof import("../app/actions/tasks").undoCompleteTaskAction;
 let toggleChecklistItemAction: typeof import("../app/actions/tasks").toggleChecklistItemAction;
+let deleteTaskCommentAction: typeof import("../app/actions/task-comments").deleteTaskCommentAction;
+let renameFolderAction: typeof import("../app/actions/tasks").renameFolderAction;
+let moveFolderAction: typeof import("../app/actions/tasks").moveFolderAction;
+let deleteFolderAction: typeof import("../app/actions/tasks").deleteFolderAction;
 
 const stamp = `r4p1-${Date.now()}`;
 
@@ -172,11 +186,16 @@ describe("task create/edit permission matrix", { skip: skipDb ? "Needs a local o
       unclaimTaskAction,
       undoCompleteTaskAction,
       toggleChecklistItemAction,
+      renameFolderAction,
+      moveFolderAction,
+      deleteFolderAction,
     } = await import("../app/actions/tasks"));
     ({ loadTaskDetailAction } = await import("../app/actions/task-detail"));
-    ({ postTaskCommentAction, editTaskCommentAction } = await import(
-      "../app/actions/task-comments"
-    ));
+    ({
+      postTaskCommentAction,
+      editTaskCommentAction,
+      deleteTaskCommentAction,
+    } = await import("../app/actions/task-comments"));
     const ownerUser = await makeUser("owner");
     const workspace = await prisma.workspace.create({
       data: { name: `${stamp}-ws`, ownerId: ownerUser.id },
@@ -1533,5 +1552,359 @@ describe("task create/edit permission matrix", { skip: skipDb ? "Needs a local o
       form({ workspaceId, taskId: task.id }),
     );
     assert.equal(grantedClaim.ok, true, grantedClaim.ok ? "" : grantedClaim.error);
+  });
+
+  it("alwaysAccessible creator without a grant cannot comment or edit", async () => {
+    const folder = await prisma.folder.create({
+      data: {
+        workspaceId,
+        name: `${stamp}-always-creator`,
+        hideFromUnauthorized: false,
+        alwaysAccessible: true,
+      },
+    });
+    const task = await prisma.task.create({
+      data: {
+        workspaceId,
+        folderId: folder.id,
+        name: `${stamp}-always-creator-task`,
+        createdById: alwaysAccessMember.userId,
+      },
+    });
+    asActor(alwaysAccessMember);
+    const posted = await postTaskCommentAction(
+      null,
+      form({ taskId: task.id, body: "creator view only" }),
+    );
+    assert.equal(posted.ok, false);
+    const edited = await updateTaskAction(
+      null,
+      form({
+        workspaceId,
+        taskId: task.id,
+        name: "creator-edit",
+        description: "",
+        priority: "MEDIUM",
+      }),
+    );
+    assert.equal(edited.ok, false);
+    const stored = await prisma.task.findUniqueOrThrow({ where: { id: task.id } });
+    assert.equal(stored.name, `${stamp}-always-creator-task`);
+  });
+
+  it("MEMBER with canClaim can remove a public tag", async () => {
+    asActor(memberClaim);
+    const task = await prisma.task.create({
+      data: {
+        workspaceId,
+        folderId: openFolderId,
+        name: `${stamp}-member-tag`,
+        createdById: owner.userId,
+      },
+    });
+    const tag = await prisma.tag.create({
+      data: {
+        workspaceId,
+        name: `${stamp}-public-tag`,
+        isPublic: true,
+        creatorId: owner.userId,
+      },
+    });
+    await prisma.taskTag.create({
+      data: { taskId: task.id, tagId: tag.id },
+    });
+    const removed = await removeTaskTagAction(
+      null,
+      form({ workspaceId, taskId: task.id, tagId: tag.id }),
+    );
+    assert.equal(removed.ok, true, removed.ok ? "" : removed.error);
+    assert.equal(
+      await prisma.taskTag.count({ where: { taskId: task.id, tagId: tag.id } }),
+      0,
+    );
+  });
+
+  it("hidden folder rename and missing folder rename share the same not-found error", async () => {
+    asActor(hiddenMember);
+    const hidden = await (
+      await import("../app/actions/tasks")
+    ).renameFolderAction(
+      null,
+      form({ workspaceId, folderId: hiddenFolderId, name: "nope" }),
+    );
+    const missing = await (
+      await import("../app/actions/tasks")
+    ).renameFolderAction(
+      null,
+      form({ workspaceId, folderId: "missing-folder", name: "nope" }),
+    );
+    assert.equal(hidden.ok, false);
+    assert.equal(missing.ok, false);
+    if (!hidden.ok && !missing.ok) assert.equal(hidden.error, missing.error);
+  });
+
+  it("hidden and missing stay indistinguishable across folder, calendar, detail, comments, and tags", async () => {
+    const { moveCalendarItemAction } = await import("../app/actions/calendar");
+    const { assertCanAccessFolder } = await import("./folder-access");
+    asActor(hiddenMember);
+
+    const hiddenFolder = await assertCanAccessFolder({
+      workspaceId,
+      folderId: hiddenFolderId,
+      membershipId: hiddenMember.membershipId,
+      membershipRole: hiddenMember.role,
+    });
+    const missingFolder = await assertCanAccessFolder({
+      workspaceId,
+      folderId: "missing-folder",
+      membershipId: hiddenMember.membershipId,
+      membershipRole: hiddenMember.role,
+    });
+    assert.equal(hiddenFolder.ok, false);
+    assert.equal(missingFolder.ok, false);
+    if (!hiddenFolder.ok && !missingFolder.ok) {
+      assert.equal(hiddenFolder.error, missingFolder.error);
+    }
+
+    const hiddenMove = await moveFolderAction(
+      null,
+      form({ workspaceId, folderId: hiddenFolderId, parentId: "" }),
+    );
+    const missingMove = await moveFolderAction(
+      null,
+      form({ workspaceId, folderId: "missing-folder", parentId: "" }),
+    );
+    assert.equal(hiddenMove.ok, false);
+    assert.equal(missingMove.ok, false);
+    if (!hiddenMove.ok && !missingMove.ok) {
+      assert.equal(hiddenMove.error, missingMove.error);
+    }
+
+    const hiddenDelete = await deleteFolderAction(
+      null,
+      form({ workspaceId, folderId: hiddenFolderId }),
+    );
+    const missingDelete = await deleteFolderAction(
+      null,
+      form({ workspaceId, folderId: "missing-folder" }),
+    );
+    assert.equal(hiddenDelete.ok, false);
+    assert.equal(missingDelete.ok, false);
+    if (!hiddenDelete.ok && !missingDelete.ok) {
+      assert.equal(hiddenDelete.error, missingDelete.error);
+    }
+
+    const hiddenDetail = await loadTaskDetailAction(hiddenTaskId);
+    const missingDetail = await loadTaskDetailAction("missing-task-id");
+    assert.equal(hiddenDetail.ok, false);
+    assert.equal(missingDetail.ok, false);
+    if (!hiddenDetail.ok && !missingDetail.ok) {
+      assert.equal(hiddenDetail.error, missingDetail.error);
+    }
+
+    const hiddenComment = await postTaskCommentAction(
+      null,
+      form({ taskId: hiddenTaskId, body: "nope" }),
+    );
+    const missingComment = await postTaskCommentAction(
+      null,
+      form({ taskId: "missing-task-id", body: "nope" }),
+    );
+    assert.equal(hiddenComment.ok, false);
+    assert.equal(missingComment.ok, false);
+    if (!hiddenComment.ok && !missingComment.ok) {
+      assert.equal(hiddenComment.error, missingComment.error);
+    }
+
+    const hiddenCalendar = await moveCalendarItemAction(
+      "task",
+      hiddenTaskId,
+      "2026-12-26",
+    );
+    const missingCalendar = await moveCalendarItemAction(
+      "task",
+      "missing-task-id",
+      "2026-12-26",
+    );
+    assert.equal(hiddenCalendar.ok, false);
+    assert.equal(missingCalendar.ok, false);
+    if (!hiddenCalendar.ok && !missingCalendar.ok) {
+      assert.equal(hiddenCalendar.error, missingCalendar.error);
+    }
+
+    const tag = await prisma.tag.create({
+      data: {
+        workspaceId,
+        name: `${stamp}-hidden-oracle-tag`,
+        isPublic: true,
+        creatorId: owner.userId,
+      },
+    });
+    await prisma.taskTag.create({
+      data: { taskId: hiddenTaskId, tagId: tag.id },
+    });
+    const hiddenTag = await removeTaskTagAction(
+      null,
+      form({ workspaceId, taskId: hiddenTaskId, tagId: tag.id }),
+    );
+    const missingTag = await removeTaskTagAction(
+      null,
+      form({ workspaceId, taskId: "missing-task-id", tagId: tag.id }),
+    );
+    assert.equal(hiddenTag.ok, false);
+    assert.equal(missingTag.ok, false);
+    if (!hiddenTag.ok && !missingTag.ok) {
+      assert.equal(hiddenTag.error, missingTag.error);
+    }
+  });
+
+  it("alwaysAccessible grant holder can comment and delete-own still needs claim or admin", async () => {
+    const folder = await prisma.folder.create({
+      data: {
+        workspaceId,
+        name: `${stamp}-always-comment`,
+        hideFromUnauthorized: false,
+        alwaysAccessible: true,
+        requiredRoles: {
+          create: {
+            roleId: (
+              await prisma.workspaceRole.findFirstOrThrow({
+                where: { workspaceId, name: `${stamp}-claim` },
+              })
+            ).id,
+            canView: true,
+            canClaim: true,
+            canReview: false,
+            canAdmin: false,
+          },
+        },
+      },
+    });
+    const task = await prisma.task.create({
+      data: {
+        workspaceId,
+        folderId: folder.id,
+        name: `${stamp}-always-comment-task`,
+        createdById: owner.userId,
+      },
+    });
+    asActor(memberClaim);
+    const posted = await postTaskCommentAction(
+      null,
+      form({ taskId: task.id, body: "holder comment" }),
+    );
+    assert.equal(posted.ok, true, posted.ok ? "" : posted.error);
+
+    asActor(alwaysAccessMember);
+    const seeded = await prisma.taskComment.create({
+      data: {
+        taskId: task.id,
+        authorId: alwaysAccessMember.userId,
+        body: "view only own",
+      },
+    });
+    const deleted = await deleteTaskCommentAction(
+      null,
+      form({ commentId: seeded.id }),
+    );
+    assert.equal(deleted.ok, false);
+    const still = await prisma.taskComment.findUniqueOrThrow({
+      where: { id: seeded.id },
+    });
+    assert.equal(still.deletedAt, null);
+  });
+
+  it("review and admin grants under an open parent pass", async () => {
+    const parent = await prisma.folder.create({
+      data: { workspaceId, name: `${stamp}-open-parent` },
+    });
+    const child = await prisma.folder.create({
+      data: {
+        workspaceId,
+        parentId: parent.id,
+        name: `${stamp}-review-child`,
+        hideFromUnauthorized: true,
+        requiredRoles: {
+          create: {
+            roleId: (
+              await prisma.workspaceRole.findFirstOrThrow({
+                where: { workspaceId, name: `${stamp}-claim` },
+              })
+            ).id,
+            canView: true,
+            canClaim: true,
+            canReview: true,
+            canAdmin: true,
+          },
+        },
+      },
+    });
+    const task = await prisma.task.create({
+      data: {
+        workspaceId,
+        folderId: child.id,
+        name: `${stamp}-open-parent-review`,
+        createdById: owner.userId,
+        assigneeId: memberClaim.userId,
+        status: "IN_REVIEW",
+        completionComment: "ready",
+      },
+    });
+    asActor(memberClaim);
+    const reviewed = await reviewTaskAction(
+      null,
+      form({ workspaceId, taskId: task.id, decision: "approve" }),
+    );
+    assert.equal(reviewed.ok, true, reviewed.ok ? "" : reviewed.error);
+    const renamed = await renameFolderAction(
+      null,
+      form({ workspaceId, folderId: child.id, name: `${stamp}-review-child-renamed` }),
+    );
+    assert.equal(renamed.ok, true, renamed.ok ? "" : renamed.error);
+  });
+
+  it("completed-delete undo is denied after the actor is revoked", async () => {
+    const { deleteCompletedTasksAction, undoBatchAction } = await import(
+      "../app/actions/plan-remainder"
+    );
+    const done = await prisma.task.create({
+      data: {
+        workspaceId,
+        folderId: openFolderId,
+        name: `${stamp}-undo-revoke`,
+        createdById: editorClaim.userId,
+        status: "DONE",
+        completedAt: new Date(),
+      },
+    });
+    asActor(editorClaim);
+    const deleted = await deleteCompletedTasksAction(
+      null,
+      form({ workspaceId, folderId: openFolderId }),
+    );
+    assert.equal(deleted.ok, true, deleted.ok ? "" : deleted.error);
+    const batch = await prisma.undoBatch.findFirstOrThrow({
+      where: { workspaceId, actorId: editorClaim.userId, kind: "completed_tasks" },
+      orderBy: { createdAt: "desc" },
+    });
+    await prisma.membership.delete({ where: { id: editorClaim.membershipId } });
+    const undone = await undoBatchAction(null, form({ undoId: batch.id }));
+    assert.equal(undone.ok, false);
+    const stored = await prisma.task.findUniqueOrThrow({ where: { id: done.id } });
+    assert.ok(stored.deletedAt);
+    await prisma.membership.create({
+      data: {
+        id: editorClaim.membershipId,
+        workspaceId,
+        userId: editorClaim.userId,
+        role: "EDITOR",
+      },
+    });
+    const claimRole = await prisma.workspaceRole.findFirstOrThrow({
+      where: { workspaceId, name: `${stamp}-claim` },
+    });
+    await prisma.membershipRole.create({
+      data: { membershipId: editorClaim.membershipId, roleId: claimRole.id },
+    });
   });
 });

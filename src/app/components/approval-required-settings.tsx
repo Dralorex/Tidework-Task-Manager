@@ -107,7 +107,13 @@ export function ApprovalRequiredSettings({
           return;
         }
         setSaved(true);
-        router.refresh();
+        setError(null);
+        try {
+          router.refresh();
+        } catch {
+          setError(null);
+          setSaved(true);
+        }
       } catch {
         setError("Could not save approval rules. Try again.");
       }

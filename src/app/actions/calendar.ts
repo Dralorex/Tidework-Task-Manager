@@ -435,7 +435,7 @@ export async function moveCalendarItemAction(
     where: { id: recordId, deletedAt: null },
     include: { folder: { select: { updatedAt: true } } },
   });
-  if (!task) return { ok: false, error: "Task event not found." };
+  if (!task) return { ok: false, error: "Task not found." };
   const folderStamp = task.folder;
 
   const membership = await prisma.membership.findUnique({
@@ -447,6 +447,7 @@ export async function moveCalendarItemAction(
     },
   });
   if (!membership) return { ok: false, error: "Forbidden." };
+  const membershipStamp = membership.updatedAt;
 
   const access = await loadMembershipFolderAccess({
     workspaceId: task.workspaceId,
@@ -493,6 +494,17 @@ export async function moveCalendarItemAction(
     status: task.status,
   });
   if (claimedMove) return { ok: false, error: claimedMove };
+  const freshMembership = await prisma.membership.findUnique({
+    where: { id: membership.id },
+    select: { role: true, updatedAt: true },
+  });
+  if (
+    !freshMembership ||
+    freshMembership.role !== membership.role ||
+    freshMembership.updatedAt.getTime() !== membershipStamp.getTime()
+  ) {
+    return { ok: false, error: "This task changed. Reload and try again." };
+  }
 
   const moved = await prisma.task.updateMany({
     where: {
@@ -502,6 +514,15 @@ export async function moveCalendarItemAction(
       folderId: task.folderId,
       deletedAt: null,
       ...(folderStamp ? { folder: { updatedAt: folderStamp.updatedAt } } : {}),
+      workspace: {
+        memberships: {
+          some: {
+            id: membership.id,
+            role: membership.role,
+            updatedAt: membershipStamp,
+          },
+        },
+      },
     },
     data: { dueDate: date },
   });

@@ -181,7 +181,51 @@ export async function inviteMemberAction(
       const pendingInviteCount = await countOrgPendingInvites(workspaceId, tx);
       const entitlements = await getWorkspaceEntitlements(workspaceId, tx);
       const reservedCount = entitlements.memberCount + pendingInviteCount;
-      const seatGate = await assertCanAddMember(workspaceId, reservedCount, tx);
+      const { organizationId } = await resolveBillingWorkspaceId(workspaceId, tx);
+      const alreadySeated = invitee
+        ? Boolean(
+            await tx.membership.findFirst({
+              where: {
+                userId: invitee.id,
+                workspace: organizationId
+                  ? {
+                      organizationId,
+                      pendingDeleteAt: null,
+                    }
+                  : { id: workspaceId },
+              },
+              select: { id: true },
+            }),
+          )
+        : false;
+      const orgWorkspaceIds = organizationId
+        ? (
+            await tx.workspace.findMany({
+              where: { organizationId, pendingDeleteAt: null },
+              select: { id: true },
+            })
+          ).map((row) => row.id)
+        : [workspaceId];
+      const alreadyPending = Boolean(
+        await tx.invite.findFirst({
+          where: {
+            workspaceId: { in: orgWorkspaceIds },
+            status: "PENDING",
+            expiresAt: { gt: new Date() },
+            OR: [
+              ...(targetUsername ? [{ targetUsername }] : []),
+              ...(targetEmail ? [{ targetEmail }] : []),
+            ],
+          },
+          select: { id: true },
+        }),
+      );
+      const alreadyReserved = alreadySeated || alreadyPending;
+      const seatGate = await assertCanAddMember(
+        workspaceId,
+        alreadyReserved ? Math.max(0, reservedCount - 1) : reservedCount,
+        tx,
+      );
       if (!seatGate.ok) {
         throw new Error(seatGate.error);
       }
@@ -197,7 +241,7 @@ export async function inviteMemberAction(
           expiresAt: new Date(Date.now() + 1000 * 60 * 60 * 24 * 14),
         },
       });
-      const reservedAfterCreate = reservedCount + 1;
+      const reservedAfterCreate = alreadyReserved ? reservedCount : reservedCount + 1;
       const seatsBeforeBump = seatGate.ent.seatQuantity;
       let bumpedBy = 0;
       let seatsAfterBump = seatsBeforeBump;
@@ -210,6 +254,7 @@ export async function inviteMemberAction(
         },
       });
       if (
+        !alreadyReserved &&
         billing &&
         (isPaidPlan(seatGate.ent.plan) ||
           seatsBeforeBump > SEAT_FREE_INCLUDED) &&
@@ -401,7 +446,7 @@ export async function acceptInviteAction(
             userId: user.id,
           },
         },
-        select: { id: true },
+        select: { id: true, role: true },
       });
       const orgMembership = await tx.membership.findFirst({
         where: {
@@ -461,6 +506,17 @@ export async function acceptInviteAction(
             mustSendApproval: defaultMustSendApproval(invite.role),
           },
         });
+      } else if (
+        invite.role === "ADMIN" ||
+        (invite.role === "EDITOR" && existingMembership.role === "MEMBER")
+      ) {
+        await tx.membership.update({
+          where: { id: existingMembership.id },
+          data: {
+            role: invite.role,
+            mustSendApproval: defaultMustSendApproval(invite.role),
+          },
+        });
       }
       await tx.invite.update({
         where: { id: invite.id },
@@ -481,10 +537,17 @@ export async function acceptInviteAction(
       select: { compAllPlans: true, stripeSubscriptionId: true, seatQuantity: true },
     });
     if (billing && !billing.compAllPlans && billing.stripeSubscriptionId) {
-      const { reconcileSubscriptionSeatsToDb } = await import(
-        "@/lib/billing-sync"
-      );
+      const { reconcileSubscriptionSeatsToDb, compensateInviteBump } =
+        await import("@/lib/billing-sync");
       try {
+        const { getWorkspaceEntitlements, countOrgPendingInvites } =
+          await import("@/lib/entitlements");
+        const ent = await getWorkspaceEntitlements(invite.workspaceId);
+        const pending = await countOrgPendingInvites(invite.workspaceId);
+        const occupied = ent.memberCount + pending;
+        if (billing.seatQuantity > Math.max(occupied, 5)) {
+          await compensateInviteBump(invite.id);
+        }
         await reconcileSubscriptionSeatsToDb(billingWorkspaceId);
       } catch (syncErr) {
         const { enqueueSeatSyncRetry } = await import("@/lib/billing-sync");

@@ -439,8 +439,8 @@ describe(
       });
       assert.equal(rows.length, 1);
       assert.equal(rows[0]?.id, before.id);
-      assert.equal(rows[0]?.role, before.role);
-      assert.equal(rows[0]?.mustSendApproval, before.mustSendApproval);
+      assert.equal(rows[0]?.role, "EDITOR");
+      assert.equal(rows[0]?.mustSendApproval, defaultMustSendApproval("EDITOR"));
     });
   },
 );

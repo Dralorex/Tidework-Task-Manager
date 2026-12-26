@@ -6,18 +6,18 @@ import { markRoleActivitySeenAction } from "@/app/actions/roles";
 /** Marks role activity as seen when the user opens a matching folder. */
 export function MarkRoleActivitySeen({
   workspaceId,
-  roleIds,
+  folderId,
 }: {
   workspaceId: string;
-  roleIds: string[];
+  folderId: string;
 }) {
   useEffect(() => {
-    if (roleIds.length === 0) return;
+    if (!folderId) return;
     const fd = new FormData();
     fd.set("workspaceId", workspaceId);
-    for (const id of roleIds) fd.append("roleId", id);
+    fd.set("folderId", folderId);
     void markRoleActivitySeenAction(null, fd);
-  }, [workspaceId, roleIds.join(",")]);
+  }, [workspaceId, folderId]);
 
   return null;
 }

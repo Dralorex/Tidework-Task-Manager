@@ -118,6 +118,13 @@ export async function assertFolderPermission(opts: {
     return { ok: false, error: "Folder not found." };
   }
   if (
+    !canAccessFolder(opts.folderId, access.byId, access.userRoleIds, {
+      membershipRole: access.membershipRole,
+    })
+  ) {
+    return { ok: false, error: "Folder not found." };
+  }
+  if (
     !canFolderPermission(
       opts.folderId,
       access.byId,
@@ -133,7 +140,7 @@ export async function assertFolderPermission(opts: {
           ? "You can’t review tasks in this folder."
           : opts.permission === "admin"
             ? "You can’t manage this folder."
-            : "You don’t have access to this folder.";
+            : "Folder not found.";
     return { ok: false, error };
   }
   return { ok: true };

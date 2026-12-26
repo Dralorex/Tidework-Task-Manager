@@ -328,7 +328,7 @@ describe("folder role permissions", () => {
         userId: "viewer",
         createdById: "viewer",
       }),
-      true,
+      false,
     );
     assert.deepEqual(localGrantForRole(openView, designer), {
       canView: true,
@@ -424,5 +424,60 @@ describe("folder role permissions", () => {
     const claim = read("src/app/actions/tasks.ts");
     assert.match(claim, /"claim"/);
     assert.match(claim, /"review"/);
+  });
+
+  it("keeps role ids, grants, and hidden folder ids out of non-manager payloads", () => {
+    const workspace = read("src/app/app/w/[workspaceId]/page.tsx");
+    assert.match(workspace, /workspaceRoles: canManageRoles \? roleOptions : \[\]/);
+    assert.match(workspace, /requiredRoleIds: canManageRoles \? \(row\?\.requiredRoleIds \?\? \[\]\) : \[\]/);
+    assert.match(workspace, /canManageRoles\s*\n\s*\? \(row\?\.hideFromUnauthorized \?\? false\)/);
+    assert.match(workspace, /folderId=\{currentFolder\.id\}/);
+    assert.doesNotMatch(workspace, /roleIds=\{markSeenRoleIds\}/);
+    assert.match(workspace, /seeHiddenFolders/);
+    assert.match(
+      workspace,
+      /const folders = seeHiddenFolders\s*\n\s*\? folderRecords\s*\n\s*: folderRecords\.filter/,
+    );
+  });
+
+  it("lets a child review and admin grant win under an open parent with no grants", () => {
+    const parent = folder({ id: "open-parent", name: "Open parent" });
+    const child = folder({
+      id: "review-child",
+      name: "Review child",
+      parentId: "open-parent",
+      hideFromUnauthorized: true,
+      grants: [
+        {
+          roleId: designer,
+          canView: true,
+          canClaim: true,
+          canReview: true,
+          canAdmin: true,
+        },
+      ],
+    });
+    const byId = new Map([
+      [parent.id, parent],
+      [child.id, child],
+    ]);
+    assert.equal(
+      canFolderPermission("review-child", byId, new Set([designer]), "review", {
+        membershipRole: "MEMBER",
+      }),
+      true,
+    );
+    assert.equal(
+      canFolderPermission("review-child", byId, new Set([designer]), "admin", {
+        membershipRole: "MEMBER",
+      }),
+      true,
+    );
+    assert.equal(
+      canFolderPermission("review-child", byId, new Set([designer]), "claim", {
+        membershipRole: "MEMBER",
+      }),
+      true,
+    );
   });
 });

@@ -196,6 +196,69 @@ export async function undoCompletedHistory(payload: string) {
   });
 }
 
+export async function canUndoCompletedBatch(opts: {
+  workspaceId: string;
+  payload: string;
+  kind: "completed_history" | "completed_tasks";
+  actor: CompletedActor;
+}) {
+  const membership = await prisma.membership.findUnique({
+    where: { id: opts.actor.membershipId },
+    select: { id: true, role: true, userId: true, workspaceId: true },
+  });
+  if (
+    !membership ||
+    membership.userId !== opts.actor.userId ||
+    membership.workspaceId !== opts.workspaceId
+  ) {
+    return false;
+  }
+  const actor = { ...opts.actor, role: membership.role };
+  if (opts.kind === "completed_tasks") {
+    const parsed = JSON.parse(opts.payload) as { taskIds?: string[] };
+    const ids = parsed.taskIds ?? [];
+    if (ids.length === 0) return false;
+    const tasks = await prisma.task.findMany({
+      where: { id: { in: ids }, workspaceId: opts.workspaceId },
+      select: { id: true, folderId: true, createdById: true },
+    });
+    if (tasks.length === 0) return false;
+    if (canManagePeople(actor.role)) return true;
+    const access = await loadMembershipFolderAccess({
+      workspaceId: opts.workspaceId,
+      membershipId: actor.membershipId,
+      membershipRole: actor.role,
+    });
+    return tasks.every((task) =>
+      canDeleteTask(task.folderId, access.byId, access.userRoleIds, {
+        membershipRole: actor.role,
+        userId: actor.userId,
+        createdById: task.createdById,
+      }),
+    );
+  }
+  const rows = JSON.parse(opts.payload) as HistoryRow[];
+  const taskIds = [...new Set(rows.map((row) => row.taskId))];
+  if (taskIds.length === 0) return false;
+  const tasks = await prisma.task.findMany({
+    where: { id: { in: taskIds }, workspaceId: opts.workspaceId },
+    select: { folderId: true, createdById: true },
+  });
+  if (canManagePeople(actor.role)) return true;
+  const access = await loadMembershipFolderAccess({
+    workspaceId: opts.workspaceId,
+    membershipId: actor.membershipId,
+    membershipRole: actor.role,
+  });
+  return tasks.every((task) =>
+    canDeleteTask(task.folderId, access.byId, access.userRoleIds, {
+      membershipRole: actor.role,
+      userId: actor.userId,
+      createdById: task.createdById,
+    }),
+  );
+}
+
 export async function undoCompletedTasks(payload: string) {
   const parsed = JSON.parse(payload) as { taskIds?: string[] };
   const ids = parsed.taskIds ?? [];

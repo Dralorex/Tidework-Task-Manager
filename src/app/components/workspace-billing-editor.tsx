@@ -256,7 +256,12 @@ export function WorkspaceBillingEditor({
         setCode("");
         setCodeJustApplied(true);
         setQuoteError(null);
-        router.refresh();
+        setCodeError(null);
+        try {
+          router.refresh();
+        } catch {
+          setNote("Saved. Reload if the page does not update.");
+        }
       } catch {
         setCodeError("Could not redeem that code. Try again.");
       } finally {
@@ -290,7 +295,10 @@ export function WorkspaceBillingEditor({
         <div className="flex flex-wrap gap-2">
           <input
             value={code}
-            onChange={(event) => setCode(event.target.value)}
+            onChange={(event) => {
+              setCode(event.target.value);
+              setCodeError(null);
+            }}
             placeholder="Enter a code"
             autoCapitalize="off"
             autoComplete="off"

@@ -102,9 +102,13 @@ async function requireVisibleTask(taskId: string) {
     membershipRole: membership.role,
     permission: "claim",
   });
+  const folder = await prisma.folder.findUnique({
+    where: { id: task.folderId },
+    select: { alwaysAccessible: true },
+  });
   const canDiscuss =
     canManagePeople(membership.role) ||
-    task.createdById === user.id ||
+    (task.createdById === user.id && !folder?.alwaysAccessible) ||
     canClaim.ok;
   return { ok: true as const, task, membership, canDiscuss };
 }

@@ -705,4 +705,401 @@ describe("secondary task edit paths", { skip: skipDb ? "Needs a local or test-na
     const stored = await prisma.task.findUniqueOrThrow({ where: { id: task.id } });
     assert.equal(stored.name, task.name);
   });
+
+  it("status flip between check and write does not land assign, claim, or complete", async () => {
+    const { claimTaskAction, completeTaskAction } = await import(
+      "../app/actions/tasks"
+    );
+    const assigned = await makeTask({
+      folderId: openFolderId,
+      createdById: claimMember.userId,
+    });
+    asActor(workspaceAdmin);
+    const original = prisma.task.updateMany.bind(prisma.task);
+    prisma.task.updateMany = (async (args: Parameters<typeof original>[0]) => {
+      await prisma.task.update({
+        where: { id: assigned.id },
+        data: { status: "CLAIMED", assigneeId: claimMember.userId },
+      });
+      return original(args);
+    }) as unknown as typeof prisma.task.updateMany;
+    try {
+      const result = await assignTaskAction(
+        null,
+        form({
+          workspaceId,
+          taskId: assigned.id,
+          assignTo: claimMember.userId,
+        }),
+      );
+      assert.equal(result.ok, false);
+    } finally {
+      prisma.task.updateMany = original;
+    }
+    const afterAssign = await prisma.task.findUniqueOrThrow({
+      where: { id: assigned.id },
+    });
+    assert.equal(afterAssign.status, "CLAIMED");
+
+    const claimable = await makeTask({
+      folderId: openFolderId,
+      createdById: claimMember.userId,
+    });
+    asActor(claimMember);
+    prisma.task.updateMany = (async (args: Parameters<typeof original>[0]) => {
+      await prisma.task.update({
+        where: { id: claimable.id },
+        data: { status: "DONE", completedAt: new Date() },
+      });
+      return original(args);
+    }) as unknown as typeof prisma.task.updateMany;
+    try {
+      const claimed = await claimTaskAction(
+        null,
+        form({ workspaceId, taskId: claimable.id }),
+      );
+      assert.equal(claimed.ok, false);
+    } finally {
+      prisma.task.updateMany = original;
+    }
+    const afterClaim = await prisma.task.findUniqueOrThrow({
+      where: { id: claimable.id },
+    });
+    assert.equal(afterClaim.status, "DONE");
+    assert.equal(afterClaim.assigneeId, null);
+
+    const completable = await makeTask({
+      folderId: openFolderId,
+      createdById: claimMember.userId,
+      assigneeId: claimMember.userId,
+      status: "CLAIMED",
+    });
+    prisma.task.updateMany = (async (args: Parameters<typeof original>[0]) => {
+      await prisma.task.update({
+        where: { id: completable.id },
+        data: { status: "DONE", completedAt: new Date() },
+      });
+      return original(args);
+    }) as unknown as typeof prisma.task.updateMany;
+    try {
+      const completed = await completeTaskAction(
+        null,
+        form({
+          workspaceId,
+          taskId: completable.id,
+          comment: "done",
+        }),
+      );
+      assert.equal(completed.ok, false);
+    } finally {
+      prisma.task.updateMany = original;
+    }
+    const afterComplete = await prisma.task.findUniqueOrThrow({
+      where: { id: completable.id },
+    });
+    assert.equal(afterComplete.status, "DONE");
+    assert.equal(afterComplete.completionComment, null);
+  });
+
+  it("double approve of a recurring task spawns one next occurrence", async () => {
+    const { reviewTaskAction } = await import("../app/actions/tasks");
+    const task = await prisma.task.create({
+      data: {
+        workspaceId,
+        folderId: openFolderId,
+        name: `${stamp}-recur-review`,
+        createdById: claimMember.userId,
+        assigneeId: claimMember.userId,
+        status: "IN_REVIEW",
+        completionComment: "ready",
+        recurrenceCadence: "daily",
+        recurrenceSpawnMode: "complete",
+        recurrenceWeekDays: "0,1,2,3,4,5,6",
+      },
+    });
+    await prisma.task.update({
+      where: { id: task.id },
+      data: { recurrenceSeriesId: task.id },
+    });
+    asActor(workspaceAdmin);
+    const [first, second] = await Promise.all([
+      reviewTaskAction(
+        null,
+        form({ workspaceId, taskId: task.id, decision: "approve" }),
+      ),
+      reviewTaskAction(
+        null,
+        form({ workspaceId, taskId: task.id, decision: "approve" }),
+      ),
+    ]);
+    assert.equal(first.ok || second.ok, true);
+    const spawned = await prisma.task.count({
+      where: {
+        workspaceId,
+        recurrenceSeriesId: task.id,
+        id: { not: task.id },
+        deletedAt: null,
+      },
+    });
+    assert.equal(spawned, 1);
+  });
+
+  it("status flip between check and write does not land delete, unclaim, review, checklist, tags, or calendar", async () => {
+    const {
+      deleteTaskAction,
+      unclaimTaskAction,
+      reviewTaskAction,
+      forceUnclaimTaskAction,
+      undoCompleteTaskAction,
+      reopenCompletedTaskAction,
+      removeTaskTagAction,
+    } = await import("../app/actions/tasks");
+
+    async function flipDuringWrite(taskId: string, run: () => Promise<{ ok: boolean }>) {
+      const original = prisma.$transaction.bind(prisma);
+      const originalUpdate = prisma.task.updateMany.bind(prisma.task);
+      prisma.task.updateMany = (async (args: Parameters<typeof originalUpdate>[0]) => {
+        await prisma.task.update({
+          where: { id: taskId },
+          data: { status: "DONE", completedAt: new Date() },
+        });
+        return originalUpdate(args);
+      }) as unknown as typeof prisma.task.updateMany;
+      prisma.$transaction = (async (fn: unknown, opts?: unknown) => {
+        await prisma.task.update({
+          where: { id: taskId },
+          data: { status: "DONE", completedAt: new Date() },
+        });
+        return original(fn as never, opts as never);
+      }) as unknown as typeof prisma.$transaction;
+      try {
+        return await run();
+      } finally {
+        prisma.task.updateMany = originalUpdate;
+        prisma.$transaction = original;
+      }
+    }
+
+    asActor(claimMember);
+    const deletable = await makeTask({
+      folderId: openFolderId,
+      createdById: claimMember.userId,
+    });
+    const deleted = await flipDuringWrite(deletable.id, () =>
+      deleteTaskAction(null, form({ workspaceId, taskId: deletable.id })),
+    );
+    assert.equal(deleted.ok, false);
+    assert.equal(
+      (await prisma.task.findUniqueOrThrow({ where: { id: deletable.id } })).deletedAt,
+      null,
+    );
+
+    const claimed = await makeTask({
+      folderId: openFolderId,
+      createdById: claimMember.userId,
+      assigneeId: claimMember.userId,
+      status: "CLAIMED",
+    });
+    const unclaimed = await flipDuringWrite(claimed.id, () =>
+      unclaimTaskAction(null, form({ workspaceId, taskId: claimed.id })),
+    );
+    assert.equal(unclaimed.ok, false);
+    assert.equal(
+      (await prisma.task.findUniqueOrThrow({ where: { id: claimed.id } })).assigneeId,
+      claimMember.userId,
+    );
+
+    asActor(workspaceAdmin);
+    const reviewable = await makeTask({
+      folderId: openFolderId,
+      createdById: claimMember.userId,
+      assigneeId: claimMember.userId,
+      status: "IN_REVIEW",
+    });
+    await prisma.task.update({
+      where: { id: reviewable.id },
+      data: { completionComment: "ready" },
+    });
+    const reviewed = await flipDuringWrite(reviewable.id, () =>
+      reviewTaskAction(
+        null,
+        form({ workspaceId, taskId: reviewable.id, decision: "approve" }),
+      ),
+    );
+    assert.equal(reviewed.ok, false);
+
+    const forced = await makeTask({
+      folderId: openFolderId,
+      createdById: claimMember.userId,
+      assigneeId: claimMember.userId,
+      status: "CLAIMED",
+    });
+    const forceUnclaimed = await flipDuringWrite(forced.id, () =>
+      forceUnclaimTaskAction(null, form({ workspaceId, taskId: forced.id })),
+    );
+    assert.equal(forceUnclaimed.ok, false);
+
+    const completed = await prisma.task.create({
+      data: {
+        workspaceId,
+        folderId: openFolderId,
+        name: `${stamp}-undo-race`,
+        createdById: claimMember.userId,
+        status: "DONE",
+        completedAt: new Date(),
+        completedById: claimMember.userId,
+        completedFromStatus: "CLAIMED",
+        assigneeId: claimMember.userId,
+      },
+    });
+    const originalUpdate = prisma.task.updateMany.bind(prisma.task);
+    prisma.task.updateMany = (async (args: Parameters<typeof originalUpdate>[0]) => {
+      await prisma.task.update({
+        where: { id: completed.id },
+        data: { status: "CLAIMED", completedAt: null },
+      });
+      return originalUpdate(args);
+    }) as unknown as typeof prisma.task.updateMany;
+    try {
+      asActor(workspaceAdmin);
+      const undone = await undoCompleteTaskAction(
+        null,
+        form({ workspaceId, taskId: completed.id }),
+      );
+      assert.equal(undone.ok, false);
+    } finally {
+      prisma.task.updateMany = originalUpdate;
+    }
+
+    const reopenable = await prisma.task.create({
+      data: {
+        workspaceId,
+        folderId: openFolderId,
+        name: `${stamp}-reopen-race`,
+        createdById: claimMember.userId,
+        status: "DONE",
+        completedAt: new Date(),
+      },
+    });
+    prisma.task.updateMany = (async (args: Parameters<typeof originalUpdate>[0]) => {
+      await prisma.task.update({
+        where: { id: reopenable.id },
+        data: { status: "CLAIMED", completedAt: null },
+      });
+      return originalUpdate(args);
+    }) as unknown as typeof prisma.task.updateMany;
+    try {
+      const reopened = await reopenCompletedTaskAction(
+        null,
+        form({ workspaceId, taskId: reopenable.id }),
+      );
+      assert.equal(reopened.ok, false);
+    } finally {
+      prisma.task.updateMany = originalUpdate;
+    }
+
+    asActor(claimMember);
+    const checklistTask = await makeTask({
+      folderId: openFolderId,
+      createdById: claimMember.userId,
+    });
+    const checklist = await flipDuringWrite(checklistTask.id, () =>
+      addChecklistItemAction(
+        null,
+        form({ workspaceId, taskId: checklistTask.id, label: "raced" }),
+      ),
+    );
+    assert.equal(checklist.ok, false);
+    assert.equal(
+      await prisma.taskChecklistItem.count({ where: { taskId: checklistTask.id } }),
+      0,
+    );
+
+    const tagTask = await makeTask({
+      folderId: openFolderId,
+      createdById: claimMember.userId,
+    });
+    const tagged = await flipDuringWrite(tagTask.id, () =>
+      addPublicTagAction(
+        null,
+        form({ workspaceId, taskId: tagTask.id, name: `${stamp}-race-tag` }),
+      ),
+    );
+    assert.equal(tagged.ok, false);
+    assert.equal(await prisma.taskTag.count({ where: { taskId: tagTask.id } }), 0);
+
+    const taggedRemove = await makeTask({
+      folderId: openFolderId,
+      createdById: claimMember.userId,
+    });
+    const tag = await prisma.tag.create({
+      data: {
+        workspaceId,
+        name: `${stamp}-race-remove`,
+        isPublic: true,
+        creatorId: claimMember.userId,
+      },
+    });
+    await prisma.taskTag.create({
+      data: { taskId: taggedRemove.id, tagId: tag.id },
+    });
+    const removed = await flipDuringWrite(taggedRemove.id, () =>
+      removeTaskTagAction(
+        null,
+        form({ workspaceId, taskId: taggedRemove.id, tagId: tag.id }),
+      ),
+    );
+    assert.equal(removed.ok, false);
+    assert.equal(
+      await prisma.taskTag.count({
+        where: { taskId: taggedRemove.id, tagId: tag.id },
+      }),
+      1,
+    );
+
+    const calendarTask = await makeTask({
+      folderId: openFolderId,
+      createdById: claimMember.userId,
+    });
+    const moved = await flipDuringWrite(calendarTask.id, () =>
+      moveCalendarItemAction("task", calendarTask.id, "2026-12-28"),
+    );
+    assert.equal(moved.ok, false);
+  });
+
+  it("membership revoke between check and write does not land the mutation", async () => {
+    const task = await makeTask({
+      folderId: openFolderId,
+      createdById: claimMember.userId,
+    });
+    asActor(claimMember);
+    const membership = await prisma.membership.findFirstOrThrow({
+      where: { workspaceId, userId: claimMember.userId },
+    });
+    const original = prisma.task.updateMany.bind(prisma.task);
+    prisma.task.updateMany = (async (args: Parameters<typeof original>[0]) => {
+      await prisma.membership.update({
+        where: { id: membership.id },
+        data: { role: "EDITOR" },
+      });
+      return original(args);
+    }) as unknown as typeof prisma.task.updateMany;
+    try {
+      const edited = await updateTaskAction(
+        null,
+        form({
+          workspaceId,
+          taskId: task.id,
+          name: "revoked-member",
+          description: "",
+          priority: "MEDIUM",
+        }),
+      );
+      assert.equal(edited.ok, false);
+    } finally {
+      prisma.task.updateMany = original;
+    }
+    const stored = await prisma.task.findUniqueOrThrow({ where: { id: task.id } });
+    assert.equal(stored.name, task.name);
+  });
 });

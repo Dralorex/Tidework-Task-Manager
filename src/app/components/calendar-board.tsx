@@ -216,6 +216,8 @@ function EventForm({
   );
   const [pending, setPending] = useState(false);
   const submitLock = useRef(false);
+  const [locked, setLocked] = useState(false);
+  const [savedNote, setSavedNote] = useState<string | null>(null);
   const [state, setState] = useState<ActionResult | null>(null);
   const overnight =
     !allDay &&
@@ -224,7 +226,7 @@ function EventForm({
 
   async function onSubmit(formEvent: React.FormEvent<HTMLFormElement>) {
     formEvent.preventDefault();
-    if (submitLock.current || pending) return;
+    if (submitLock.current || pending || locked) return;
     submitLock.current = true;
     const formData = new FormData(formEvent.currentTarget);
     if (editsWholeSeries) {
@@ -238,6 +240,8 @@ function EventForm({
       }
     }
     setPending(true);
+    setSavedNote(null);
+    let hold = false;
     try {
       const result = await action(null, formData);
       setState(result);
@@ -253,14 +257,24 @@ function EventForm({
         setRecurrenceCadence("");
         setRecurrenceUntil("");
       }
-      onSaved?.();
-      router.refresh();
+      try {
+        onSaved?.();
+        router.refresh();
+      } catch {
+        hold = true;
+        setLocked(true);
+        setPending(false);
+        setSavedNote("Saved. Reload if the page does not update.");
+        return;
+      }
     } catch (error) {
       if (isNextRedirectError(error)) throw error;
       setState({ ok: false, error: "Something went wrong. Try again." });
     } finally {
-      submitLock.current = false;
-      setPending(false);
+      if (!hold) {
+        submitLock.current = false;
+        setPending(false);
+      }
     }
   }
 
@@ -389,10 +403,13 @@ function EventForm({
       {state && !state.ok ? (
         <p className="text-sm text-[#9b2f22] sm:col-span-2">{state.error}</p>
       ) : null}
+      {savedNote ? (
+        <p className="text-sm text-[#0A3D45]/75 sm:col-span-2">{savedNote}</p>
+      ) : null}
       <div className="sm:col-span-2">
         <button
           type="submit"
-          disabled={pending}
+          disabled={pending || locked}
           className="tide-btn-secondary text-sm disabled:opacity-60"
         >
           {pending ? "Working…" : event ? "Save changes" : "Add event"}

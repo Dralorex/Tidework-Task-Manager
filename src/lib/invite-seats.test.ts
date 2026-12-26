@@ -58,7 +58,7 @@ describe("invite seat warning", () => {
     assert.match(workspaces, /status: "PENDING"/);
     assert.match(
       workspaces,
-      /assertCanAddMember\(workspaceId, reservedCount, tx\)/,
+      /assertCanAddMember\(\s*workspaceId,\s*alreadyReserved \? Math\.max\(0, reservedCount - 1\) : reservedCount,\s*tx,?\s*\)/,
     );
     assert.match(
       workspaces,

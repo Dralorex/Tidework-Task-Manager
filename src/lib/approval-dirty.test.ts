@@ -52,4 +52,24 @@ describe("approval dirty absorb", () => {
     const current = new Set<string>();
     assert.equal(dirtyAgainst(current, baseline, ["a"]).size, 0);
   });
+
+  it("same-member concurrent last write is the saved flag", () => {
+    const first = [
+      { userId: "a", membershipId: "ma", mustSendApproval: true },
+    ];
+    const second = [
+      { userId: "a", membershipId: "ma", mustSendApproval: false },
+    ];
+    const absorbed = absorbServerMembers({
+      current: selectedFromMembers(first),
+      previousBaseline: selectedFromMembers(first),
+      members: second,
+      previousMembers: first,
+    });
+    assert.equal(absorbed.nextSelected.has("a"), false);
+    assert.equal(
+      dirtyAgainst(absorbed.nextSelected, absorbed.nextServer, ["a"]).size,
+      0,
+    );
+  });
 });

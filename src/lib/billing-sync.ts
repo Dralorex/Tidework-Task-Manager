@@ -53,15 +53,24 @@ async function ensureProduct(
   );
   if (found) {
     if (productTaxCode(found) !== taxCode) {
-      await stripe.products.update(found.id, { tax_code: taxCode });
+      await fenceCurrentSeatOp();
+      await stripe.products.update(
+        found.id,
+        { tax_code: taxCode },
+        { idempotencyKey: seatIdempotency(`product-tax:${found.id}:${taxCode}`) },
+      );
     }
     return found.id;
   }
-  const created = await stripe.products.create({
-    name,
-    metadata,
-    tax_code: taxCode,
-  });
+  await fenceCurrentSeatOp();
+  const created = await stripe.products.create(
+    {
+      name,
+      metadata,
+      tax_code: taxCode,
+    },
+    { idempotencyKey: seatIdempotency(`product:${metadata.rowgonKey ?? name}`) },
+  );
   return created.id;
 }
 
@@ -162,6 +171,7 @@ export async function createCheckoutSubscription(opts: {
   };
   if (opts.collectVatId) customerUpdate.name = "auto";
 
+  await fenceCurrentSeatOp(opts.workspaceId);
   return stripe.checkout.sessions.create({
     mode: "subscription",
     customer: opts.customerId,
@@ -197,6 +207,10 @@ export async function createCheckoutSubscription(opts: {
     // A 100% code makes the first invoice $0. Still collect a card for when it ends.
     payment_method_collection: "always",
     ...(opts.couponId ? { discounts: [{ coupon: opts.couponId }] } : {}),
+  }, {
+    idempotencyKey: seatIdempotency(
+      `checkout:${opts.workspaceId}:${opts.plan}:${seats}:${opts.interval}:${taxUse}:${opts.skipTax ? "skip" : "tax"}:${opts.couponId ?? "none"}`,
+    ),
   });
 }
 
@@ -412,6 +426,23 @@ const seatOperationStore = new AsyncLocalStorage<{
   leaseOperationId: string;
   fence: number;
 }>();
+
+function currentSeatOp() {
+  return seatOperationStore.getStore();
+}
+
+async function fenceCurrentSeatOp(workspaceId?: string) {
+  const store = currentSeatOp();
+  if (!store) return;
+  const id = workspaceId ?? store.billingWorkspaceId;
+  await assertSeatFence(id, store.fence);
+  await renewSeatLease(id, store.leaseOperationId, store.fence);
+}
+
+function seatIdempotency(suffix: string) {
+  const op = currentSeatOp()?.operationId ?? crypto.randomUUID();
+  return `seats:${op}:${suffix}`;
+}
 
 async function withBillingSeatLock<T>(
   billingWorkspaceId: string,
@@ -804,6 +835,15 @@ async function syncStripeSeatsFromBilling(opts: {
       existingSeatItemId = null;
     }
   }
+  existingSeatItemId = await adoptLiveSeatItem({
+    stripe,
+    subscriptionId: opts.billing.stripeSubscriptionId,
+    seatProductId,
+    storedId: existingSeatItemId,
+    billingWorkspaceId: opts.billingWorkspaceId,
+    fence: opts.fence,
+    baseItemId: latest.stripeBaseItemId,
+  });
 
   let priceId: string | null = null;
   let previousPriceId: string | null = null;
@@ -969,7 +1009,12 @@ async function syncStripeSeatsFromBilling(opts: {
       }
     }
     if (!stillUsed) {
-      await stripe.prices.update(previousPriceId, { active: false });
+      await fenceCurrentSeatOp(opts.billingWorkspaceId);
+      await stripe.prices.update(
+        previousPriceId,
+        { active: false },
+        { idempotencyKey: `${idempotencyKey}:archive:${previousPriceId}` },
+      );
     }
   }
 
@@ -1014,6 +1059,9 @@ async function runSeatSync(
     where: { workspaceId: billingWorkspaceId },
   });
   if (!preview) throw new Error("Workspace billing is missing.");
+  if (!preview.stripeSubscriptionId && preview.plan === "FREE") {
+    return;
+  }
   const seats = Math.max(seatsFor(preview), 5);
   if (preview.compAllPlans) {
     if (writeSeatQuantity) {
@@ -1168,20 +1216,12 @@ export async function compensateInviteBump(inviteId: string) {
 
 /** Compensation helper: drop only this invite's bump, then reconcile Stripe to DB. */
 export async function decrementSeatBumpAndReconcile(
-  workspaceId: string,
-  bumpedBy: number,
+  _workspaceId: string,
+  _bumpedBy: number,
+  bumpId?: string,
 ) {
-  const { billingWorkspaceId } = await resolveBillingWorkspaceId(workspaceId);
-  const bump = await prisma.seatBump.findFirst({
-    where: {
-      workspaceId: billingWorkspaceId,
-      amount: bumpedBy,
-      compensatedAt: null,
-    },
-    orderBy: { createdAt: "desc" },
-  });
-  if (!bump) return;
-  await compensateSeatBump(bump.id);
+  if (!bumpId) return;
+  await compensateSeatBump(bumpId);
 }
 
 export async function enqueueSeatSyncRetry(workspaceId: string, error: unknown) {
@@ -1270,14 +1310,19 @@ export async function handleCheckoutCompleted(session: Stripe.Checkout.Session) 
   let subscription = await stripe.subscriptions.retrieve(subId);
   // Ensure metadata from session if Stripe didn't copy it.
   if (!subscription.metadata?.workspaceId && session.metadata?.workspaceId) {
-    subscription = await stripe.subscriptions.update(subId, {
-      metadata: {
-        workspaceId: session.metadata.workspaceId,
-        plan: session.metadata.plan ?? "",
-        seats: session.metadata.seats ?? "5",
-        interval: session.metadata.interval ?? "MONTHLY",
+    await fenceCurrentSeatOp(session.metadata.workspaceId);
+    subscription = await stripe.subscriptions.update(
+      subId,
+      {
+        metadata: {
+          workspaceId: session.metadata.workspaceId,
+          plan: session.metadata.plan ?? "",
+          seats: session.metadata.seats ?? "5",
+          interval: session.metadata.interval ?? "MONTHLY",
+        },
       },
-    });
+      { idempotencyKey: seatIdempotency(`checkout-meta:${subId}`) },
+    );
   }
   await turnTaxOnForLaterInvoices(stripe, subId);
   subscription = await stripe.subscriptions.retrieve(subId);
@@ -1291,9 +1336,12 @@ export async function handleCheckoutCompleted(session: Stripe.Checkout.Session) 
 /** A 100% code skips tax on the $0 card page. Later invoices still need it. */
 async function turnTaxOnForLaterInvoices(stripe: Stripe, subscriptionId: string) {
   try {
-    await stripe.subscriptions.update(subscriptionId, {
-      automatic_tax: { enabled: true },
-    });
+    await fenceCurrentSeatOp();
+    await stripe.subscriptions.update(
+      subscriptionId,
+      { automatic_tax: { enabled: true } },
+      { idempotencyKey: seatIdempotency(`tax-on:${subscriptionId}`) },
+    );
   } catch (err) {
     console.error("[billing:tax-on]", err);
   }
@@ -1409,7 +1457,10 @@ async function cancelOtherWorkspaceSubscriptions(
     if (sub.id === keepSubscriptionId) continue;
     if (sub.metadata?.workspaceId !== workspaceId) continue;
     if (sub.status === "canceled" || sub.status === "incomplete_expired") continue;
-    await stripe.subscriptions.cancel(sub.id);
+    await fenceCurrentSeatOp(workspaceId);
+    await stripe.subscriptions.cancel(sub.id, undefined, {
+      idempotencyKey: seatIdempotency(`cancel-other:${sub.id}`),
+    });
   }
 }
 
@@ -1431,14 +1482,75 @@ async function priceForAmount(
       price.recurring?.interval === stripeInterval(interval),
   );
   if (existing) return existing;
-  return stripe.prices.create({
-    currency: "usd",
-    unit_amount: Math.max(cents, 0),
-    recurring: { interval: stripeInterval(interval) },
-    product: productId,
-    tax_behavior: "exclusive",
-    metadata,
+  await fenceCurrentSeatOp();
+  return stripe.prices.create(
+    {
+      currency: "usd",
+      unit_amount: Math.max(cents, 0),
+      recurring: { interval: stripeInterval(interval) },
+      product: productId,
+      tax_behavior: "exclusive",
+      metadata,
+    },
+    {
+      idempotencyKey: seatIdempotency(
+        `price:${productId}:${Math.max(cents, 0)}:${interval}`,
+      ),
+    },
+  );
+}
+
+async function adoptLiveSeatItem(opts: {
+  stripe: Stripe;
+  subscriptionId: string;
+  seatProductId: string;
+  storedId: string | null;
+  billingWorkspaceId: string;
+  fence: number;
+  baseItemId?: string | null;
+}) {
+  const listed = await opts.stripe.subscriptionItems.list({
+    subscription: opts.subscriptionId,
+    limit: 100,
   });
+  const seatItems: string[] = [];
+  for (const item of listed.data) {
+    if (opts.baseItemId && item.id === opts.baseItemId) continue;
+    const priceId = typeof item.price === "string" ? item.price : item.price?.id;
+    if (!priceId) continue;
+    const price = await opts.stripe.prices.retrieve(priceId);
+    const product =
+      typeof price.product === "string" ? price.product : price.product?.id;
+    if (
+      product === opts.seatProductId ||
+      Boolean(price.metadata?.seats) ||
+      (!opts.storedId && item.id !== opts.baseItemId)
+    ) {
+      seatItems.push(item.id);
+    }
+  }
+  const storedLive =
+    opts.storedId && listed.data.some((item) => item.id === opts.storedId)
+      ? opts.storedId
+      : null;
+  const keep = storedLive ?? seatItems[0] ?? null;
+  if (!keep) return null;
+  for (const extraId of seatItems) {
+    if (extraId === keep) continue;
+    await assertSeatFence(opts.billingWorkspaceId, opts.fence);
+    await fenceCurrentSeatOp(opts.billingWorkspaceId);
+    await opts.stripe.subscriptionItems.del(
+      extraId,
+      { proration_behavior: "none" },
+      { idempotencyKey: seatIdempotency(`dedupe:${extraId}`) },
+    );
+  }
+  if (keep !== opts.storedId) {
+    await writeBillingIfFence(opts.billingWorkspaceId, opts.fence, {
+      stripeSeatItemId: keep,
+    });
+  }
+  return keep;
 }
 
 /** Edit the workspace's one subscription. Decreases wait until period end. */
@@ -1469,19 +1581,30 @@ async function retargetFreeSeatProduct(
     seats: String(billing.seatQuantity),
     taxUse,
   });
-  await stripe.subscriptionItems.update(itemId, {
-    price: price.id,
-    proration_behavior: "none",
-  });
-  await stripe.subscriptions.update(billing.stripeSubscriptionId, {
-    metadata: {
-      workspaceId: billing.workspaceId,
-      plan: "FREE",
-      seats: String(billing.seatQuantity),
-      interval,
-      taxUse,
+  await fenceCurrentSeatOp(billing.workspaceId);
+  await stripe.subscriptionItems.update(
+    itemId,
+    {
+      price: price.id,
+      quantity: 1,
+      proration_behavior: "none",
     },
-  });
+    { idempotencyKey: seatIdempotency(`free-retarget:${itemId}`) },
+  );
+  await fenceCurrentSeatOp(billing.workspaceId);
+  await stripe.subscriptions.update(
+    billing.stripeSubscriptionId,
+    {
+      metadata: {
+        workspaceId: billing.workspaceId,
+        plan: "FREE",
+        seats: String(billing.seatQuantity),
+        interval,
+        taxUse,
+      },
+    },
+    { idempotencyKey: seatIdempotency(`free-meta:${billing.workspaceId}`) },
+  );
 }
 
 /** Edit the workspace's one subscription. Decreases wait until period end. */
@@ -1561,10 +1684,16 @@ async function applySubscriptionChangeLocked(opts: {
       { workspaceId: opts.workspaceId, plan: activePlan },
     );
     if (billing.stripeBaseItemId) {
-      await stripe.subscriptionItems.update(billing.stripeBaseItemId, {
-        price: basePrice.id,
-        proration_behavior: "create_prorations",
-      });
+      await fenceCurrentSeatOp(opts.workspaceId);
+      await stripe.subscriptionItems.update(
+        billing.stripeBaseItemId,
+        {
+          price: basePrice.id,
+          quantity: 1,
+          proration_behavior: "create_prorations",
+        },
+        { idempotencyKey: seatIdempotency("plan-base") },
+      );
     }
 
     const seatCents =
@@ -1589,72 +1718,81 @@ async function applySubscriptionChangeLocked(opts: {
           stripeBaseItemId: true,
         },
       });
-      const liveSeatItemId = latestSeat ? seatItemId(latestSeat) : currentSeatItemId;
-      const operationId =
-        seatOperationStore.getStore()?.operationId ?? crypto.randomUUID();
+      const fence = currentSeatOp()?.fence;
+      let liveSeatItemId = latestSeat ? seatItemId(latestSeat) : currentSeatItemId;
+      if (fence != null) {
+        liveSeatItemId = await adoptLiveSeatItem({
+          stripe,
+          subscriptionId: billing.stripeSubscriptionId,
+          seatProductId,
+          storedId: liveSeatItemId,
+          billingWorkspaceId: opts.workspaceId,
+          fence,
+          baseItemId: latestSeat?.stripeBaseItemId ?? billing.stripeBaseItemId,
+        });
+      }
       if (liveSeatItemId) {
+        await fenceCurrentSeatOp(opts.workspaceId);
         await stripe.subscriptionItems.update(
           liveSeatItemId,
           {
             price: seatPrice.id,
+            quantity: 1,
             proration_behavior: "create_prorations",
           },
-          { idempotencyKey: `seats:${operationId}:update` },
+          { idempotencyKey: seatIdempotency("update") },
         );
         currentSeatItemId = liveSeatItemId;
       } else {
-        const again = await prisma.workspaceBilling.findUnique({
-          where: { workspaceId: opts.workspaceId },
-          select: {
-            plan: true,
-            stripeSeatItemId: true,
-            stripeBaseItemId: true,
+        await fenceCurrentSeatOp(opts.workspaceId);
+        const item = await stripe.subscriptionItems.create(
+          {
+            subscription: billing.stripeSubscriptionId,
+            price: seatPrice.id,
+            quantity: 1,
+            proration_behavior: "create_prorations",
           },
-        });
-        const stillAbsent = again ? seatItemId(again) : null;
-        if (stillAbsent) {
-          await stripe.subscriptionItems.update(
-            stillAbsent,
-            {
-              price: seatPrice.id,
-              proration_behavior: "create_prorations",
-            },
-            { idempotencyKey: `seats:${operationId}:update` },
-          );
-          currentSeatItemId = stillAbsent;
-        } else {
-          const item = await stripe.subscriptionItems.create(
-            {
-              subscription: billing.stripeSubscriptionId,
-              price: seatPrice.id,
-              quantity: 1,
-              proration_behavior: "create_prorations",
-            },
-            { idempotencyKey: `seats:${operationId}:create` },
-          );
-          currentSeatItemId = item.id;
-        }
+          { idempotencyKey: seatIdempotency("create") },
+        );
+        currentSeatItemId = item.id;
       }
     }
 
-    await stripe.subscriptions.update(billing.stripeSubscriptionId, {
-      metadata: {
-        workspaceId: opts.workspaceId,
-        plan: activePlan,
-        seats: String(activeSeats),
-        interval,
-        taxUse,
+    await fenceCurrentSeatOp(opts.workspaceId);
+    await stripe.subscriptions.update(
+      billing.stripeSubscriptionId,
+      {
+        metadata: {
+          workspaceId: opts.workspaceId,
+          plan: activePlan,
+          seats: String(activeSeats),
+          interval,
+          taxUse,
+        },
       },
-    });
+      { idempotencyKey: seatIdempotency("plan-meta") },
+    );
 
-    await prisma.workspaceBilling.update({
-      where: { workspaceId: opts.workspaceId },
-      data: {
-        plan: activePlan,
+    const fence = currentSeatOp()?.fence;
+    if (fence != null) {
+      await writeBillingIfFence(opts.workspaceId, fence, {
         seatQuantity: activeSeats,
         stripeSeatItemId: currentSeatItemId,
-      },
-    });
+      });
+      await prisma.workspaceBilling.update({
+        where: { workspaceId: opts.workspaceId },
+        data: { plan: activePlan },
+      });
+    } else {
+      await prisma.workspaceBilling.update({
+        where: { workspaceId: opts.workspaceId },
+        data: {
+          plan: activePlan,
+          seatQuantity: activeSeats,
+          stripeSeatItemId: currentSeatItemId,
+        },
+      });
+    }
   } else if (opts.taxUseChanged) {
     // Same plan and seats. Move the current items onto the personal or
     // business product without a charge today. The next invoice uses it.
@@ -1667,10 +1805,16 @@ async function applySubscriptionChangeLocked(opts: {
       { workspaceId: opts.workspaceId, plan: activePlan, taxUse },
     );
     if (billing.stripeBaseItemId) {
-      await stripe.subscriptionItems.update(billing.stripeBaseItemId, {
-        price: basePrice.id,
-        proration_behavior: "none",
-      });
+      await fenceCurrentSeatOp(opts.workspaceId);
+      await stripe.subscriptionItems.update(
+        billing.stripeBaseItemId,
+        {
+          price: basePrice.id,
+          quantity: 1,
+          proration_behavior: "none",
+        },
+        { idempotencyKey: seatIdempotency("tax-base") },
+      );
     }
 
     const seatCents =
@@ -1690,21 +1834,32 @@ async function applySubscriptionChangeLocked(opts: {
           taxUse,
         },
       );
-      await stripe.subscriptionItems.update(billing.stripeSeatItemId, {
-        price: seatPrice.id,
-        proration_behavior: "none",
-      });
+      await fenceCurrentSeatOp(opts.workspaceId);
+      await stripe.subscriptionItems.update(
+        billing.stripeSeatItemId,
+        {
+          price: seatPrice.id,
+          quantity: 1,
+          proration_behavior: "none",
+        },
+        { idempotencyKey: seatIdempotency("tax-seat") },
+      );
     }
 
-    await stripe.subscriptions.update(billing.stripeSubscriptionId, {
-      metadata: {
-        workspaceId: opts.workspaceId,
-        plan: activePlan,
-        seats: String(activeSeats),
-        interval,
-        taxUse,
+    await fenceCurrentSeatOp(opts.workspaceId);
+    await stripe.subscriptions.update(
+      billing.stripeSubscriptionId,
+      {
+        metadata: {
+          workspaceId: opts.workspaceId,
+          plan: activePlan,
+          seats: String(activeSeats),
+          interval,
+          taxUse,
+        },
       },
-    });
+      { idempotencyKey: seatIdempotency("tax-meta") },
+    );
   }
 
   const pending =
@@ -1766,13 +1921,8 @@ export async function applyDueBillingChanges() {
         ? fresh.pendingPlan
         : fresh.plan;
     const entitlements = await getWorkspaceEntitlements(fresh.workspaceId);
-    const pendingInvites = await prisma.invite.count({
-      where: {
-        workspaceId: fresh.workspaceId,
-        status: "PENDING",
-        expiresAt: { gt: new Date() },
-      },
-    });
+    const { countOrgPendingInvites } = await import("@/lib/entitlements");
+    const pendingInvites = await countOrgPendingInvites(fresh.workspaceId);
     const occupied = entitlements.memberCount + pendingInvites;
     const pendingTarget = fresh.pendingSeatQuantity ?? fresh.seatQuantity;
     let nextSeats = Math.max(pendingTarget, occupied, 5);
@@ -1811,10 +1961,12 @@ export async function applyDueBillingChanges() {
           const leaseId = seatOperationStore.getStore()?.leaseOperationId;
           if (leaseId) await renewSeatLease(fresh.workspaceId, leaseId, fence);
         }
+        await fenceCurrentSeatOp(fresh.workspaceId);
         await stripe.subscriptionItems.update(
           fresh.stripeBaseItemId,
           {
             price: basePrice.id,
+            quantity: 1,
             proration_behavior: "none",
           },
           { idempotencyKey: `seats:${operationId}:base` },
@@ -1825,6 +1977,7 @@ export async function applyDueBillingChanges() {
           ? seatPortionCents(nextSeats) * 10
           : seatPortionCents(nextSeats);
       if (seatCents <= 0 && fresh.stripeSeatItemId) {
+        await fenceCurrentSeatOp(fresh.workspaceId);
         await stripe.subscriptionItems.del(
           fresh.stripeSeatItemId,
           { proration_behavior: "none" },
@@ -1847,17 +2000,31 @@ export async function applyDueBillingChanges() {
             stripeBaseItemId: true,
           },
         });
-        const liveSeatItemId = latestSeat ? seatItemId(latestSeat) : null;
+        let liveSeatItemId = latestSeat ? seatItemId(latestSeat) : null;
+        if (fence != null) {
+          liveSeatItemId = await adoptLiveSeatItem({
+            stripe,
+            subscriptionId: fresh.stripeSubscriptionId,
+            seatProductId,
+            storedId: liveSeatItemId,
+            billingWorkspaceId: fresh.workspaceId,
+            fence,
+            baseItemId: latestSeat?.stripeBaseItemId ?? fresh.stripeBaseItemId,
+          });
+        }
         if (liveSeatItemId) {
+          await fenceCurrentSeatOp(fresh.workspaceId);
           await stripe.subscriptionItems.update(
             liveSeatItemId,
             {
               price: seatPrice.id,
+              quantity: 1,
               proration_behavior: "none",
             },
             { idempotencyKey: `seats:${operationId}:update` },
           );
         } else {
+          await fenceCurrentSeatOp(fresh.workspaceId);
           const item = await stripe.subscriptionItems.create(
             {
               subscription: fresh.stripeSubscriptionId,
@@ -1867,24 +2034,38 @@ export async function applyDueBillingChanges() {
             },
             { idempotencyKey: `seats:${operationId}:create` },
           );
-          await prisma.workspaceBilling.update({
-            where: { workspaceId: fresh.workspaceId },
-            data: { stripeSeatItemId: item.id },
-          });
+          if (fence != null) {
+            await writeBillingIfFence(fresh.workspaceId, fence, {
+              stripeSeatItemId: item.id,
+            });
+          } else {
+            await prisma.workspaceBilling.update({
+              where: { workspaceId: fresh.workspaceId },
+              data: { stripeSeatItemId: item.id },
+            });
+          }
         }
       }
-      await stripe.subscriptions.update(fresh.stripeSubscriptionId, {
-        metadata: {
-          workspaceId: fresh.workspaceId,
-          plan: nextPlan,
-          seats: String(nextSeats),
-          interval,
+      await fenceCurrentSeatOp(fresh.workspaceId);
+      await stripe.subscriptions.update(
+        fresh.stripeSubscriptionId,
+        {
+          metadata: {
+            workspaceId: fresh.workspaceId,
+            plan: nextPlan,
+            seats: String(nextSeats),
+            interval,
+          },
         },
-      });
+        { idempotencyKey: `seats:${operationId}:meta` },
+      );
     } else if (stripe && fresh.stripeSubscriptionId && fresh.plan === "FREE") {
       const freeSeatCents = seatPortionCents(nextSeats);
       if (freeSeatCents <= 0) {
-        await stripe.subscriptions.cancel(fresh.stripeSubscriptionId);
+        await fenceCurrentSeatOp(fresh.workspaceId);
+        await stripe.subscriptions.cancel(fresh.stripeSubscriptionId, undefined, {
+          idempotencyKey: `seats:${operationId}:free-cancel`,
+        });
       } else {
         const itemId = fresh.stripeSeatItemId ?? fresh.stripeBaseItemId;
         if (itemId) {
@@ -1900,12 +2081,19 @@ export async function applyDueBillingChanges() {
             interval,
             { workspaceId: fresh.workspaceId, seats: String(nextSeats) },
           );
-          await stripe.subscriptionItems.update(itemId, {
-            price: seatPrice.id,
-            proration_behavior: "none",
-          });
+          await fenceCurrentSeatOp(fresh.workspaceId);
+          await stripe.subscriptionItems.update(
+            itemId,
+            {
+              price: seatPrice.id,
+              quantity: 1,
+              proration_behavior: "none",
+            },
+            { idempotencyKey: `seats:${operationId}:free-update` },
+          );
         }
       }
+      await fenceCurrentSeatOp(fresh.workspaceId);
       await stripe.subscriptions.update(
         fresh.stripeSubscriptionId,
         {

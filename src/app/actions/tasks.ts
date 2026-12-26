@@ -12,6 +12,7 @@ import {
   parseArchiveForm,
   unarchiveUpdateData,
 } from "@/lib/archive";
+import type { Prisma } from "@/generated/prisma/client";
 import { prisma } from "@/lib/db";
 import {
   canCreatePublicTags,
@@ -83,10 +84,18 @@ async function retireUntouchedSpawn(opts: {
   });
   if (!spawned) return "missing";
   if (!spawnedInstanceSafeToRemove(spawned)) return "kept";
-  await prisma.task.update({
-    where: { id: spawned.id },
+  const removed = await prisma.task.updateMany({
+    where: {
+      id: spawned.id,
+      workspaceId: opts.workspaceId,
+      deletedAt: null,
+      status: spawned.status,
+      assigneeId: spawned.assigneeId,
+      updatedAt: spawned.updatedAt,
+    },
     data: { deletedAt: new Date() },
   });
+  if (removed.count !== 1) return "kept";
   return "removed";
 }
 
@@ -216,6 +225,12 @@ async function requireClaimedPeerMutation(opts: {
   return error ? { ok: false, error } : null;
 }
 
+type MembershipStamp = {
+  id: string;
+  role: string;
+  updatedAt: Date;
+};
+
 async function taskWriteGuard(
   task: {
     id: string;
@@ -224,6 +239,7 @@ async function taskWriteGuard(
     folderId: string;
   },
   folderUpdatedAt: Date | null,
+  membership?: MembershipStamp | null,
 ) {
   return {
     id: task.id,
@@ -232,6 +248,19 @@ async function taskWriteGuard(
     folderId: task.folderId,
     deletedAt: null,
     ...(folderUpdatedAt ? { folder: { updatedAt: folderUpdatedAt } } : {}),
+    ...(membership
+      ? {
+          workspace: {
+            memberships: {
+              some: {
+                id: membership.id,
+                role: membership.role as never,
+                updatedAt: membership.updatedAt,
+              },
+            },
+          },
+        }
+      : {}),
   };
 }
 
@@ -244,15 +273,16 @@ async function writeTaskIfUnchanged(
   },
   data: Record<string, unknown>,
   folderUpdatedAt: Date | null,
+  membership?: MembershipStamp | null,
 ) {
   const updated = await prisma.task.updateMany({
-    where: await taskWriteGuard(task, folderUpdatedAt),
+    where: await taskWriteGuard(task, folderUpdatedAt, membership),
     data,
   });
   return updated.count === 1;
 }
 
-async function taskStillUnchanged(
+async function mutateIfTaskUnchanged(
   task: {
     id: string;
     status: string;
@@ -260,13 +290,52 @@ async function taskStillUnchanged(
     folderId: string;
   },
   folderUpdatedAt: Date | null,
+  write: (tx: Prisma.TransactionClient) => Promise<void>,
+  membership?: MembershipStamp | null,
 ) {
-  const fresh = await prisma.task.findFirst({
-    where: await taskWriteGuard(task, folderUpdatedAt),
-    select: { id: true },
+  return prisma.$transaction(async (tx) => {
+    await tx.$executeRaw`SELECT id FROM "Task" WHERE id = ${task.id} FOR UPDATE`;
+    if (membership) {
+      await tx.$executeRaw`SELECT id FROM "Membership" WHERE id = ${membership.id} FOR UPDATE`;
+    }
+    const fresh = await tx.task.findFirst({
+      where: await taskWriteGuard(task, folderUpdatedAt, membership),
+      select: { id: true },
+    });
+    if (!fresh) return false;
+    await write(tx);
+    return true;
   });
-  return Boolean(fresh);
 }
+
+async function membershipStillCurrent(membership: {
+  id: string;
+  role: string;
+  updatedAt: Date;
+}) {
+  const fresh = await prisma.membership.findUnique({
+    where: { id: membership.id },
+    select: { role: true, updatedAt: true },
+  });
+  return Boolean(
+    fresh &&
+      fresh.role === membership.role &&
+      fresh.updatedAt.getTime() === membership.updatedAt.getTime(),
+  );
+}
+
+async function readFolderUpdatedAt(folderId: string) {
+  const folder = await prisma.folder.findUnique({
+    where: { id: folderId },
+    select: { updatedAt: true },
+  });
+  return folder?.updatedAt ?? null;
+}
+
+const TASK_CHANGED = {
+  ok: false as const,
+  error: "This task changed. Reload and try again.",
+};
 
 async function requireAssigneeWriteAccess(opts: {
   workspaceId: string;
@@ -604,6 +673,13 @@ export async function renameFolderAction(
     where: { id: folderId, workspaceId },
   });
   if (!folder) return { ok: false, error: "Folder not found." };
+  const hidden = await requireTaskFolderAccess(
+    workspaceId,
+    membership.id,
+    folderId,
+    membership.role,
+  );
+  if (hidden) return { ok: false, error: "Folder not found." };
   if (isArchived(folder)) {
     return { ok: false, error: "That folder is archived. Restore it first." };
   }
@@ -652,6 +728,13 @@ export async function moveFolderAction(
     where: { id: folderId, workspaceId },
   });
   if (!folder) return { ok: false, error: "Folder not found." };
+  const hidden = await requireTaskFolderAccess(
+    workspaceId,
+    membership.id,
+    folderId,
+    membership.role,
+  );
+  if (hidden) return { ok: false, error: "Folder not found." };
   if (isArchived(folder)) {
     return { ok: false, error: "That folder is archived. Restore it first." };
   }
@@ -673,6 +756,13 @@ export async function moveFolderAction(
       where: { id: newParentId, workspaceId },
     });
     if (!parent) return { ok: false, error: "Destination folder not found." };
+    const destHidden = await requireTaskFolderAccess(
+      workspaceId,
+      membership.id,
+      newParentId,
+      membership.role,
+    );
+    if (destHidden) return { ok: false, error: "Destination folder not found." };
     if (isArchived(parent)) {
       return {
         ok: false,
@@ -847,8 +937,9 @@ export async function moveTaskToFolderAction(
     return { ok: true };
   }
 
+  if (!(await membershipStillCurrent(membership))) return TASK_CHANGED;
   const moved = await prisma.task.updateMany({
-    where: await taskWriteGuard(task, folderUpdatedAt),
+    where: await taskWriteGuard(task, folderUpdatedAt, membership),
     data: { folderId },
   });
   if (moved.count !== 1) {
@@ -881,6 +972,13 @@ export async function deleteFolderAction(
     where: { id: folderId, workspaceId },
   });
   if (!folder) return { ok: false, error: "Folder not found." };
+  const hidden = await requireTaskFolderAccess(
+    workspaceId,
+    membership.id,
+    folderId,
+    membership.role,
+  );
+  if (hidden) return { ok: false, error: "Folder not found." };
 
   const denied = await requireFolderAdmin(
     workspaceId,
@@ -1134,6 +1232,7 @@ export async function assignTaskAction(
 
   const task = await prisma.task.findFirst({
     where: { id: taskId, workspaceId, deletedAt: null },
+    include: { folder: { select: { updatedAt: true } } },
   });
   if (!task) return { ok: false, error: "Task not found." };
   if (task.status !== "OPEN") {
@@ -1149,12 +1248,27 @@ export async function assignTaskAction(
     createdById: task.createdById,
   });
   if (denied) return denied;
+  const claimedPeer = await requireClaimedPeerMutation({
+    workspaceId,
+    membershipId: membership.id,
+    membershipRole: membership.role,
+    folderId: task.folderId,
+    userId: user.id,
+    createdById: task.createdById,
+    assigneeId: task.assigneeId,
+    status: task.status,
+  });
+  if (claimedPeer) return claimedPeer;
+  if (!(await membershipStillCurrent(membership))) return TASK_CHANGED;
 
   if (!assignTo) {
-    await prisma.task.update({
-      where: { id: taskId },
-      data: { assigneeId: null, ...CLEARED_COMPLETION_STATE },
-    });
+    const wrote = await writeTaskIfUnchanged(
+      task,
+      { assigneeId: null, ...CLEARED_COMPLETION_STATE },
+      task.folder.updatedAt,
+      membership,
+    );
+    if (!wrote) return TASK_CHANGED;
     await recordTaskActivity({
       taskId,
       actorId: user.id,
@@ -1189,14 +1303,17 @@ export async function assignTaskAction(
     return { ok: false, error: "That member can’t claim tasks in this folder." };
   }
 
-  await prisma.task.update({
-    where: { id: taskId },
-    data: {
+  const assigned = await writeTaskIfUnchanged(
+    task,
+    {
       assigneeId: targetMembership.userId,
       status: "OPEN",
       ...CLEARED_COMPLETION_STATE,
     },
-  });
+    task.folder.updatedAt,
+    membership,
+  );
+  if (!assigned) return TASK_CHANGED;
 
   await recordTaskActivity({
     taskId,
@@ -1250,6 +1367,7 @@ export async function claimTaskAction(
 
   const task = await prisma.task.findFirst({
     where: { id: taskId, workspaceId, deletedAt: null },
+    include: { folder: { select: { updatedAt: true } } },
   });
   if (!task) return { ok: false, error: "Task not found." };
 
@@ -1271,10 +1389,11 @@ export async function claimTaskAction(
   if (task.status !== "OPEN" && !(task.status === "CLAIMED" && !task.assigneeId)) {
     return { ok: false, error: "This task isn’t open to claim." };
   }
+  if (!(await membershipStillCurrent(membership))) return TASK_CHANGED;
 
-  await prisma.task.update({
-    where: { id: taskId },
-    data: {
+  const claimed = await writeTaskIfUnchanged(
+    task,
+    {
       assigneeId: user.id,
       status: "CLAIMED",
       claimedAt: new Date(),
@@ -1283,7 +1402,10 @@ export async function claimTaskAction(
       lastUnclaimedById: null,
       ...CLEARED_COMPLETION_STATE,
     },
-  });
+    task.folder.updatedAt,
+    membership,
+  );
+  if (!claimed) return TASK_CHANGED;
 
   // Restore this user's remembered private tags for this task.
   const remembered = await prisma.rememberedPrivateTag.findMany({
@@ -1330,6 +1452,7 @@ export async function unclaimTaskAction(
     where: { id: taskId, workspaceId, deletedAt: null },
     include: {
       tags: { include: { tag: true } },
+      folder: { select: { updatedAt: true } },
     },
   });
   if (!task) return { ok: false, error: "Task not found." };
@@ -1376,9 +1499,10 @@ export async function unclaimTaskAction(
     });
   }
 
-  await prisma.task.update({
-    where: { id: taskId },
-    data: {
+  if (!(await membershipStillCurrent(membership))) return TASK_CHANGED;
+  const unclaimed = await writeTaskIfUnchanged(
+    task,
+    {
       assigneeId: null,
       status: "OPEN",
       claimedAt: null,
@@ -1387,7 +1511,10 @@ export async function unclaimTaskAction(
       lastUnclaimedById: user.id,
       ...CLEARED_COMPLETION_STATE,
     },
-  });
+    task.folder.updatedAt,
+    membership,
+  );
+  if (!unclaimed) return TASK_CHANGED;
 
   await recordTaskActivity({
     taskId,
@@ -1463,6 +1590,7 @@ export async function updateTaskAction(
     status: task.status,
   });
   if (claimedPeer) return claimedPeer;
+  if (!(await membershipStillCurrent(membership))) return TASK_CHANGED;
 
   const wrote = await writeTaskIfUnchanged(
     task,
@@ -1473,6 +1601,7 @@ export async function updateTaskAction(
       dueDate,
     },
     folderUpdatedAt,
+    membership,
   );
   if (!wrote) {
     return { ok: false, error: "This task changed. Reload and try again." };
@@ -1514,11 +1643,14 @@ export async function deleteTaskAction(
     createdById: task.createdById,
   });
   if (denied) return denied;
-
-  await prisma.task.update({
-    where: { id: taskId },
-    data: { deletedAt: new Date(), deletedById: user.id },
-  });
+  if (!(await membershipStillCurrent(membership))) return TASK_CHANGED;
+  const deleted = await writeTaskIfUnchanged(
+    task,
+    { deletedAt: new Date(), deletedById: user.id },
+    await readFolderUpdatedAt(task.folderId),
+    membership,
+  );
+  if (!deleted) return TASK_CHANGED;
 
   touched(workspaceId);
   revalidatePath("/app/calendar");
@@ -1567,11 +1699,29 @@ export async function undoDeleteTaskAction(
   ) {
     return { ok: false, error: "You can’t restore this task." };
   }
-
-  await prisma.task.update({
-    where: { id: taskId },
+  if (!(await membershipStillCurrent(membership))) return TASK_CHANGED;
+  const restored = await prisma.task.updateMany({
+    where: {
+      id: taskId,
+      workspaceId,
+      deletedAt: task.deletedAt,
+      status: task.status,
+      assigneeId: task.assigneeId,
+      folderId: task.folderId,
+      folder: { updatedAt: (await readFolderUpdatedAt(task.folderId)) ?? undefined },
+      workspace: {
+        memberships: {
+          some: {
+            id: membership.id,
+            role: membership.role,
+            updatedAt: membership.updatedAt,
+          },
+        },
+      },
+    },
     data: { deletedAt: null, deletedById: null },
   });
+  if (restored.count !== 1) return TASK_CHANGED;
 
   touched(workspaceId);
   revalidatePath("/app/calendar");
@@ -1661,9 +1811,10 @@ export async function forceUnclaimTaskAction(
     ? workNote
     : `Force-unclaimed from ${assigneeLabel} by ${personLabel(user)}.`;
 
-  await prisma.task.update({
-    where: { id: taskId },
-    data: {
+  if (!(await membershipStillCurrent(membership))) return TASK_CHANGED;
+  const forced = await writeTaskIfUnchanged(
+    task,
+    {
       assigneeId: null,
       status: "OPEN",
       claimedAt: null,
@@ -1673,7 +1824,10 @@ export async function forceUnclaimTaskAction(
       lastUnclaimedById: user.id,
       ...CLEARED_COMPLETION_STATE,
     },
-  });
+    await readFolderUpdatedAt(task.folderId),
+    membership,
+  );
+  if (!forced) return TASK_CHANGED;
 
   await recordTaskActivity({
     taskId,
@@ -1767,9 +1921,10 @@ export async function completeOwnTaskAction(
     return { ok: false, error: "Send this task for review instead." };
   }
 
-  await prisma.task.update({
-    where: { id: taskId },
-    data: {
+  if (!(await membershipStillCurrent(membership))) return TASK_CHANGED;
+  const completedOwn = await writeTaskIfUnchanged(
+    task,
+    {
       status: "DONE",
       completedAt: new Date(),
       completedFromStatus: task.status,
@@ -1777,7 +1932,10 @@ export async function completeOwnTaskAction(
       lastSendBackReason: null,
       lastSentBackById: null,
     },
-  });
+    await readFolderUpdatedAt(task.folderId),
+    membership,
+  );
+  if (!completedOwn) return TASK_CHANGED;
 
   await recordTaskActivity({
     taskId,
@@ -1787,8 +1945,8 @@ export async function completeOwnTaskAction(
   });
   const spawnedOwn = await spawnNextRecurringTask(taskId, "complete");
   if (spawnedOwn?.id) {
-    await prisma.task.update({
-      where: { id: taskId },
+    await prisma.task.updateMany({
+      where: { id: taskId, status: "DONE", completedSpawnedTaskId: null },
       data: { completedSpawnedTaskId: spawnedOwn.id },
     });
   }
@@ -1851,16 +2009,20 @@ export async function undoCompleteTaskAction(
     assigneeId: task.assigneeId,
   });
 
-  await prisma.task.update({
-    where: { id: taskId },
-    data: {
+  if (!(await membershipStillCurrent(membership))) return TASK_CHANGED;
+  const undone = await writeTaskIfUnchanged(
+    task,
+    {
       status: restoredStatus,
       completedAt: null,
       completedFromStatus: null,
       completedById: null,
       completedSpawnedTaskId: null,
     },
-  });
+    await readFolderUpdatedAt(task.folderId),
+    membership,
+  );
+  if (!undone) return TASK_CHANGED;
 
   const spawnResult = await retireUntouchedSpawn({
     workspaceId,
@@ -1918,14 +2080,18 @@ export async function reopenCompletedTaskAction(
     return { ok: false, error: "Only a reviewer can reopen a completed task." };
   }
 
-  await prisma.task.update({
-    where: { id: taskId },
-    data: {
+  if (!(await membershipStillCurrent(membership))) return TASK_CHANGED;
+  const reopened = await writeTaskIfUnchanged(
+    task,
+    {
       status: task.assigneeId ? "CLAIMED" : "OPEN",
       completionComment: null,
       ...CLEARED_COMPLETION_STATE,
     },
-  });
+    await readFolderUpdatedAt(task.folderId),
+    membership,
+  );
+  if (!reopened) return TASK_CHANGED;
 
   await retireUntouchedSpawn({
     workspaceId,
@@ -1977,16 +2143,20 @@ export async function completeTaskAction(
     return { ok: false, error: "This task isn’t ready to submit." };
   }
 
-  await prisma.task.update({
-    where: { id: taskId },
-    data: {
+  if (!(await membershipStillCurrent(membership))) return TASK_CHANGED;
+  const submitted = await writeTaskIfUnchanged(
+    task,
+    {
       status: "IN_REVIEW",
       completionComment: comment,
       lastSendBackReason: null,
       lastSentBackById: null,
       ...CLEARED_COMPLETION_STATE,
     },
-  });
+    await readFolderUpdatedAt(task.folderId),
+    membership,
+  );
+  if (!submitted) return TASK_CHANGED;
 
   await recordTaskActivity({
     taskId,
@@ -2086,9 +2256,10 @@ export async function reviewTaskAction(
     }
   }
 
-  await prisma.task.update({
-    where: { id: taskId },
-    data: {
+  if (!(await membershipStillCurrent(membership))) return TASK_CHANGED;
+  const reviewed = await writeTaskIfUnchanged(
+    task,
+    {
       status: decision === "approve" ? "DONE" : "CLAIMED",
       completionComment: decision === "approve" ? task.completionComment : null,
       completedAt: decision === "approve" ? new Date() : null,
@@ -2098,7 +2269,10 @@ export async function reviewTaskAction(
       lastSendBackReason: decision === "reopen" ? reason : null,
       lastSentBackById: decision === "reopen" ? user.id : null,
     },
-  });
+    await readFolderUpdatedAt(task.folderId),
+    membership,
+  );
+  if (!reviewed) return TASK_CHANGED;
 
   if (decision === "approve") {
     await recordTaskActivity({
@@ -2111,8 +2285,8 @@ export async function reviewTaskAction(
     });
     const spawnedReview = await spawnNextRecurringTask(taskId, "complete");
     if (spawnedReview?.id) {
-      await prisma.task.update({
-        where: { id: taskId },
+      await prisma.task.updateMany({
+        where: { id: taskId, status: "DONE", completedSpawnedTaskId: null },
         data: { completedSpawnedTaskId: spawnedReview.id },
       });
     }
@@ -2219,14 +2393,19 @@ export async function addChecklistItemAction(
     status: task.status,
   });
   if (claimedPeer) return claimedPeer;
-  if (!(await taskStillUnchanged(task, task.folder.updatedAt))) {
-    return { ok: false, error: "This task changed. Reload and try again." };
-  }
-
-  const count = await prisma.taskChecklistItem.count({ where: { taskId } });
-  await prisma.taskChecklistItem.create({
-    data: { taskId, label, sortOrder: count },
-  });
+  if (!(await membershipStillCurrent(membership))) return TASK_CHANGED;
+  const wrote = await mutateIfTaskUnchanged(
+    task,
+    task.folder.updatedAt,
+    async (tx) => {
+      const count = await tx.taskChecklistItem.count({ where: { taskId } });
+      await tx.taskChecklistItem.create({
+        data: { taskId, label, sortOrder: count },
+      });
+    },
+    membership,
+  );
+  if (!wrote) return TASK_CHANGED;
 
   await recordTaskActivity({
     taskId,
@@ -2288,19 +2467,23 @@ async function toggleChecklistItemCore(formData: FormData): Promise<ActionResult
     status: task.status,
   });
   if (claimedPeer) return claimedPeer;
-  if (!(await taskStillUnchanged(task, task.folder.updatedAt))) {
-    return { ok: false, error: "This task changed. Reload and try again." };
-  }
-
+  if (!(await membershipStillCurrent(membership))) return TASK_CHANGED;
   const item = await prisma.taskChecklistItem.findFirst({
     where: { id: itemId, taskId },
   });
   if (!item) return { ok: false, error: "Checklist item not found." };
-
-  await prisma.taskChecklistItem.update({
-    where: { id: itemId },
-    data: { done: !item.done },
-  });
+  const wrote = await mutateIfTaskUnchanged(
+    task,
+    task.folder.updatedAt,
+    async (tx) => {
+      await tx.taskChecklistItem.update({
+        where: { id: itemId },
+        data: { done: !item.done },
+      });
+    },
+    membership,
+  );
+  if (!wrote) return TASK_CHANGED;
 
   // Saved on the task. Checking an item does not notify reviewers.
   touched(workspaceId);
@@ -2356,40 +2539,46 @@ export async function addPrivateTagAction(
     status: task.status,
   });
   if (locked) return locked;
-  if (!(await taskStillUnchanged(task, task.folder.updatedAt))) {
-    return { ok: false, error: "This task changed. Reload and try again." };
-  }
+  if (!(await membershipStillCurrent(membership))) return TASK_CHANGED;
 
   const names = parseTagNames(String(formData.get("name") ?? ""));
   if (names.length === 0) return { ok: false, error: "Tag needs a name." };
 
-  for (const name of names) {
-    let tag = await prisma.tag.findFirst({
-      where: {
-        workspaceId,
-        name,
-        isPublic: false,
-        creatorId: user.id,
-      },
-    });
+  const wrotePrivate = await mutateIfTaskUnchanged(
+    task,
+    task.folder.updatedAt,
+    async (tx) => {
+      for (const name of names) {
+        let tag = await tx.tag.findFirst({
+          where: {
+            workspaceId,
+            name,
+            isPublic: false,
+            creatorId: user.id,
+          },
+        });
 
-    if (!tag) {
-      tag = await prisma.tag.create({
-        data: {
-          workspaceId,
-          name,
-          isPublic: false,
-          creatorId: user.id,
-        },
-      });
-    }
+        if (!tag) {
+          tag = await tx.tag.create({
+            data: {
+              workspaceId,
+              name,
+              isPublic: false,
+              creatorId: user.id,
+            },
+          });
+        }
 
-    await prisma.taskTag.upsert({
-      where: { taskId_tagId: { taskId, tagId: tag.id } },
-      create: { taskId, tagId: tag.id },
-      update: {},
-    });
-  }
+        await tx.taskTag.upsert({
+          where: { taskId_tagId: { taskId, tagId: tag.id } },
+          create: { taskId, tagId: tag.id },
+          update: {},
+        });
+      }
+    },
+    membership,
+  );
+  if (!wrotePrivate) return TASK_CHANGED;
 
   touched(workspaceId);
   return { ok: true };
@@ -2439,29 +2628,35 @@ export async function addPublicTagAction(
     status: task.status,
   });
   if (claimedPeer) return claimedPeer;
-  if (!(await taskStillUnchanged(task, task.folder.updatedAt))) {
-    return { ok: false, error: "This task changed. Reload and try again." };
-  }
+  if (!(await membershipStillCurrent(membership))) return TASK_CHANGED;
 
   const names = parseTagNames(String(formData.get("name") ?? ""));
   if (names.length === 0) return { ok: false, error: "Tag needs a name." };
 
-  for (const name of names) {
-    let tag = await prisma.tag.findFirst({
-      where: { workspaceId, name, isPublic: true },
-    });
-    if (!tag) {
-      tag = await prisma.tag.create({
-        data: { workspaceId, name, isPublic: true, creatorId: user.id },
-      });
-    }
+  const wrotePublic = await mutateIfTaskUnchanged(
+    task,
+    task.folder.updatedAt,
+    async (tx) => {
+      for (const name of names) {
+        let tag = await tx.tag.findFirst({
+          where: { workspaceId, name, isPublic: true },
+        });
+        if (!tag) {
+          tag = await tx.tag.create({
+            data: { workspaceId, name, isPublic: true, creatorId: user.id },
+          });
+        }
 
-    await prisma.taskTag.upsert({
-      where: { taskId_tagId: { taskId, tagId: tag.id } },
-      create: { taskId, tagId: tag.id },
-      update: {},
-    });
-  }
+        await tx.taskTag.upsert({
+          where: { taskId_tagId: { taskId, tagId: tag.id } },
+          create: { taskId, tagId: tag.id },
+          update: {},
+        });
+      }
+    },
+    membership,
+  );
+  if (!wrotePublic) return TASK_CHANGED;
 
   touched(workspaceId);
   return { ok: true };
@@ -2493,7 +2688,7 @@ export async function removeTaskTagAction(
     link.task.folderId,
     membership.role,
   );
-  if (viewDenied) return viewDenied;
+  if (viewDenied) return { ok: false, error: "Tag not found on this task." };
   if (link.tag.isPublic) {
     const editDenied = await requireTaskEditAccess({
       workspaceId,
@@ -2526,21 +2721,34 @@ export async function removeTaskTagAction(
     status: link.task.status,
   });
   if (locked) return locked;
-  if (!(await taskStillUnchanged(link.task, link.task.folder.updatedAt))) {
-    return { ok: false, error: "This task changed. Reload and try again." };
-  }
+  if (!(await membershipStillCurrent(membership))) return TASK_CHANGED;
 
   if (link.tag.isPublic) {
-    if (!canEditContent(membership.role)) {
-      return { ok: false, error: "Only editors and above can remove public tags." };
+    const claimDenied = await requireTaskFolderAccess(
+      workspaceId,
+      membership.id,
+      link.task.folderId,
+      membership.role,
+      "claim",
+    );
+    if (claimDenied && !canEditContent(membership.role) && link.task.createdById !== user.id) {
+      return { ok: false, error: "You can’t remove tags on this task." };
     }
   } else if (link.task.assigneeId !== user.id && link.tag.creatorId !== user.id) {
     return { ok: false, error: "You can only remove your own private tags." };
   }
 
-  await prisma.taskTag.delete({
-    where: { taskId_tagId: { taskId, tagId } },
-  });
+  const removed = await mutateIfTaskUnchanged(
+    link.task,
+    link.task.folder.updatedAt,
+    async (tx) => {
+      await tx.taskTag.delete({
+        where: { taskId_tagId: { taskId, tagId } },
+      });
+    },
+    membership,
+  );
+  if (!removed) return TASK_CHANGED;
 
   touched(workspaceId);
   return { ok: true };

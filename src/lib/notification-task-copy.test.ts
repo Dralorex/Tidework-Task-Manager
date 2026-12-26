@@ -62,4 +62,18 @@ describe("notification task copy", () => {
       false,
     );
   });
+
+  it("redacts a task alert whose meta taskId is undefined", () => {
+    const taskAlert = true;
+    const metaTaskId = undefined;
+    const taskId = taskAlert && metaTaskId == null ? null : metaTaskId;
+    assert.equal(
+      notificationShowsTaskCopy({
+        taskId,
+        task: null,
+        canSeeFolder: true,
+      }),
+      false,
+    );
+  });
 });

@@ -83,12 +83,33 @@ export async function undoBatchAction(
   if (!batch || batch.undoneAt || batch.expiresAt.getTime() <= Date.now()) {
     return { ok: false, error: "That undo is no longer available." };
   }
-  const membership = await requireMembership(batch.workspaceId, user.id);
+  let membership;
+  try {
+    membership = await requireMembership(batch.workspaceId, user.id);
+  } catch {
+    return { ok: false, error: "You can’t undo this." };
+  }
   if (
     !canManagePeople(membership.role) &&
     batch.actorId !== user.id
   ) {
     return { ok: false, error: "You can’t undo this." };
+  }
+  if (batch.kind === "completed_history" || batch.kind === "completed_tasks") {
+    const { canUndoCompletedBatch } = await import("@/lib/completed-delete");
+    const allowed = await canUndoCompletedBatch({
+      workspaceId: batch.workspaceId,
+      payload: batch.payload,
+      kind: batch.kind,
+      actor: {
+        userId: user.id,
+        membershipId: membership.id,
+        role: membership.role,
+      },
+    });
+    if (!allowed) {
+      return { ok: false, error: "You can’t undo this." };
+    }
   }
   if (batch.kind === "completed_history") await undoCompletedHistory(batch.payload);
   else if (batch.kind === "completed_tasks") await undoCompletedTasks(batch.payload);

@@ -497,10 +497,9 @@ describe("roles matrix open-folder grants", { skip: skipDb ? "Needs a local or t
       if (!atomicAsk.ok && atomicAsk.needsConfirm) {
         atomicForm.set("confirmRestrict", atomicAsk.confirmKey ?? "");
       }
-      await assert.rejects(
-        () => setFolderRolesAction(null, atomicForm),
-        /forced grant write failure/,
-      );
+      const failed = await setFolderRolesAction(null, atomicForm);
+      assert.equal(failed.ok, false);
+      if (!failed.ok) assert.match(failed.error, /forced grant write failure/);
     } finally {
       prisma.$transaction = originalTransaction;
     }
@@ -775,5 +774,81 @@ describe("roles matrix open-folder grants", { skip: skipDb ? "Needs a local or t
       stored.requiredRoles.find((row) => row.roleId === roleB)?.canClaim,
       true,
     );
+  });
+
+  it("all-zero matrix form cannot wipe grants without confirm naming losers", async () => {
+    sessionToken = ownerToken;
+    const folder = await prisma.folder.create({
+      data: {
+        workspaceId,
+        name: `${stamp}-zero-wipe`,
+        hideFromUnauthorized: true,
+        requiredRoles: {
+          create: {
+            roleId: roleA,
+            canView: true,
+            canClaim: true,
+            canReview: true,
+            canAdmin: false,
+          },
+        },
+      },
+    });
+    const wiped = await setFolderRolePermissionsAction(
+      null,
+      form({
+        workspaceId,
+        folderId: folder.id,
+        roleId: roleA,
+        canView: "0",
+        canClaim: "0",
+        canReview: "0",
+        canAdmin: "0",
+      }),
+    );
+    assert.equal(wiped.ok, false);
+    if (!wiped.ok) {
+      assert.equal(wiped.needsConfirm, true);
+      assert.match(wiped.error, /Role A/);
+    }
+    const stored = await folderState(folder.id);
+    assert.equal(stored.requiredRoles.length, 1);
+    assert.equal(stored.requiredRoles[0]?.canClaim, true);
+  });
+
+  it("legacy alwaysAccessible plus access=all plus flag-off does not open claim without confirm", async () => {
+    sessionToken = ownerToken;
+    const folder = await prisma.folder.create({
+      data: {
+        workspaceId,
+        name: `${stamp}-always-all-off`,
+        hideFromUnauthorized: false,
+        alwaysAccessible: true,
+        requiredRoles: {
+          create: {
+            roleId: roleA,
+            canView: true,
+            canClaim: true,
+            canReview: true,
+            canAdmin: false,
+          },
+        },
+      },
+    });
+    const flipped = await setFolderRolesAction(
+      null,
+      form({
+        workspaceId,
+        folderId: folder.id,
+        access: "all",
+        hideFromUnauthorized: "0",
+        alwaysAccessible: "0",
+      }),
+    );
+    assert.equal(flipped.ok, false);
+    if (!flipped.ok) assert.equal(flipped.needsConfirm, true);
+    const stored = await folderState(folder.id);
+    assert.equal(stored.alwaysAccessible, true);
+    assert.equal(stored.requiredRoles[0]?.canClaim, true);
   });
 });
