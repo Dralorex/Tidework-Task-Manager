@@ -285,6 +285,8 @@ model Workspace {
   folderTemplates FolderTemplate[]
   storedObjects StoredObject[]
   billing        WorkspaceBilling?
+  seatBumps      SeatBump[]
+  seatSyncOutbox SeatSyncOutbox?
   organizationId String?
   organization   Organization? @relation(fields: [organizationId], references: [id], onDelete: SetNull)
   /** This workspace is the billing and storage master for its organization. */
@@ -941,6 +943,8 @@ model WorkspaceBilling {
   seatSyncOperationId  String?
   seatSyncFingerprint  String?
   seatSyncStartedAt    DateTime?
+  /** Increments on every seat-lease claim so a stale writer cannot commit. */
+  seatSyncFence        Int              @default(0)
   currentPeriodStart   DateTime?
   currentPeriodEnd     DateTime?
   cancelAtPeriodEnd    Boolean          @default(false)
@@ -976,6 +980,33 @@ model WorkspaceBilling {
   @@index([plan])
   @@index([status])
   @@index([stripeSubscriptionId])
+}
+
+/** One committed seat bump. Compensation decrements this row once. */
+model SeatBump {
+  id             String    @id @default(cuid())
+  workspaceId    String
+  inviteId       String?
+  amount         Int
+  compensatedAt  DateTime?
+  createdAt      DateTime  @default(now())
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId, compensatedAt])
+  @@index([inviteId])
+}
+
+/** Retry a seat reconcile that failed after the DB bump already committed. */
+model SeatSyncOutbox {
+  id          String   @id @default(cuid())
+  workspaceId String   @unique
+  attempts    Int      @default(0)
+  lastError   String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
 }
 
 /** Plan code created in the admin panel. */

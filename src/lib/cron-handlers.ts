@@ -27,18 +27,18 @@ export async function runRetentionPurgeStub() {
 
 /** Drop seats and plans that reached the next payment date. */
 export async function runSeatRenewalStub() {
-  const { applyDueBillingChanges, scheduleAutoCloseSeats } = await import(
-    "@/lib/billing-sync"
-  );
+  const { applyDueBillingChanges, scheduleAutoCloseSeats, retryPendingSeatSyncs } =
+    await import("@/lib/billing-sync");
   const { expireEndedDiscounts } = await import("@/lib/promo-codes");
   const scheduled = await scheduleAutoCloseSeats();
+  const retried = await retryPendingSeatSyncs();
   const processed = await applyDueBillingChanges();
   const { sendRenewalReminders } = await import("@/lib/renewal-mail");
   const discountsEnded = await expireEndedDiscounts();
   const renewalReminders = await sendRenewalReminders();
   return {
     processed,
-    detail: `applied=${processed}; autoCloseScheduled=${scheduled}; discountsEnded=${discountsEnded}; renewalReminders=${renewalReminders}`,
+    detail: `applied=${processed}; retried=${retried}; autoCloseScheduled=${scheduled}; discountsEnded=${discountsEnded}; renewalReminders=${renewalReminders}`,
   };
 }
 

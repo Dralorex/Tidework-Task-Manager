@@ -218,6 +218,13 @@ export async function inviteMemberAction(
             where: { workspaceId: billingWorkspaceId },
             data: { seatQuantity: seatsAfterBump },
           });
+          await tx.seatBump.create({
+            data: {
+              workspaceId: billingWorkspaceId,
+              inviteId: row.id,
+              amount: bumpedBy,
+            },
+          });
         }
       }
       return {
@@ -251,13 +258,10 @@ export async function inviteMemberAction(
         }
         if (created.bumpedBy > 0) {
           try {
-            const { decrementSeatBumpAndReconcile } = await import(
+            const { compensateInviteBump } = await import(
               "@/lib/billing-sync"
             );
-            await decrementSeatBumpAndReconcile(
-              billingWorkspaceId,
-              created.bumpedBy,
-            );
+            await compensateInviteBump(invite.id);
           } catch (stripeErr) {
             const message =
               stripeErr instanceof Error
@@ -318,7 +322,7 @@ export async function acceptInviteAction(
   const user = await requireUser();
   const token = String(formData.get("token") ?? "");
   const invite = await prisma.invite.findUnique({ where: { token } });
-  if (!invite || invite.status !== "PENDING" || invite.expiresAt < new Date()) {
+  if (!invite || invite.expiresAt < new Date()) {
     return { ok: false, error: "Invite is invalid or expired." };
   }
 
@@ -328,6 +332,36 @@ export async function acceptInviteAction(
     invite.targetEmail && user.email && invite.targetEmail === user.email;
   if (!matchesUsername && !matchesEmail) {
     return { ok: false, error: "This invite isn’t for your account." };
+  }
+
+  if (invite.status === "ACCEPTED") {
+    const already = await prisma.membership.findUnique({
+      where: {
+        workspaceId_userId: { workspaceId: invite.workspaceId, userId: user.id },
+      },
+      select: { id: true },
+    });
+    if (!already) {
+      return { ok: false, error: "Invite is invalid or expired." };
+    }
+    const { billingWorkspaceId: retryBillingId } =
+      await resolveBillingWorkspaceId(invite.workspaceId);
+    try {
+      const { reconcileSubscriptionSeatsToDb, retryPendingSeatSyncs } =
+        await import("@/lib/billing-sync");
+      await reconcileSubscriptionSeatsToDb(retryBillingId);
+      await retryPendingSeatSyncs();
+    } catch (err) {
+      const { enqueueSeatSyncRetry } = await import("@/lib/billing-sync");
+      await enqueueSeatSyncRetry(retryBillingId, err);
+      const message =
+        err instanceof Error ? err.message : "Could not accept that invite.";
+      return { ok: false, error: message };
+    }
+    redirect(`/app/w/${invite.workspaceId}`);
+  }
+  if (invite.status !== "PENDING") {
+    return { ok: false, error: "Invite is invalid or expired." };
   }
 
   const { billingWorkspaceId } = await resolveBillingWorkspaceId(
@@ -363,6 +397,13 @@ export async function acceptInviteAction(
           await tx.workspaceBilling.update({
             where: { workspaceId: billingWorkspaceId },
             data: { seatQuantity: nextSeats },
+          });
+          await tx.seatBump.create({
+            data: {
+              workspaceId: billingWorkspaceId,
+              inviteId: invite.id,
+              amount: bumpedBy,
+            },
           });
         }
       }
@@ -408,21 +449,23 @@ export async function acceptInviteAction(
         const { reconcileSubscriptionSeatsToDb } = await import(
           "@/lib/billing-sync"
         );
-        await reconcileSubscriptionSeatsToDb(billingWorkspaceId);
+        try {
+          await reconcileSubscriptionSeatsToDb(billingWorkspaceId);
+        } catch (syncErr) {
+          const { enqueueSeatSyncRetry } = await import("@/lib/billing-sync");
+          await enqueueSeatSyncRetry(billingWorkspaceId, syncErr);
+          throw syncErr;
+        }
       }
     }
   } catch (err) {
-    if (bumpedBy > 0) {
-      const accepted = await prisma.invite.findUnique({
-        where: { id: invite.id },
-        select: { status: true },
-      });
-      if (accepted?.status !== "ACCEPTED") {
-        const { decrementSeatBumpAndReconcile } = await import(
-          "@/lib/billing-sync"
-        );
-        await decrementSeatBumpAndReconcile(billingWorkspaceId, bumpedBy);
-      }
+    const accepted = await prisma.invite.findUnique({
+      where: { id: invite.id },
+      select: { status: true },
+    });
+    if (bumpedBy > 0 && accepted?.status !== "ACCEPTED") {
+      const { compensateInviteBump } = await import("@/lib/billing-sync");
+      await compensateInviteBump(invite.id);
     }
     const message =
       err instanceof Error ? err.message : "Could not accept that invite.";
