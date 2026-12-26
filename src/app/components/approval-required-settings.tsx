@@ -36,17 +36,32 @@ export function ApprovalRequiredSettings({
     .map((member) => `${member.userId}:${member.mustSendApproval ? "1" : "0"}`)
     .join("|");
   const [selected, setSelected] = useState(() => selectedFromMembers(members));
-  const [dirty, setDirty] = useState(() => new Set<string>());
+  const [serverSelected, setServerSelected] = useState(() =>
+    selectedFromMembers(members),
+  );
   const [syncedKey, setSyncedKey] = useState(membersKey);
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
   const [pending, startTransition] = useTransition();
 
+  function dirtyAgainst(current: Set<string>, baseline: Set<string>) {
+    const next = new Set<string>();
+    const ids = new Set([...current, ...baseline, ...members.map((member) => member.userId)]);
+    for (const userId of ids) {
+      if (current.has(userId) !== baseline.has(userId)) next.add(userId);
+    }
+    return next;
+  }
+
   if (membersKey !== syncedKey) {
+    const nextServer = selectedFromMembers(members);
     setSyncedKey(membersKey);
+    setServerSelected(nextServer);
     setSelected((current) => {
-      const next = selectedFromMembers(members);
-      for (const userId of dirty) {
+      const next = new Set(nextServer);
+      const previousDirty = dirtyAgainst(current, serverSelected);
+      for (const userId of previousDirty) {
+        if (!members.some((member) => member.userId === userId)) continue;
         if (current.has(userId)) next.add(userId);
         else next.delete(userId);
       }
@@ -54,13 +69,10 @@ export function ApprovalRequiredSettings({
     });
   }
 
+  const dirty = dirtyAgainst(selected, serverSelected);
+
   function toggle(userId: string) {
     setSaved(false);
-    setDirty((current) => {
-      const next = new Set(current);
-      next.add(userId);
-      return next;
-    });
     setSelected((current) => {
       const next = new Set(current);
       if (next.has(userId)) next.delete(userId);
@@ -71,21 +83,27 @@ export function ApprovalRequiredSettings({
 
   function save() {
     setError(null);
+    setSaved(false);
     startTransition(async () => {
+      const changed = dirtyAgainst(selected, serverSelected);
       const fd = new FormData();
       fd.set("workspaceId", workspaceId);
-      for (const userId of dirty) fd.append("memberId", userId);
-      for (const userId of dirty) {
+      for (const userId of changed) fd.append("memberId", userId);
+      for (const userId of changed) {
         if (selected.has(userId)) fd.append("mustSendApproval", userId);
       }
-      const result = await updateApprovalRequiredAction(null, fd);
-      if (result && !result.ok) {
-        setError(result.error);
-        return;
+      try {
+        const result = await updateApprovalRequiredAction(null, fd);
+        if (result && !result.ok) {
+          setError(result.error);
+          return;
+        }
+        setServerSelected(new Set(selected));
+        setSaved(true);
+        router.refresh();
+      } catch {
+        setError("Could not save approval rules. Try again.");
       }
-      setDirty(new Set());
-      setSaved(true);
-      router.refresh();
     });
   }
 
