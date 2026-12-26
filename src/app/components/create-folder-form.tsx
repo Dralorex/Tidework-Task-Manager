@@ -90,6 +90,14 @@ export function CreateFolderForm({
               </span>
             </span>
           </label>
+          <label className="flex cursor-pointer items-start gap-2 text-xs text-[color:var(--tide-deep)]">
+            <input type="checkbox" name="grantReview" value="1" className="mt-0.5" />
+            <span>Selected roles can review</span>
+          </label>
+          <label className="flex cursor-pointer items-start gap-2 text-xs text-[color:var(--tide-deep)]">
+            <input type="checkbox" name="grantAdmin" value="1" className="mt-0.5" />
+            <span>Selected roles can admin</span>
+          </label>
         </>
       ) : null}
     </InlineActionForm>

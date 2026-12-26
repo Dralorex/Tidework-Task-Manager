@@ -396,11 +396,35 @@ export async function createFolderAction(
       : roleIds.map((roleId) => ({
           roleId,
           canView: true,
-          canClaim: true,
-          canReview: false,
-          canAdmin: false,
+          canClaim: String(formData.get("grantClaim") ?? "1") !== "0",
+          canReview: String(formData.get("grantReview") ?? "") === "1",
+          canAdmin: String(formData.get("grantAdmin") ?? "") === "1",
         }));
 
+  if (
+    parent &&
+    adminExplicitAccess &&
+    (createdGrants.length > 0 || alwaysAccessible)
+  ) {
+    if (alwaysAccessible && createdGrants.length === 0) {
+      const parentRestricted =
+        parent.alwaysAccessible ||
+        parent.hideFromUnauthorized ||
+        parent.requiredRoles.length > 0;
+      if (parentRestricted && canSetAccess) {
+        const confirmKey = `always-child:${parent.id}`;
+        if (String(formData.get("confirmRestrict") ?? "") !== confirmKey) {
+          return {
+            ok: false,
+            needsConfirm: true,
+            confirmKey,
+            error:
+              "This always-viewable folder sits under a restricted parent. Ancestor limits still cap claim, review, and admin.",
+          };
+        }
+      }
+    }
+  }
   if (parent && adminExplicitAccess && createdGrants.length > 0) {
     const { loadFolderAccessRows, localGrantForRole, minGrantFlags } =
       await import("@/lib/folder-access");

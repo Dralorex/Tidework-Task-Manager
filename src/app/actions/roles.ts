@@ -673,7 +673,7 @@ export async function setFolderRolePermissionsAction(
   }
   if (!role) return { ok: false, error: "Role not found." };
 
-  const canView = flag(formData, "canView");
+  const canView = folder.alwaysAccessible ? true : flag(formData, "canView");
   const next = {
     canView,
     canClaim: canView && flag(formData, "canClaim"),
@@ -700,19 +700,21 @@ export async function setFolderRolePermissionsAction(
       },
     ]),
   );
-  const folderOpen = folderIsOpen({
-    grants: existing.map((row) => ({
-      roleId: row.roleId,
-      canView: row.canView,
-      canClaim: row.canClaim,
-      canReview: row.canReview,
-      canAdmin: row.canAdmin,
-    })),
-    requiredRoleIds: existing
-      .filter((row) => row.canView)
-      .map((row) => row.roleId),
-    hideFromUnauthorized: folder.hideFromUnauthorized,
-  });
+  const folderOpen =
+    !folder.alwaysAccessible &&
+    folderIsOpen({
+      grants: existing.map((row) => ({
+        roleId: row.roleId,
+        canView: row.canView,
+        canClaim: row.canClaim,
+        canReview: row.canReview,
+        canAdmin: row.canAdmin,
+      })),
+      requiredRoleIds: existing
+        .filter((row) => row.canView)
+        .map((row) => row.roleId),
+      hideFromUnauthorized: folder.hideFromUnauthorized,
+    });
   const planned = planMatrixGrantChange({
     roleIds: roles.map((workspaceRole) => workspaceRole.id),
     existingGrants,
@@ -751,7 +753,7 @@ export async function setFolderRolePermissionsAction(
   const reviewExpand = workspaceAdmin
     ? reviewOrAdminExpanded(existingGrants, planned.grants)
     : false;
-  const nextAlwaysAccessible = folder.alwaysAccessible && next.canView;
+  const nextAlwaysAccessible = folder.alwaysAccessible;
   const confirm = await boundFolderConfirm({
     formData,
     workspaceId,
@@ -776,9 +778,7 @@ export async function setFolderRolePermissionsAction(
     folderId,
     grants: planned.grants,
     allOpen: planned.allOpen,
-    extraFolderData: folder.alwaysAccessible && !next.canView
-      ? { alwaysAccessible: false }
-      : undefined,
+    extraFolderData: undefined,
   });
   return { ok: true };
 }

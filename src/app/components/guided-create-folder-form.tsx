@@ -228,6 +228,14 @@ export function GuidedCreateFolderForm({
               </span>
             </span>
           </label>
+          <label className="flex cursor-pointer items-start gap-2 rounded-lg px-1 py-1 text-xs text-[color:var(--tide-deep)]">
+            <input type="checkbox" name="grantReview" value="1" className="mt-0.5" />
+            <span>Selected roles can review</span>
+          </label>
+          <label className="flex cursor-pointer items-start gap-2 rounded-lg px-1 py-1 text-xs text-[color:var(--tide-deep)]">
+            <input type="checkbox" name="grantAdmin" value="1" className="mt-0.5" />
+            <span>Selected roles can admin</span>
+          </label>
         </>
       ) : canSetAccess ? (
         // Short track: still submit roles fields as empty / unused

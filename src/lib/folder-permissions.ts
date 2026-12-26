@@ -411,6 +411,9 @@ function folderAllowsLocalPermission(
 ) {
   if (permission === "view") return folderAllowsView(folder, userRoleIds);
   if (permission === "claim") {
+    if (folder.alwaysAccessible) {
+      return matchingGrant(folder, userRoleIds, "canClaim");
+    }
     if (folderIsOpen(folder)) return true;
     return matchingGrant(folder, userRoleIds, "canClaim");
   }

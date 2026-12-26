@@ -309,6 +309,19 @@ describe("folder role permissions", () => {
       }),
       true,
     );
+    const openAlways = folder({
+      id: "open-always",
+      name: "Open always",
+      hideFromUnauthorized: false,
+      alwaysAccessible: true,
+    });
+    const openAlwaysById = new Map([[openAlways.id, openAlways]]);
+    assert.equal(
+      canFolderPermission("open-always", openAlwaysById, new Set(), "claim", {
+        membershipRole: "MEMBER",
+      }),
+      false,
+    );
     assert.equal(
       canEditTask("lobby", lobbyById, new Set(), {
         membershipRole: "MEMBER",

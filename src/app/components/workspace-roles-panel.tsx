@@ -321,6 +321,7 @@ export function WorkspaceRolesPanel({
                     <tbody>
                       {folders.map((folder) => {
                         const grant = grantFor(folder, role.id, grants, folders);
+                        const local = localMatrixGrant(folder, role.id, grants);
                         const depth = folderDepth(folder, folders);
                         return (
                           <tr key={folder.id} className="border-t border-[color:var(--tide-deep)]/8">
@@ -357,17 +358,24 @@ export function WorkspaceRolesPanel({
                                     !canManage ||
                                     pending ||
                                     (folder.alwaysAccessible && key === "canView") ||
-                                    (key !== "canView" && !grant.canView)
+                                    (key !== "canView" && !grant.canView) ||
+                                    (local[key] && !grant[key])
+                                  }
+                                  title={
+                                    local[key] && !grant[key]
+                                      ? "A parent folder caps this grant. The stored child grant stays until you change it on a folder that allows it."
+                                      : undefined
                                   }
                                   onChange={(event) => {
                                     const on = event.target.checked;
                                     const next = {
-                                      canView: grant.canView,
-                                      canClaim: grant.canClaim,
-                                      canReview: grant.canReview,
-                                      canAdmin: grant.canAdmin,
+                                      canView: local.canView,
+                                      canClaim: local.canClaim,
+                                      canReview: local.canReview,
+                                      canAdmin: local.canAdmin,
                                       [key]: on,
                                     };
+                                    if (folder.alwaysAccessible) next.canView = true;
                                     if (key === "canView" && !on) {
                                       next.canClaim = false;
                                       next.canReview = false;
