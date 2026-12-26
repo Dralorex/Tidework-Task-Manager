@@ -28,7 +28,9 @@ import type { ActionResult } from "@/app/actions/auth";
 import {
   assertCanAddMember,
   assertCanCreateFreeWorkspace,
+  countOrgPendingInvites,
   getWorkspaceEntitlements,
+  resolveBillingWorkspaceId,
 } from "@/lib/entitlements";
 import { recountSeatsAfterMembershipChange } from "@/lib/seat-recount";
 import { isPaidPlan, SEAT_FREE_INCLUDED } from "@/lib/plans";
@@ -155,9 +157,13 @@ export async function inviteMemberAction(
 
   let invite;
   try {
+    const { billingWorkspaceId } = await resolveBillingWorkspaceId(workspaceId);
     const created = await prisma.$transaction(async (tx) => {
-      await tx.$executeRaw`SELECT id FROM "Workspace" WHERE id = ${workspaceId} FOR UPDATE`;
-      await tx.$executeRaw`SELECT id FROM "WorkspaceBilling" WHERE "workspaceId" = ${workspaceId} FOR UPDATE`;
+      await tx.$executeRaw`SELECT id FROM "Workspace" WHERE id = ${billingWorkspaceId} FOR UPDATE`;
+      await tx.$executeRaw`SELECT id FROM "WorkspaceBilling" WHERE "workspaceId" = ${billingWorkspaceId} FOR UPDATE`;
+      if (billingWorkspaceId !== workspaceId) {
+        await tx.$executeRaw`SELECT id FROM "Workspace" WHERE id = ${workspaceId} FOR UPDATE`;
+      }
       const pendingDuplicate = await tx.invite.findFirst({
         where: {
           workspaceId,
@@ -172,13 +178,7 @@ export async function inviteMemberAction(
       if (pendingDuplicate) {
         throw new Error("An invite is already pending for that person.");
       }
-      const pendingInviteCount = await tx.invite.count({
-        where: {
-          workspaceId,
-          status: "PENDING",
-          expiresAt: { gt: new Date() },
-        },
-      });
+      const pendingInviteCount = await countOrgPendingInvites(workspaceId, tx);
       const entitlements = await getWorkspaceEntitlements(workspaceId);
       const reservedCount = entitlements.memberCount + pendingInviteCount;
       const seatGate = await assertCanAddMember(workspaceId, reservedCount);
@@ -202,7 +202,7 @@ export async function inviteMemberAction(
       let bumpedBy = 0;
       let seatsAfterBump = seatsBeforeBump;
       const billing = await tx.workspaceBilling.findUnique({
-        where: { workspaceId },
+        where: { workspaceId: billingWorkspaceId },
         select: { seatQuantity: true, compAllPlans: true },
       });
       if (
@@ -215,7 +215,7 @@ export async function inviteMemberAction(
         bumpedBy = seatsAfterBump - billing.seatQuantity;
         if (bumpedBy > 0) {
           await tx.workspaceBilling.update({
-            where: { workspaceId },
+            where: { workspaceId: billingWorkspaceId },
             data: { seatQuantity: seatsAfterBump },
           });
         }
@@ -233,21 +233,31 @@ export async function inviteMemberAction(
     invite = created.row;
     if (created.bumpedBy > 0) {
       try {
-        await recountSeatsAfterMembershipChange(workspaceId);
+        await recountSeatsAfterMembershipChange(billingWorkspaceId);
         if (created.needsStripeSync) {
           const { reconcileSubscriptionSeatsToDb } = await import(
             "@/lib/billing-sync"
           );
-          await reconcileSubscriptionSeatsToDb(workspaceId);
+          await reconcileSubscriptionSeatsToDb(billingWorkspaceId);
         }
       } catch (err) {
-        await prisma.invite.delete({ where: { id: invite.id } }).catch(() => null);
+        const removed = await prisma.invite.deleteMany({
+          where: { id: invite.id, status: "PENDING" },
+        });
+        if (removed.count === 0) {
+          const message =
+            err instanceof Error ? err.message : "Could not add a billed seat.";
+          return { ok: false, error: message };
+        }
         if (created.bumpedBy > 0) {
           try {
             const { decrementSeatBumpAndReconcile } = await import(
               "@/lib/billing-sync"
             );
-            await decrementSeatBumpAndReconcile(workspaceId, created.bumpedBy);
+            await decrementSeatBumpAndReconcile(
+              billingWorkspaceId,
+              created.bumpedBy,
+            );
           } catch (stripeErr) {
             const message =
               stripeErr instanceof Error
@@ -320,66 +330,104 @@ export async function acceptInviteAction(
     return { ok: false, error: "This invite isn’t for your account." };
   }
 
-  const seatGate = await assertCanAddMember(invite.workspaceId);
-  if (!seatGate.ok) {
-    return { ok: false, error: seatGate.error };
-  }
-  if (
-    seatGate.ok &&
-    (isPaidPlan(seatGate.ent.plan) ||
-      seatGate.ent.seatQuantity > SEAT_FREE_INCLUDED) &&
-    seatGate.ent.memberCount >= seatGate.ent.seatQuantity
-  ) {
-    try {
-      const { bumpSubscriptionSeats } = await import("@/lib/billing-sync");
-      await bumpSubscriptionSeats(
-        invite.workspaceId,
-        seatGate.ent.memberCount + 1,
-      );
-    } catch (err) {
-      const message =
-        err instanceof Error ? err.message : "Could not add a billed seat.";
-      return { ok: false, error: message };
+  const { billingWorkspaceId } = await resolveBillingWorkspaceId(
+    invite.workspaceId,
+  );
+  let bumpedBy = 0;
+  try {
+    await prisma.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT id FROM "Workspace" WHERE id = ${billingWorkspaceId} FOR UPDATE`;
+      await tx.$executeRaw`SELECT id FROM "WorkspaceBilling" WHERE "workspaceId" = ${billingWorkspaceId} FOR UPDATE`;
+      const pending = await tx.invite.findUnique({ where: { id: invite.id } });
+      if (!pending || pending.status !== "PENDING") {
+        throw new Error("Invite is invalid or expired.");
+      }
+      const seatGate = await assertCanAddMember(invite.workspaceId);
+      if (!seatGate.ok) throw new Error(seatGate.error);
+      if (
+        (isPaidPlan(seatGate.ent.plan) ||
+          seatGate.ent.seatQuantity > SEAT_FREE_INCLUDED) &&
+        seatGate.ent.memberCount >= seatGate.ent.seatQuantity
+      ) {
+        const billing = await tx.workspaceBilling.findUnique({
+          where: { workspaceId: billingWorkspaceId },
+          select: { seatQuantity: true },
+        });
+        if (!billing) throw new Error("Workspace billing is missing.");
+        const nextSeats = Math.max(
+          seatGate.ent.memberCount + 1,
+          billing.seatQuantity,
+        );
+        bumpedBy = nextSeats - billing.seatQuantity;
+        if (bumpedBy > 0) {
+          await tx.workspaceBilling.update({
+            where: { workspaceId: billingWorkspaceId },
+            data: { seatQuantity: nextSeats },
+          });
+        }
+      }
+      const existingMembership = await tx.membership.findUnique({
+        where: {
+          workspaceId_userId: {
+            workspaceId: invite.workspaceId,
+            userId: user.id,
+          },
+        },
+        select: { id: true },
+      });
+      if (!existingMembership) {
+        await tx.membership.create({
+          data: {
+            workspaceId: invite.workspaceId,
+            userId: user.id,
+            role: invite.role,
+            mustSendApproval: defaultMustSendApproval(invite.role),
+          },
+        });
+      }
+      await tx.invite.update({
+        where: { id: invite.id },
+        data: { status: "ACCEPTED" },
+      });
+      await tx.notification.updateMany({
+        where: {
+          userId: user.id,
+          type: "WORKSPACE_INVITE",
+          read: false,
+          meta: { contains: invite.token },
+        },
+        data: { read: true },
+      });
+    });
+    if (bumpedBy > 0) {
+      const billing = await prisma.workspaceBilling.findUnique({
+        where: { workspaceId: billingWorkspaceId },
+        select: { compAllPlans: true },
+      });
+      if (billing && !billing.compAllPlans) {
+        const { reconcileSubscriptionSeatsToDb } = await import(
+          "@/lib/billing-sync"
+        );
+        await reconcileSubscriptionSeatsToDb(billingWorkspaceId);
+      }
     }
+  } catch (err) {
+    if (bumpedBy > 0) {
+      const accepted = await prisma.invite.findUnique({
+        where: { id: invite.id },
+        select: { status: true },
+      });
+      if (accepted?.status !== "ACCEPTED") {
+        const { decrementSeatBumpAndReconcile } = await import(
+          "@/lib/billing-sync"
+        );
+        await decrementSeatBumpAndReconcile(billingWorkspaceId, bumpedBy);
+      }
+    }
+    const message =
+      err instanceof Error ? err.message : "Could not accept that invite.";
+    return { ok: false, error: message };
   }
-
-  const existingMembership = await prisma.membership.findUnique({
-    where: {
-      workspaceId_userId: {
-        workspaceId: invite.workspaceId,
-        userId: user.id,
-      },
-    },
-    select: { id: true },
-  });
-
-  await prisma.$transaction([
-    ...(existingMembership
-      ? []
-      : [
-          prisma.membership.create({
-            data: {
-              workspaceId: invite.workspaceId,
-              userId: user.id,
-              role: invite.role,
-              mustSendApproval: defaultMustSendApproval(invite.role),
-            },
-          }),
-        ]),
-    prisma.invite.update({
-      where: { id: invite.id },
-      data: { status: "ACCEPTED" },
-    }),
-    prisma.notification.updateMany({
-      where: {
-        userId: user.id,
-        type: "WORKSPACE_INVITE",
-        read: false,
-        meta: { contains: invite.token },
-      },
-      data: { read: true },
-    }),
-  ]);
 
   await handleBirthdayOnWorkspaceJoin(user.id, invite.workspaceId);
   const { syncWorkspaceGroupMembers } = await import("@/lib/workspace-group-chats");

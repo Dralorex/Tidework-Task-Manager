@@ -9,6 +9,7 @@ import { isOwnerOnlyAction, requireMembership } from "@/lib/permissions";
 import {
   applySubscriptionChange,
   createCheckoutSubscription,
+  withBillingSeatSerialization,
 } from "@/lib/billing-sync";
 import { quoteBillingChange } from "@/lib/billing-quote";
 import { estimateTaxCents } from "@/lib/billing-tax";
@@ -506,20 +507,22 @@ export async function applyWorkspaceBillingAction(
   const seatError = checkoutQuoteError(plan, seats, ent.memberCount);
   if (seatError) return { ok: false, error: seatError };
   const billedSeats = Math.max(5, seats);
+  const { resolveBillingWorkspaceId } = await import("@/lib/entitlements");
+  const { billingWorkspaceId } = await resolveBillingWorkspaceId(workspaceId);
   const priorBilling = await prisma.workspaceBilling.findUnique({
-    where: { workspaceId },
+    where: { workspaceId: billingWorkspaceId },
     select: { taxUse: true },
   });
   const previousTaxUse = parseTaxUse(priorBilling?.taxUse);
   const taxUse = parseTaxUse(String(formData.get("taxUse") ?? ""));
   const taxUseChanged = previousTaxUse !== taxUse;
   await prisma.workspaceBilling.update({
-    where: { workspaceId },
+    where: { workspaceId: billingWorkspaceId },
     data: { taxUse },
   });
 
   const billing = await prisma.workspaceBilling.findUnique({
-    where: { workspaceId },
+    where: { workspaceId: billingWorkspaceId },
   });
   const combineDone = String(formData.get("combineDone") ?? "") === "1";
   if (
@@ -538,19 +541,25 @@ export async function applyWorkspaceBillingAction(
   }
   const foreverComp = Boolean(billing?.compAllPlans && !billing.discountEndsAt);
   if (foreverComp) {
-    await prisma.workspaceBilling.update({
-      where: { workspaceId },
-      data: {
-        plan,
-        status: "ACTIVE",
-        interval: "MONTHLY",
-        seatQuantity: billedSeats,
-        pendingPlan: null,
-        pendingSeatQuantity: null,
-        pendingEffectiveAt: null,
-        paymentGraceUntil: null,
-        autoCloseEmptySeats: plan === "ENTERPRISE" ? autoClose : false,
-      },
+    await withBillingSeatSerialization(billingWorkspaceId, async () => {
+      await prisma.$transaction(async (tx) => {
+        await tx.$executeRaw`SELECT id FROM "Workspace" WHERE id = ${billingWorkspaceId} FOR UPDATE`;
+        await tx.$executeRaw`SELECT id FROM "WorkspaceBilling" WHERE "workspaceId" = ${billingWorkspaceId} FOR UPDATE`;
+        await tx.workspaceBilling.update({
+          where: { workspaceId: billingWorkspaceId },
+          data: {
+            plan,
+            status: "ACTIVE",
+            interval: "MONTHLY",
+            seatQuantity: billedSeats,
+            pendingPlan: null,
+            pendingSeatQuantity: null,
+            pendingEffectiveAt: null,
+            paymentGraceUntil: null,
+            autoCloseEmptySeats: plan === "ENTERPRISE" ? autoClose : false,
+          },
+        });
+      });
     });
     revalidatePath(`/app/w/${workspaceId}`);
     revalidatePath(`/app/w/${workspaceId}/billing`);
@@ -578,14 +587,14 @@ export async function applyWorkspaceBillingAction(
   }
 
   await prisma.workspaceBilling.update({
-    where: { workspaceId },
+    where: { workspaceId: billingWorkspaceId },
     data: { autoCloseEmptySeats: plan === "ENTERPRISE" ? autoClose : false },
   }).catch(() => undefined);
 
   let applied: Awaited<ReturnType<typeof applySubscriptionChange>>;
   try {
     applied = await applySubscriptionChange({
-      workspaceId,
+      workspaceId: billingWorkspaceId,
       nextPlan: plan,
       nextSeats: billedSeats,
       taxUseChanged,
@@ -598,7 +607,7 @@ export async function applyWorkspaceBillingAction(
       missingStripeResource(message, "customer")
     ) {
       await prisma.workspaceBilling.update({
-        where: { workspaceId },
+        where: { workspaceId: billingWorkspaceId },
         data: {
           stripeSubscriptionId: null,
           stripeBaseItemId: null,
@@ -610,7 +619,7 @@ export async function applyWorkspaceBillingAction(
       if (taxUseChanged) {
         await prisma.workspaceBilling
           .update({
-            where: { workspaceId },
+            where: { workspaceId: billingWorkspaceId },
             data: { taxUse: previousTaxUse },
           })
           .catch(() => undefined);
@@ -661,7 +670,7 @@ export async function applyWorkspaceBillingAction(
   async function openCheckout(skipTax: boolean, coupon: string | null, forCustomer: string) {
     return createCheckoutSubscription({
       customerId: forCustomer,
-      workspaceId,
+      workspaceId: billingWorkspaceId,
       plan: paidPlan,
       interval: "MONTHLY",
       seats: billedSeats,
@@ -695,7 +704,7 @@ export async function applyWorkspaceBillingAction(
     }
     if (missingStripeResource(message, "coupon")) {
       await prisma.workspaceBilling.update({
-        where: { workspaceId },
+        where: { workspaceId: billingWorkspaceId },
         data: { stripeCouponId: null },
       });
       couponId = await stripeCouponForCheckout(workspaceId);

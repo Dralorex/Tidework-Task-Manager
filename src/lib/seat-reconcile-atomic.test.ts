@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { after, before, describe, it, mock } from "node:test";
 import {
   canSeedTestDatabase,
@@ -6,10 +7,36 @@ import {
 } from "../../e2e/fixtures/guard";
 
 let sessionToken = "";
+const sessionStore = new AsyncLocalStorage<string>();
 let failNextStripeWrite = false;
+let failAfter: "update" | "meta" | "create" | null = null;
 
-type MockItem = { id: string; subscription: string; price: string };
-type MockPrice = { id: string; unit_amount: number; metadata: Record<string, string> };
+type MockItem = { id: string; subscription: string; price: string; deleted?: boolean };
+type MockPrice = {
+  id: string;
+  unit_amount: number;
+  active: boolean;
+  product: string;
+  recurring: { interval: string };
+  metadata: Record<string, string>;
+};
+
+const idempotency = new Map<string, { params: string; result: unknown }>();
+
+function replay<T>(key: string | undefined, params: unknown, run: () => T): T {
+  if (!key) return run();
+  const encoded = JSON.stringify(params);
+  const prior = idempotency.get(key);
+  if (prior) {
+    if (prior.params !== encoded) {
+      throw new Error("Keys for idempotent requests can only be used with the same parameters.");
+    }
+    return prior.result as T;
+  }
+  const result = run();
+  idempotency.set(key, { params: encoded, result });
+  return result;
+}
 
 const stripeState = {
   products: [] as Array<{ id: string; active: boolean; metadata: Record<string, string>; tax_code: string }>,
@@ -18,6 +45,7 @@ const stripeState = {
   subscriptions: new Map<string, { id: string; metadata: Record<string, string> }>(),
   createdItemCount: 0,
   createdPriceCount: 0,
+  archivedPriceCount: 0,
 };
 
 function resetStripe() {
@@ -27,7 +55,10 @@ function resetStripe() {
   stripeState.subscriptions.clear();
   stripeState.createdItemCount = 0;
   stripeState.createdPriceCount = 0;
+  stripeState.archivedPriceCount = 0;
+  idempotency.clear();
   failNextStripeWrite = false;
+  failAfter = null;
 }
 
 const stripeMock = {
@@ -50,51 +81,127 @@ const stripeMock = {
     },
   },
   prices: {
-    create: async (data: {
-      unit_amount: number;
-      metadata: Record<string, string>;
-    }) => {
+    list: async (opts?: { product?: string; active?: boolean }) => ({
+      data: [...stripeState.prices.values()].filter(
+        (price) =>
+          (!opts?.product || price.product === opts.product) &&
+          (opts?.active == null || price.active === opts.active),
+      ),
+    }),
+    create: async (
+      data: {
+        unit_amount: number;
+        product: string;
+        recurring: { interval: string };
+        metadata: Record<string, string>;
+      },
+      opts?: { idempotencyKey?: string },
+    ) => {
       if (failNextStripeWrite) {
         failNextStripeWrite = false;
         throw new Error("forced Stripe failure");
       }
-      stripeState.createdPriceCount += 1;
-      const price = {
-        id: `price_${stripeState.createdPriceCount}`,
-        unit_amount: data.unit_amount,
-        metadata: data.metadata,
-      };
-      stripeState.prices.set(price.id, price);
+      return replay(opts?.idempotencyKey, data, () => {
+        stripeState.createdPriceCount += 1;
+        const price = {
+          id: `price_${stripeState.createdPriceCount}`,
+          unit_amount: data.unit_amount,
+          active: true,
+          product: data.product,
+          recurring: data.recurring,
+          metadata: data.metadata,
+        };
+        stripeState.prices.set(price.id, price);
+        return price;
+      });
+    },
+    retrieve: async (id: string) => {
+      const price = stripeState.prices.get(id);
+      if (!price) throw new Error(`missing price ${id}`);
+      return price;
+    },
+    update: async (id: string, data: { active?: boolean }) => {
+      const price = stripeState.prices.get(id);
+      if (!price) throw new Error(`missing price ${id}`);
+      if (data.active === false && price.active) {
+        price.active = false;
+        stripeState.archivedPriceCount += 1;
+      }
       return price;
     },
   },
   subscriptionItems: {
-    create: async (data: { subscription: string; price: string }) => {
-      stripeState.createdItemCount += 1;
-      const item = {
-        id: `si_${stripeState.createdItemCount}`,
-        subscription: data.subscription,
-        price: data.price,
-      };
-      stripeState.items.set(item.id, item);
+    create: async (
+      data: { subscription: string; price: string },
+      opts?: { idempotencyKey?: string },
+    ) => {
+      const item = replay(opts?.idempotencyKey, data, () => {
+        stripeState.createdItemCount += 1;
+        const created = {
+          id: `si_${stripeState.createdItemCount}`,
+          subscription: data.subscription,
+          price: data.price,
+        };
+        stripeState.items.set(created.id, created);
+        return created;
+      });
+      if (failAfter === "create") {
+        failAfter = null;
+        throw new Error("forced Stripe failure after item create");
+      }
       return item;
     },
-    update: async (id: string, data: { price: string }) => {
+    retrieve: async (id: string) => {
       const item = stripeState.items.get(id);
-      if (!item) throw new Error(`missing seat item ${id}`);
-      item.price = data.price;
+      if (!item || item.deleted) throw new Error(`missing seat item ${id}`);
       return item;
     },
-    del: async (id: string) => {
-      stripeState.items.delete(id);
-      return { id, deleted: true };
+    update: async (
+      id: string,
+      data: { price: string },
+      opts?: { idempotencyKey?: string },
+    ) => {
+      const item = replay(opts?.idempotencyKey, { id, ...data }, () => {
+        const current = stripeState.items.get(id);
+        if (!current || current.deleted) throw new Error(`missing seat item ${id}`);
+        current.price = data.price;
+        return current;
+      });
+      if (failAfter === "update") {
+        failAfter = null;
+        throw new Error("forced Stripe failure after item update");
+      }
+      return item;
+    },
+    del: async (id: string, _data?: unknown, opts?: { idempotencyKey?: string }) => {
+      return replay(opts?.idempotencyKey, { id }, () => {
+        const item = stripeState.items.get(id);
+        if (item) item.deleted = true;
+        stripeState.items.delete(id);
+        return { id, deleted: true };
+      });
     },
   },
   subscriptions: {
-    update: async (id: string, data: { metadata: Record<string, string> }) => {
+    retrieve: async (id: string) => {
       const current = stripeState.subscriptions.get(id) ?? { id, metadata: {} };
-      current.metadata = data.metadata;
-      stripeState.subscriptions.set(id, current);
+      return current;
+    },
+    update: async (
+      id: string,
+      data: { metadata: Record<string, string> },
+      opts?: { idempotencyKey?: string },
+    ) => {
+      const current = replay(opts?.idempotencyKey, { id, ...data }, () => {
+        const row = stripeState.subscriptions.get(id) ?? { id, metadata: {} };
+        row.metadata = data.metadata;
+        stripeState.subscriptions.set(id, row);
+        return row;
+      });
+      if (failAfter === "meta") {
+        failAfter = null;
+        throw new Error("forced Stripe failure after metadata");
+      }
       return current;
     },
   },
@@ -103,10 +210,10 @@ const stripeMock = {
 mock.module("next/headers", {
   namedExports: {
     cookies: async () => ({
-      get: (name: string) =>
-        name === "rowgon_session" && sessionToken
-          ? { value: sessionToken }
-          : undefined,
+      get: (name: string) => {
+        const token = sessionStore.getStore() ?? sessionToken;
+        return name === "rowgon_session" && token ? { value: token } : undefined;
+      },
       set: () => {},
       delete: () => {},
     }),
@@ -146,10 +253,15 @@ const stamp = `r8p1-${Date.now()}`;
 
 type InviteMemberAction =
   typeof import("../app/actions/workspaces").inviteMemberAction;
+type AcceptInviteAction =
+  typeof import("../app/actions/workspaces").acceptInviteAction;
 type Reconcile = typeof import("./billing-sync").reconcileSubscriptionSeatsToDb;
+type ApplyChange = typeof import("./billing-sync").applySubscriptionChange;
 
 let inviteMemberAction: InviteMemberAction;
+let acceptInviteAction: AcceptInviteAction;
 let reconcileSubscriptionSeatsToDb: Reconcile;
+let applySubscriptionChange: ApplyChange;
 
 let ownerToken = "";
 let capWorkspaceId = "";
@@ -206,8 +318,12 @@ describe(
   () => {
     before(async () => {
       resetStripe();
-      ({ inviteMemberAction } = await import("../app/actions/workspaces"));
-      ({ reconcileSubscriptionSeatsToDb } = await import("./billing-sync"));
+      ({ inviteMemberAction, acceptInviteAction } = await import(
+        "../app/actions/workspaces"
+      ));
+      ({ reconcileSubscriptionSeatsToDb, applySubscriptionChange } = await import(
+        "./billing-sync"
+      ));
 
       const owner = await makeUser("owner");
       ownerToken = await makeSession(owner.id);
@@ -309,6 +425,9 @@ describe(
 
     after(async () => {
       sessionToken = "";
+      await prisma.workspace.deleteMany({
+        where: { name: { startsWith: stamp } },
+      });
       for (const id of [
         capWorkspaceId,
         reconcileWorkspaceId,
@@ -459,6 +578,328 @@ describe(
         },
       });
       assert.equal(invites, 1);
+    });
+
+    it("non-master org invite bumps master seats and sibling invites at org cap keep one invite", async () => {
+      const owner = await makeUser("org-owner");
+      const ownerSession = await makeSession(owner.id);
+      sessionToken = ownerSession;
+      const master = await prisma.workspace.create({
+        data: { name: `${stamp}-org-master`, ownerId: owner.id },
+      });
+      const childA = await prisma.workspace.create({
+        data: { name: `${stamp}-org-a`, ownerId: owner.id },
+      });
+      const childB = await prisma.workspace.create({
+        data: { name: `${stamp}-org-b`, ownerId: owner.id },
+      });
+      await prisma.membership.create({
+        data: { workspaceId: master.id, userId: owner.id, role: "OWNER" },
+      });
+      await prisma.membership.create({
+        data: { workspaceId: childA.id, userId: owner.id, role: "OWNER" },
+      });
+      await prisma.membership.create({
+        data: { workspaceId: childB.id, userId: owner.id, role: "OWNER" },
+      });
+      const organization = await prisma.organization.create({
+        data: { name: `${stamp}-org`, masterWorkspaceId: master.id },
+      });
+      await prisma.workspace.updateMany({
+        where: { id: { in: [master.id, childA.id, childB.id] } },
+        data: { organizationId: organization.id },
+      });
+      await fillMembers(master.id, 5, "org-fill");
+      await prisma.workspaceBilling.create({
+        data: {
+          workspaceId: master.id,
+          plan: "FREE",
+          status: "ACTIVE",
+          interval: "MONTHLY",
+          seatQuantity: 6,
+          stripeSubscriptionId: `${stamp}-org-sub`,
+          compAllPlans: false,
+        },
+      });
+      stripeState.subscriptions.set(`${stamp}-org-sub`, {
+        id: `${stamp}-org-sub`,
+        metadata: { seats: "6" },
+      });
+      const childBillingBefore = await prisma.workspaceBilling.findUnique({
+        where: { workspaceId: childA.id },
+      });
+      const invitee = await makeUser("org-invitee");
+      const bumped = await inviteMemberAction(
+        null,
+        form({
+          workspaceId: childA.id,
+          target: invitee.username,
+          role: "MEMBER",
+        }),
+      );
+      assert.equal(bumped.ok, true, bumped.ok ? "" : bumped.error);
+      const masterBilling = await prisma.workspaceBilling.findUniqueOrThrow({
+        where: { workspaceId: master.id },
+      });
+      assert.equal(masterBilling.seatQuantity, 7);
+      assert.equal(stripeSeats(`${stamp}-org-sub`), 7);
+      assert.equal(seatItemsFor(`${stamp}-org-sub`).length, 1);
+      const childBillingAfter = await prisma.workspaceBilling.findUnique({
+        where: { workspaceId: childA.id },
+      });
+      assert.equal(childBillingAfter?.seatQuantity ?? null, childBillingBefore?.seatQuantity ?? null);
+
+      await prisma.workspaceBilling.update({
+        where: { workspaceId: master.id },
+        data: { seatQuantity: 10 },
+      });
+      await prisma.invite.deleteMany({ where: { workspaceId: childA.id } });
+      await fillMembers(childB.id, 3, "org-cap");
+      const first = await makeUser("sib-a");
+      const second = await makeUser("sib-b");
+      const [one, two] = await Promise.all([
+        inviteMemberAction(
+          null,
+          form({ workspaceId: childA.id, target: first.username, role: "MEMBER" }),
+        ),
+        inviteMemberAction(
+          null,
+          form({ workspaceId: childB.id, target: second.username, role: "MEMBER" }),
+        ),
+      ]);
+      const wins = [one, two].filter((row) => row.ok);
+      assert.equal(wins.length, 1);
+      const pending = await prisma.invite.count({
+        where: {
+          workspaceId: { in: [childA.id, childB.id] },
+          status: "PENDING",
+        },
+      });
+      assert.equal(pending, 1);
+
+      await prisma.workspace.deleteMany({
+        where: { id: { in: [childA.id, childB.id, master.id] } },
+      });
+      await prisma.organization.delete({ where: { id: organization.id } });
+    });
+
+    it("seat cycles and delete-readd keep Stripe aligned and never store a deleted item", async () => {
+      const cycleId = reconcileWorkspaceId;
+      const sub = `${stamp}-recon-sub`;
+      for (const seats of [6, 7, 6, 7]) {
+        await prisma.workspaceBilling.update({
+          where: { workspaceId: cycleId },
+          data: { seatQuantity: seats },
+        });
+        await reconcileSubscriptionSeatsToDb(cycleId);
+        const billing = await prisma.workspaceBilling.findUniqueOrThrow({
+          where: { workspaceId: cycleId },
+        });
+        assert.equal(billing.seatQuantity, seats);
+        assert.equal(stripeSeats(sub), seats);
+        if (seats > 5) {
+          assert.equal(seatItemsFor(sub).length, 1);
+          assert.equal(billing.stripeSeatItemId, seatItemsFor(sub)[0]?.id);
+        }
+      }
+      for (const seats of [5, 7, 5, 7]) {
+        await prisma.workspaceBilling.update({
+          where: { workspaceId: cycleId },
+          data: { seatQuantity: seats },
+        });
+        await reconcileSubscriptionSeatsToDb(cycleId);
+        const billing = await prisma.workspaceBilling.findUniqueOrThrow({
+          where: { workspaceId: cycleId },
+        });
+        assert.equal(stripeSeats(sub), seats);
+        if (seats <= 5) {
+          assert.equal(billing.stripeSeatItemId, null);
+          assert.equal(seatItemsFor(sub).length, 0);
+        } else {
+          assert.ok(billing.stripeSeatItemId);
+          assert.equal(seatItemsFor(sub).some((item) => item.id === billing.stripeSeatItemId), true);
+        }
+      }
+    });
+
+    it("interval change at the same seat count succeeds without an idempotency wedge", async () => {
+      await prisma.workspaceBilling.update({
+        where: { workspaceId: reconcileWorkspaceId },
+        data: { seatQuantity: 7, interval: "MONTHLY" },
+      });
+      await reconcileSubscriptionSeatsToDb(reconcileWorkspaceId);
+      await prisma.workspaceBilling.update({
+        where: { workspaceId: reconcileWorkspaceId },
+        data: { interval: "YEARLY" },
+      });
+      await reconcileSubscriptionSeatsToDb(reconcileWorkspaceId);
+      const billing = await prisma.workspaceBilling.findUniqueOrThrow({
+        where: { workspaceId: reconcileWorkspaceId },
+      });
+      assert.equal(billing.interval, "YEARLY");
+      assert.equal(stripeSeats(`${stamp}-recon-sub`), 7);
+      assert.equal(seatItemsFor(`${stamp}-recon-sub`).length, 1);
+    });
+
+    it("concurrent plan-change and reconcile create exactly one seat item", async () => {
+      await prisma.workspaceBilling.update({
+        where: { workspaceId: failWorkspaceId },
+        data: {
+          plan: "TEAM",
+          seatQuantity: 7,
+          stripeSeatItemId: null,
+          stripeBaseItemId: null,
+          stripeSubscriptionId: `${stamp}-fail-sub`,
+          interval: "MONTHLY",
+        },
+      });
+      for (const item of seatItemsFor(`${stamp}-fail-sub`)) {
+        stripeState.items.delete(item.id);
+      }
+      await Promise.all([
+        applySubscriptionChange({
+          workspaceId: failWorkspaceId,
+          nextPlan: "TEAM",
+          nextSeats: 8,
+        }),
+        reconcileSubscriptionSeatsToDb(failWorkspaceId),
+      ]);
+      assert.equal(seatItemsFor(`${stamp}-fail-sub`).length, 1);
+      const billing = await prisma.workspaceBilling.findUniqueOrThrow({
+        where: { workspaceId: failWorkspaceId },
+      });
+      assert.ok(billing.stripeSeatItemId);
+      assert.equal(
+        seatItemsFor(`${stamp}-fail-sub`).some((item) => item.id === billing.stripeSeatItemId),
+        true,
+      );
+    });
+
+    it("Stripe failure after item update or metadata surfaces and retry converges", async () => {
+      await prisma.workspaceBilling.update({
+        where: { workspaceId: dupWorkspaceId },
+        data: { seatQuantity: 7, compAllPlans: false },
+      });
+      await reconcileSubscriptionSeatsToDb(dupWorkspaceId);
+      const beforeItems = stripeState.createdItemCount;
+      await prisma.workspaceBilling.update({
+        where: { workspaceId: dupWorkspaceId },
+        data: { seatQuantity: 8 },
+      });
+      failAfter = "update";
+      await assert.rejects(
+        () => reconcileSubscriptionSeatsToDb(dupWorkspaceId),
+        /forced Stripe failure after item update/,
+      );
+      await reconcileSubscriptionSeatsToDb(dupWorkspaceId);
+      assert.equal(stripeSeats(`${stamp}-dup-sub`), 8);
+      assert.equal(seatItemsFor(`${stamp}-dup-sub`).length, 1);
+      assert.equal(stripeState.createdItemCount, beforeItems);
+
+      await prisma.workspaceBilling.update({
+        where: { workspaceId: dupWorkspaceId },
+        data: { seatQuantity: 9 },
+      });
+      failAfter = "meta";
+      await assert.rejects(
+        () => reconcileSubscriptionSeatsToDb(dupWorkspaceId),
+        /forced Stripe failure after metadata/,
+      );
+      await reconcileSubscriptionSeatsToDb(dupWorkspaceId);
+      const billing = await prisma.workspaceBilling.findUniqueOrThrow({
+        where: { workspaceId: dupWorkspaceId },
+      });
+      assert.equal(billing.seatQuantity, 9);
+      assert.equal(stripeSeats(`${stamp}-dup-sub`), 9);
+      assert.equal(seatItemsFor(`${stamp}-dup-sub`).length, 1);
+    });
+
+    it("concurrent accepts at cap never exceed seats", async () => {
+      sessionToken = ownerToken;
+      const workspace = await prisma.workspace.create({
+        data: { name: `${stamp}-accept-cap`, ownerId: (await prisma.workspace.findUniqueOrThrow({ where: { id: capWorkspaceId } })).ownerId },
+      });
+      const ownerId = workspace.ownerId;
+      await prisma.membership.create({
+        data: { workspaceId: workspace.id, userId: ownerId, role: "OWNER" },
+      });
+      await fillMembers(workspace.id, 8, "accept-fill");
+      await prisma.workspaceBilling.create({
+        data: {
+          workspaceId: workspace.id,
+          plan: "FREE",
+          status: "ACTIVE",
+          interval: "MONTHLY",
+          seatQuantity: 10,
+          compAllPlans: true,
+        },
+      });
+      const one = await makeUser("accept-a");
+      const two = await makeUser("accept-b");
+      const inviteA = await prisma.invite.create({
+        data: {
+          workspaceId: workspace.id,
+          invitedById: ownerId,
+          targetUsername: one.username,
+          role: "MEMBER",
+          token: `${stamp}-accept-a`,
+          expiresAt: new Date(Date.now() + 86400000),
+        },
+      });
+      const inviteB = await prisma.invite.create({
+        data: {
+          workspaceId: workspace.id,
+          invitedById: ownerId,
+          targetUsername: two.username,
+          role: "MEMBER",
+          token: `${stamp}-accept-b`,
+          expiresAt: new Date(Date.now() + 86400000),
+        },
+      });
+      const tokenA = await makeSession(one.id);
+      const tokenB = await makeSession(two.id);
+      const results = await Promise.all(
+        [
+          sessionStore.run(tokenA, () =>
+            acceptInviteAction(null, form({ token: inviteA.token })).then(
+              (row) => row,
+              (err: unknown) => {
+                if (
+                  err instanceof Error &&
+                  String((err as Error & { digest?: string }).digest ?? "").startsWith(
+                    "NEXT_REDIRECT",
+                  )
+                ) {
+                  return { ok: true as const };
+                }
+                throw err;
+              },
+            ),
+          ),
+          sessionStore.run(tokenB, () =>
+            acceptInviteAction(null, form({ token: inviteB.token })).then(
+              (row) => row,
+              (err: unknown) => {
+                if (
+                  err instanceof Error &&
+                  String((err as Error & { digest?: string }).digest ?? "").startsWith(
+                    "NEXT_REDIRECT",
+                  )
+                ) {
+                  return { ok: true as const };
+                }
+                throw err;
+              },
+            ),
+          ),
+        ],
+      );
+      const members = await prisma.membership.count({
+        where: { workspaceId: workspace.id },
+      });
+      assert.equal(members <= 10, true);
+      assert.equal(results.filter((row) => row.ok).length <= 1, true);
+      await prisma.workspace.delete({ where: { id: workspace.id } });
     });
   },
 );

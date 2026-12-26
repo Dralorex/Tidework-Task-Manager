@@ -87,7 +87,10 @@ import {
   collectDescendantIds,
 } from "@/lib/folder-tree";
 import { syncDueRecurrences } from "@/lib/recurrence";
-import { getWorkspaceEntitlements } from "@/lib/entitlements";
+import {
+  countOrgPendingInvites,
+  getWorkspaceEntitlements,
+} from "@/lib/entitlements";
 import {
   inviteSeatWarning,
   planMaxSeats,
@@ -849,15 +852,7 @@ export default async function WorkspacePage({
     showTotal: workspace.showUrgencyTotal,
   };
 
-  const pendingInviteCount = canInvite
-    ? pendingInvites.length
-    : await prisma.invite.count({
-        where: {
-          workspaceId,
-          status: "PENDING",
-          expiresAt: { gt: now },
-        },
-      });
+  const pendingInviteCount = await countOrgPendingInvites(workspaceId);
   const seatInput = {
     plan: entitlements.plan,
     memberCount: entitlements.memberCount,

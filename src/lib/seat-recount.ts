@@ -12,7 +12,7 @@ export async function recountSeatsAfterMembershipChange(
   workspaceId: string,
 ): Promise<{ bumped: boolean; seats: number }> {
   const ent = await getWorkspaceEntitlements(workspaceId);
-  const memberCount = await prisma.membership.count({ where: { workspaceId } });
+  const memberCount = ent.memberCount;
 
   if (!isPaidPlan(ent.plan)) {
     return { bumped: false, seats: ent.seatQuantity };

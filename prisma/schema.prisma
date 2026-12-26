@@ -937,6 +937,10 @@ model WorkspaceBilling {
   stripeSubscriptionId String?          @unique
   stripeBaseItemId     String?
   stripeSeatItemId     String?
+  /** In-flight seat sync. Reused only while this fingerprint is retrying. */
+  seatSyncOperationId  String?
+  seatSyncFingerprint  String?
+  seatSyncStartedAt    DateTime?
   currentPeriodStart   DateTime?
   currentPeriodEnd     DateTime?
   cancelAtPeriodEnd    Boolean          @default(false)

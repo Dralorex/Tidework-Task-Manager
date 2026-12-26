@@ -48,9 +48,7 @@ async function ensureBillingRow(workspaceId: string) {
   });
 }
 
-export async function getWorkspaceEntitlements(
-  workspaceId: string,
-): Promise<WorkspaceEntitlements> {
+export async function resolveBillingWorkspaceId(workspaceId: string) {
   const workspace = await prisma.workspace.findUnique({
     where: { id: workspaceId },
     select: {
@@ -58,7 +56,46 @@ export async function getWorkspaceEntitlements(
       organization: { select: { masterWorkspaceId: true } },
     },
   });
-  const billingWorkspaceId = workspace?.organization?.masterWorkspaceId ?? workspaceId;
+  return {
+    billingWorkspaceId:
+      workspace?.organization?.masterWorkspaceId ?? workspaceId,
+    organizationId: workspace?.organizationId ?? null,
+  };
+}
+
+export async function countOrgPendingInvites(
+  workspaceId: string,
+  client: Pick<typeof prisma, "invite" | "workspace"> = prisma,
+) {
+  const { organizationId } = await resolveBillingWorkspaceId(workspaceId);
+  if (!organizationId) {
+    return client.invite.count({
+      where: {
+        workspaceId,
+        status: "PENDING",
+        expiresAt: { gt: new Date() },
+      },
+    });
+  }
+  const workspaces = await client.workspace.findMany({
+    where: { organizationId, pendingDeleteAt: null },
+    select: { id: true },
+  });
+  return client.invite.count({
+    where: {
+      workspaceId: { in: workspaces.map((row) => row.id) },
+      status: "PENDING",
+      expiresAt: { gt: new Date() },
+    },
+  });
+}
+
+export async function getWorkspaceEntitlements(
+  workspaceId: string,
+): Promise<WorkspaceEntitlements> {
+  const { billingWorkspaceId, organizationId } =
+    await resolveBillingWorkspaceId(workspaceId);
+  const workspace = organizationId ? { organizationId } : null;
   const billing = await ensureBillingRow(billingWorkspaceId);
   const [memberCount, customRoleCount, groupChatCount] = await Promise.all([
     workspace?.organizationId
