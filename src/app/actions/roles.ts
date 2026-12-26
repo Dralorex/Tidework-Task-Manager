@@ -8,6 +8,7 @@ import {
   loadMembershipFolderAccess,
   loadUserCustomRoleIds,
   markRoleActivitySeen,
+  type FolderDb,
 } from "@/lib/folder-access";
 import { prisma } from "@/lib/db";
 import { markWorkspaceActivity } from "@/lib/workspace-activity";
@@ -298,6 +299,18 @@ export async function setFolderRolesAction(
       extraFolderData: {
         alwaysVisible: nextAlwaysVisible,
         alwaysAccessible: nextAlwaysAccessible,
+        hideFromUnauthorized:
+          planned.allOpen
+            ? false
+            : folderIsOpen({
+                  grants: existingGrants,
+                  requiredRoleIds: existingGrants
+                    .filter((grant) => grant.canView)
+                    .map((grant) => grant.roleId),
+                  hideFromUnauthorized: folder.hideFromUnauthorized,
+                })
+              ? true
+              : hideRequested || planned.grants.size === 0,
       },
       expectedUpdatedAt: folder.updatedAt,
       revalidate: {
@@ -372,12 +385,16 @@ async function folderAdminEscalationError(opts: {
   allOpen: boolean;
   nextGrants: Map<string, FolderGrantFlags>;
   existingGrants: Map<string, FolderGrantFlags>;
+  db?: FolderDb;
 }): Promise<string | null> {
   if (opts.workspaceAdmin) return null;
   if (!opts.folderOpen && opts.allOpen) {
     return "Only workspace admins can reopen a restricted folder to everyone.";
   }
-  const actorRoleIds = await loadUserCustomRoleIds(opts.membershipId);
+  const actorRoleIds = await loadUserCustomRoleIds(
+    opts.membershipId,
+    opts.db ?? prisma,
+  );
   const heldView =
     opts.folderOpen ||
     [...actorRoleIds].some(
@@ -450,12 +467,13 @@ async function parentGrantLimitError(opts: {
   parentId: string | null;
   nextGrants: Map<string, FolderGrantFlags>;
   allOpen: boolean;
+  db?: FolderDb;
 }): Promise<{ reject: boolean; needsConfirm: boolean; error: string } | null> {
   if (!opts.parentId) return null;
   const { loadFolderAccessRows, localGrantForRole, minGrantFlags } = await import(
     "@/lib/folder-access"
   );
-  const folders = await loadFolderAccessRows(opts.workspaceId);
+  const folders = await loadFolderAccessRows(opts.workspaceId, opts.db ?? prisma);
   const parent = folders.find((row) => row.id === opts.parentId);
   if (!parent) return null;
   const parentRestricted = folders.some((row) => {
@@ -571,14 +589,17 @@ async function boundFolderConfirm(opts: {
   alwaysVisible: boolean;
   expansion: boolean;
   matrixIntent?: { roleId: string; next: FolderGrantFlags };
+  consume?: boolean;
+  db?: FolderDb;
 }): Promise<ActionResult | null> {
+  const db = opts.db ?? prisma;
   const {
     folderGrantConfirmKey,
     folderGrantConfirmIssuedAt,
     folderGrantConfirmMatches,
     folderGrantMemberLosers,
   } = await import("@/lib/folder-grant-confirm");
-  const folderStamp = await prisma.folder.findUnique({
+  const folderStamp = await db.folder.findUnique({
     where: { id: opts.folderId },
     select: {
       updatedAt: true,
@@ -594,7 +615,15 @@ async function boundFolderConfirm(opts: {
   const confirmSecret =
     confirmStore.get("rowgon_session")?.value ??
     confirmStore.get("tidework_session")?.value ??
+    process.env.SESSION_SECRET ??
+    process.env.AUTH_SECRET ??
     "";
+  if (!confirmSecret) {
+    return {
+      ok: false,
+      error: "Could not confirm this folder change. Sign in again.",
+    };
+  }
   const confirmStillApplies = async (
     submitted: string,
     confirmInput: {
@@ -616,35 +645,10 @@ async function boundFolderConfirm(opts: {
       return false;
     }
     const issuedAt = folderGrantConfirmIssuedAt(submitted);
-    if (issuedAt === folderUpdatedAt) return true;
-    if (!opts.matrixIntent || !folderStamp) return false;
-    const existing = new Map(
-      folderStamp.requiredRoles.map((row) => [
-        row.roleId,
-        {
-          canView: row.canView,
-          canClaim: row.canClaim,
-          canReview: row.canReview,
-          canAdmin: row.canAdmin,
-        },
-      ]),
-    );
-    return !plannedGrantWriteMatchesCurrent({
-      existing,
-      planned: opts.grants,
-      allOpen: opts.allOpen,
-      folderOpen: folderIsOpen({
-        grants: folderStamp.requiredRoles,
-        requiredRoleIds: folderStamp.requiredRoles
-          .filter((row) => row.canView)
-          .map((row) => row.roleId),
-        hideFromUnauthorized: folderStamp.hideFromUnauthorized,
-      }),
-      alwaysAccessible: folderStamp.alwaysAccessible,
-      nextAlwaysAccessible: opts.alwaysAccessible,
-      alwaysVisible: folderStamp.alwaysVisible,
-      nextAlwaysVisible: opts.alwaysVisible,
-    });
+    if (issuedAt !== folderUpdatedAt) return false;
+    if (!opts.consume) return true;
+    const { consumeFolderGrantConfirm } = await import("@/lib/folder-grant-confirm");
+    return consumeFolderGrantConfirm(submitted, db);
   };
   const { planFolderGrantWrite } = await import("@/lib/folder-permissions");
   const plan = planFolderGrantWrite({
@@ -660,6 +664,7 @@ async function boundFolderConfirm(opts: {
       alwaysVisible: opts.alwaysVisible,
       grants: plan.grants,
     },
+    db,
   });
   const needs =
     opts.expansion ||
@@ -780,6 +785,7 @@ async function writeFolderGrantPlan(opts: {
   extraFolderData?: {
     alwaysVisible?: boolean;
     alwaysAccessible?: boolean;
+    hideFromUnauthorized?: boolean;
   };
   mergeRole?: { roleId: string; next: FolderGrantFlags; roleIds: string[] };
   expectedUpdatedAt?: Date;
@@ -802,8 +808,7 @@ async function writeFolderGrantPlan(opts: {
     });
     if (
       opts.expectedUpdatedAt &&
-      lockedFolder.updatedAt.getTime() !== opts.expectedUpdatedAt.getTime() &&
-      !opts.mergeRole
+      lockedFolder.updatedAt.getTime() !== opts.expectedUpdatedAt.getTime()
     ) {
       throw new Error("This folder changed. Reload and try again.");
     }
@@ -879,6 +884,14 @@ async function writeFolderGrantPlan(opts: {
       allOpen,
     });
     if (opts.revalidate) {
+      const actorMembership = await tx.membership.findUnique({
+        where: { id: opts.revalidate.membershipId },
+        select: { role: true, userId: true },
+      });
+      if (!actorMembership || actorMembership.userId !== opts.revalidate.actorId) {
+        throw new Error("Only admins can set folder roles.");
+      }
+      const workspaceAdmin = canManagePeople(actorMembership.role);
       const existing = await tx.folderRole.findMany({
         where: { folderId: opts.folderId },
       });
@@ -899,22 +912,24 @@ async function writeFolderGrantPlan(opts: {
         hideFromUnauthorized: lockedFolder.hideFromUnauthorized,
       });
       const escalation = await folderAdminEscalationError({
-        workspaceAdmin: opts.revalidate.workspaceAdmin,
+        workspaceAdmin,
         membershipId: opts.revalidate.membershipId,
         folderId: opts.folderId,
         folderOpen,
         allOpen,
         nextGrants: grants,
         existingGrants,
+        db: tx,
       });
       if (escalation) throw new Error(escalation);
       const parentBlock = await parentGrantLimitError({
-        workspaceAdmin: opts.revalidate.workspaceAdmin,
+        workspaceAdmin,
         workspaceId: opts.workspaceId,
         folderId: opts.folderId,
         parentId: lockedFolder.parentId,
         nextGrants: grants,
         allOpen,
+        db: tx,
       });
       if (parentBlock?.reject) throw new Error(parentBlock.error);
       const confirm = await boundFolderConfirm({
@@ -934,6 +949,8 @@ async function writeFolderGrantPlan(opts: {
         matrixIntent: opts.mergeRole
           ? { roleId: opts.mergeRole.roleId, next: opts.mergeRole.next }
           : undefined,
+        consume: true,
+        db: tx,
       });
       if (confirm && !confirm.ok) throw new Error(confirm.error);
     }
@@ -949,14 +966,37 @@ async function writeFolderGrantPlan(opts: {
     await tx.folder.update({
       where: { id: opts.folderId },
       data: {
-        hideFromUnauthorized: plan.hideFromUnauthorized,
+        hideFromUnauthorized:
+          opts.extraFolderData?.hideFromUnauthorized ?? plan.hideFromUnauthorized,
         ...opts.extraFolderData,
         updatedAt: new Date(),
       },
     });
+    const descendants = await tx.folder.findMany({
+      where: { workspaceId: opts.workspaceId },
+      select: { id: true, parentId: true },
+    });
+    const childIds = new Set<string>([opts.folderId]);
+    let grew = true;
+    while (grew) {
+      grew = false;
+      for (const row of descendants) {
+        if (row.parentId && childIds.has(row.parentId) && !childIds.has(row.id)) {
+          childIds.add(row.id);
+          grew = true;
+        }
+      }
+    }
+    childIds.delete(opts.folderId);
+    if (childIds.size > 0) {
+      await tx.folder.updateMany({
+        where: { id: { in: [...childIds] } },
+        data: { updatedAt: new Date() },
+      });
+    }
+    const { cascadeFolderRestrictions } = await import("@/lib/folder-access");
+    await cascadeFolderRestrictions(opts.workspaceId, opts.folderId);
   });
-  const { cascadeFolderRestrictions } = await import("@/lib/folder-access");
-  await cascadeFolderRestrictions(opts.workspaceId, opts.folderId);
   const { syncWorkspaceSideChats } = await import("@/lib/side-chats");
   await syncWorkspaceSideChats(opts.workspaceId);
   touched(opts.workspaceId);

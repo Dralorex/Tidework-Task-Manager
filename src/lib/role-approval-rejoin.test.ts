@@ -73,12 +73,31 @@ function form(
   entries: Record<string, string>,
   extras: string[] = [],
   memberIds: string[] = [],
+  membershipIds: string[] = [],
 ) {
   const fd = new FormData();
   for (const [key, value] of Object.entries(entries)) fd.set(key, value);
   for (const id of extras) fd.append("mustSendApproval", id);
   for (const id of memberIds) fd.append("memberId", id);
+  for (const id of membershipIds) fd.append("membershipId", id);
   return fd;
+}
+
+async function approvalForm(
+  extras: string[],
+  memberIds: string[],
+) {
+  const rows = await prisma.membership.findMany({
+    where: { workspaceId, userId: { in: memberIds } },
+    select: { id: true, userId: true },
+  });
+  const byUser = new Map(rows.map((row) => [row.userId, row.id]));
+  return form(
+    { workspaceId },
+    extras,
+    memberIds,
+    memberIds.map((id) => byUser.get(id) ?? ""),
+  );
 }
 
 async function membershipFlags(userId: string) {
@@ -211,7 +230,7 @@ describe(
       sessionToken = ownerToken;
       const saved = await updateApprovalRequiredAction(
         null,
-        form({ workspaceId }, [ownerId, memberAId], [ownerId, memberAId, memberBId]),
+        await approvalForm([ownerId, memberAId], [ownerId, memberAId, memberBId]),
       );
       assert.equal(saved.ok, true, saved.ok ? "" : saved.error);
       const before = await approvalSnapshot();
@@ -357,11 +376,11 @@ describe(
       const [first, second] = await Promise.all([
         updateApprovalRequiredAction(
           null,
-          form({ workspaceId }, [memberAId], [memberAId]),
+          await approvalForm([memberAId], [memberAId]),
         ),
         updateApprovalRequiredAction(
           null,
-          form({ workspaceId }, [memberBId], [memberBId]),
+          await approvalForm([memberBId], [memberBId]),
         ),
       ]);
       assert.equal(first.ok, true, first.ok ? "" : first.error);
@@ -388,8 +407,7 @@ describe(
       });
       const stale = await updateApprovalRequiredAction(
         null,
-        form(
-          { workspaceId },
+        await approvalForm(
           beforeJoin.filter((row) => row.mustSendApproval).map((row) => row.userId),
           beforeJoin.map((row) => row.userId),
         ),
@@ -409,7 +427,7 @@ describe(
       const beforeB = await membershipFlags(memberBId);
       const saved = await updateApprovalRequiredAction(
         null,
-        form({ workspaceId }, [ownerId], [ownerId]),
+        await approvalForm([ownerId], [ownerId]),
       );
       assert.equal(saved.ok, true, saved.ok ? "" : saved.error);
       const afterA = await membershipFlags(memberAId);

@@ -80,38 +80,40 @@ export async function spawnNextRecurringTask(
   taskId: string,
   reason: "complete" | "due",
 ) {
-  const task = await prisma.task.findUnique({ where: { id: taskId } });
-  if (!task || task.deletedAt || !task.recurrenceCadence || !task.recurrenceSpawnMode) {
-    return null;
-  }
+  const preview = await prisma.task.findUnique({ where: { id: taskId } });
+  if (!preview) return null;
+  const seriesId = preview.recurrenceSeriesId ?? preview.id;
 
-  const mode = task.recurrenceSpawnMode as SpawnMode;
-  if (mode !== "both" && mode !== reason) return null;
-
-  const cadence = task.recurrenceCadence as RecurrenceCadence;
-  const weekDays = parseCsvInts(task.recurrenceWeekDays);
-  const monthDays = parseCsvInts(task.recurrenceMonthDays);
-  const nextAssigneeMode = (task.recurrenceNextAssignee ??
-    "pool") as NextAssigneeMode;
-
-  const from = task.dueDate ?? new Date();
-  const dueDate = nextDueDate(from, cadence, weekDays, monthDays);
-  const seriesId = task.recurrenceSeriesId ?? task.id;
-
-  const assigneeId = resolveNextAssignee(task, nextAssigneeMode);
-
-  const next = await prisma.$transaction(async (tx) => {
+  const spawned = await prisma.$transaction(async (tx) => {
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${seriesId}))`;
+    await tx.$executeRaw`SELECT id FROM "Task" WHERE id = ${taskId} FOR UPDATE`;
+    const task = await tx.task.findUnique({ where: { id: taskId } });
+    if (!task || task.deletedAt || !task.recurrenceCadence || !task.recurrenceSpawnMode) {
+      return { task: null, created: false };
+    }
+    const mode = task.recurrenceSpawnMode as SpawnMode;
+    if (mode !== "both" && mode !== reason) return { task: null, created: false };
+    const cadence = task.recurrenceCadence as RecurrenceCadence;
+    const weekDays = parseCsvInts(task.recurrenceWeekDays);
+    const monthDays = parseCsvInts(task.recurrenceMonthDays);
+    const nextAssigneeMode = (task.recurrenceNextAssignee ??
+      "pool") as NextAssigneeMode;
+    const from = task.dueDate ?? new Date();
+    const dueDate = nextDueDate(from, cadence, weekDays, monthDays);
+    const assigneeId = resolveNextAssignee(task, nextAssigneeMode);
     const existing = await tx.task.findFirst({
       where: {
         recurrenceSeriesId: seriesId,
         dueDate,
-        status: { not: "DONE" },
-        deletedAt: null,
       },
     });
-    if (existing) return existing;
-    return tx.task.create({
+    if (existing) {
+      if (existing.deletedAt || existing.status === "DONE") {
+        return { task: null, created: false };
+      }
+      return { task: existing, created: false };
+    }
+    const created = await tx.task.create({
       data: {
         workspaceId: task.workspaceId,
         folderId: task.folderId,
@@ -130,16 +132,19 @@ export async function spawnNextRecurringTask(
         recurrenceSeriesId: seriesId,
       },
     });
+    return { task: created, created: true };
   });
 
-  await recordTaskActivity({
-    taskId: next.id,
-    actorId: null,
-    type: "recurrence_spawned",
-    message: `Next occurrence created (${reason})`,
-  });
+  if (spawned.created && spawned.task) {
+    await recordTaskActivity({
+      taskId: spawned.task.id,
+      actorId: null,
+      type: "recurrence_spawned",
+      message: `Next occurrence created (${reason})`,
+    });
+  }
 
-  return next;
+  return spawned.task;
 }
 
 /** Create due-rollover instances for a workspace (idempotent). */

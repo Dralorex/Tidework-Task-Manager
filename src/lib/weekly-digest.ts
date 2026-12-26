@@ -138,26 +138,24 @@ export async function buildWeeklyDigest(
     pages < DIGEST_MAX_PAGES &&
     !digestBucketsFilled({ overdue, dueSoon, inReview, claimedOpen })
   ) {
-    const page = await filterTasksByFolderView(
-      userId,
-      await prisma.task.findMany({
-        where: {
-          workspaceId: { in: workspaceIds },
-          folderId: { in: [...accessibleFolderIds] },
-          status: { not: "DONE" },
-          deletedAt: null,
-          folder: { archivedAt: null },
-          workspace: { archivedAt: null },
-        },
-        include: { workspace: true },
-        orderBy: [{ dueDate: "asc" }, { name: "asc" }, { id: "asc" }],
-        skip,
-        take: DIGEST_PAGE_SIZE,
-      }),
-    );
+    const rawPage = await prisma.task.findMany({
+      where: {
+        workspaceId: { in: workspaceIds },
+        folderId: { in: [...accessibleFolderIds] },
+        status: { not: "DONE" },
+        deletedAt: null,
+        folder: { archivedAt: null },
+        workspace: { archivedAt: null },
+      },
+      include: { workspace: true },
+      orderBy: [{ dueDate: "asc" }, { name: "asc" }, { id: "asc" }],
+      skip,
+      take: DIGEST_PAGE_SIZE,
+    });
+    const page = await filterTasksByFolderView(userId, rawPage);
     pages += 1;
     skip += DIGEST_PAGE_SIZE;
-    if (page.length < DIGEST_PAGE_SIZE) exhausted = true;
+    if (rawPage.length < DIGEST_PAGE_SIZE) exhausted = true;
 
     const reviewTasks = await filterTasksByFolderPermission(
       userId,
@@ -206,10 +204,10 @@ export async function buildWeeklyDigest(
     inReview: inReviewCap.items,
     claimedOpen: claimedCap.items,
     truncated: {
-      overdue: overdueCap.truncated || (scanCapped && overdueCap.items.length > 0),
-      dueSoon: dueSoonCap.truncated || (scanCapped && dueSoonCap.items.length > 0),
-      inReview: inReviewCap.truncated || (scanCapped && inReviewCap.items.length > 0),
-      claimedOpen: claimedCap.truncated || (scanCapped && claimedCap.items.length > 0),
+      overdue: overdueCap.truncated || scanCapped,
+      dueSoon: dueSoonCap.truncated || scanCapped,
+      inReview: inReviewCap.truncated || scanCapped,
+      claimedOpen: claimedCap.truncated || scanCapped,
     },
   };
 }

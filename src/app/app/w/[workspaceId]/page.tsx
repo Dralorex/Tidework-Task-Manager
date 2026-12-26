@@ -48,7 +48,7 @@ import {
   toFolderAccessRow,
   type FolderAccessRow,
 } from "@/lib/folder-access";
-import { canEditTask } from "@/lib/folder-permissions";
+import { canEditTask, managerFolderPayload } from "@/lib/folder-permissions";
 import { cookies } from "next/headers";
 import {
   FOLDER_PREVIEW_COOKIE,
@@ -221,7 +221,10 @@ export default async function WorkspacePage({
   );
   const folderViewer =
     previewing && previewMembership ? previewMembership : membership;
-  const privateUserId = membership.userId;
+  const { privateTagWhere, privateTagsOwnerId } = await import(
+    "@/lib/folder-preview"
+  );
+  const privateUserId = privateTagsOwnerId(membership.userId);
 
   const [folderRecordsAll, userRoleIds, adminRoleIds, workspaceRoles] = await Promise.all([
     prisma.folder.findMany({
@@ -466,11 +469,7 @@ export default async function WorkspacePage({
           select: { name: true },
         }),
     prisma.tag.findMany({
-      where: {
-        workspaceId,
-        isPublic: false,
-        creatorId: privateUserId,
-      },
+      where: privateTagWhere(workspaceId, membership.userId),
       orderBy: { name: "asc" },
       select: { name: true },
     }),
@@ -781,10 +780,16 @@ export default async function WorkspacePage({
     username: m.user.username,
     label: personLabel(m.user),
     role: m.role,
-    customRoleIds: canManageRoles ? m.customRoles.map((cr) => cr.roleId) : [],
-    customRoleNames: canManageRoles
-      ? m.customRoles.map((cr) => cr.role.name)
-      : [],
+    customRoleIds: managerFolderPayload(
+      canManageRoles,
+      m.customRoles.map((cr) => cr.roleId),
+      [],
+    ),
+    customRoleNames: managerFolderPayload(
+      canManageRoles,
+      m.customRoles.map((cr) => cr.role.name),
+      [],
+    ),
     isSelf: m.userId === user.id,
     isFriend: friendIds.has(m.userId),
     requestPending: pendingFriendIds.has(m.userId),
@@ -835,15 +840,27 @@ export default async function WorkspacePage({
       folderId,
       folderName,
       canManageRoles,
-      workspaceRoles: canManageRoles ? roleOptions : [],
-      requiredRoleIds: canManageRoles ? (row?.requiredRoleIds ?? []) : [],
-      hideFromUnauthorized: canManageRoles
-        ? (row?.hideFromUnauthorized ?? false)
-        : false,
-      alwaysVisible: canManageRoles ? (row?.alwaysVisible ?? false) : false,
-      alwaysAccessible: canManageRoles
-        ? (row?.alwaysAccessible ?? false)
-        : false,
+      workspaceRoles: managerFolderPayload(canManageRoles, roleOptions, []),
+      requiredRoleIds: managerFolderPayload(
+        canManageRoles,
+        row?.requiredRoleIds ?? [],
+        [],
+      ),
+      hideFromUnauthorized: managerFolderPayload(
+        canManageRoles,
+        row?.hideFromUnauthorized ?? false,
+        false,
+      ),
+      alwaysVisible: managerFolderPayload(
+        canManageRoles,
+        row?.alwaysVisible ?? false,
+        false,
+      ),
+      alwaysAccessible: managerFolderPayload(
+        canManageRoles,
+        row?.alwaysAccessible ?? false,
+        false,
+      ),
       currentParentId: row?.parentId ?? null,
       moveOptions: buildNestedFolderOptions(moveableFolders, {
         excludeIds: exclude,

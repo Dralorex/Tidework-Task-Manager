@@ -58,11 +58,13 @@ function form(
   entries: Record<string, string>,
   requiredIds: string[] = [],
   memberIds: string[] = [],
+  membershipIds: string[] = [],
 ) {
   const fd = new FormData();
   for (const [key, value] of Object.entries(entries)) fd.set(key, value);
   for (const id of requiredIds) fd.append("mustSendApproval", id);
   for (const id of memberIds) fd.append("memberId", id);
+  for (const id of membershipIds) fd.append("membershipId", id);
   return fd;
 }
 
@@ -160,17 +162,33 @@ describe("workspace approval rules", () => {
       });
 
       it("lets only the owner save who still sends work for approval", async () => {
+        const ownerMembership = await prisma.membership.findUniqueOrThrow({
+          where: { workspaceId_userId: { workspaceId, userId: ownerId } },
+        });
+        const memberMembership = await prisma.membership.findUniqueOrThrow({
+          where: { workspaceId_userId: { workspaceId, userId: memberId } },
+        });
         sessionToken = adminToken;
         const denied = await updateApprovalRequiredAction(
           null,
-          form({ workspaceId }, [memberId], [memberId]),
+          form(
+            { workspaceId },
+            [memberId],
+            [memberId],
+            [memberMembership.id],
+          ),
         );
         assert.equal(denied.ok, false);
 
         sessionToken = ownerToken;
         const saved = await updateApprovalRequiredAction(
           null,
-          form({ workspaceId }, [ownerId], [ownerId]),
+          form(
+            { workspaceId },
+            [ownerId],
+            [ownerId],
+            [ownerMembership.id],
+          ),
         );
         assert.equal(saved.ok, true, saved.ok ? "" : saved.error);
         const owner = await prisma.membership.findUniqueOrThrow({
@@ -181,6 +199,39 @@ describe("workspace approval rules", () => {
         });
         assert.equal(owner.mustSendApproval, true);
         assert.equal(member.mustSendApproval, true);
+      });
+
+      it("surfaces a same-member approval conflict instead of saving stale memberships", async () => {
+        sessionToken = ownerToken;
+        const memberMembership = await prisma.membership.findUniqueOrThrow({
+          where: { workspaceId_userId: { workspaceId, userId: memberId } },
+        });
+        await prisma.membership.delete({ where: { id: memberMembership.id } });
+        const rejoined = await prisma.membership.create({
+          data: {
+            workspaceId,
+            userId: memberId,
+            role: "MEMBER",
+            mustSendApproval: true,
+          },
+        });
+        const stale = await updateApprovalRequiredAction(
+          null,
+          form(
+            { workspaceId },
+            [],
+            [memberId],
+            [memberMembership.id],
+          ),
+        );
+        assert.equal(stale.ok, false);
+        if (!stale.ok) {
+          assert.match(stale.error, /out of date/);
+        }
+        const stored = await prisma.membership.findUniqueOrThrow({
+          where: { id: rejoined.id },
+        });
+        assert.equal(stored.mustSendApproval, true);
       });
     },
   );

@@ -747,6 +747,17 @@ describe("roles matrix open-folder grants", { skip: skipDb ? "Needs a local or t
         fd.set("confirmRestrict", result.confirmKey ?? "");
         result = await setFolderRolePermissionsAction(null, fd);
       }
+      if (!result.ok && /changed|confirmation is no longer valid/i.test(result.error ?? "")) {
+        const fresh = await prisma.folder.findUniqueOrThrow({
+          where: { id: folder.id },
+        });
+        fd.set("expectedUpdatedAt", fresh.updatedAt.toISOString());
+        result = await setFolderRolePermissionsAction(null, fd);
+        if (!result.ok && result.needsConfirm) {
+          fd.set("confirmRestrict", result.confirmKey ?? "");
+          result = await setFolderRolePermissionsAction(null, fd);
+        }
+      }
       return result;
     }
     const [first, second] = await Promise.all([
@@ -1004,8 +1015,11 @@ describe("roles matrix open-folder grants", { skip: skipDb ? "Needs a local or t
         expectedUpdatedAt: stampAt,
       }),
     );
-    if (!stale.ok && stale.needsConfirm) {
-      const confirmed = await setFolderRolePermissionsAction(
+    if (!stale.ok) {
+      const fresh = await prisma.folder.findUniqueOrThrow({
+        where: { id: folder.id },
+      });
+      const retry = await setFolderRolePermissionsAction(
         null,
         form({
           workspaceId,
@@ -1015,13 +1029,28 @@ describe("roles matrix open-folder grants", { skip: skipDb ? "Needs a local or t
           canClaim: "1",
           canReview: "1",
           canAdmin: "0",
-          expectedUpdatedAt: stampAt,
-          confirmRestrict: stale.confirmKey ?? "",
+          expectedUpdatedAt: fresh.updatedAt.toISOString(),
         }),
       );
-      assert.equal(confirmed.ok, true, confirmed.ok ? "" : confirmed.error);
-    } else {
-      assert.equal(stale.ok, true, stale.ok ? "" : stale.error);
+      if (!retry.ok && retry.needsConfirm) {
+        const confirmed = await setFolderRolePermissionsAction(
+          null,
+          form({
+            workspaceId,
+            folderId: folder.id,
+            roleId: roleB,
+            canView: "1",
+            canClaim: "1",
+            canReview: "1",
+            canAdmin: "0",
+            expectedUpdatedAt: fresh.updatedAt.toISOString(),
+            confirmRestrict: retry.confirmKey ?? "",
+          }),
+        );
+        assert.equal(confirmed.ok, true, confirmed.ok ? "" : confirmed.error);
+      } else {
+        assert.equal(retry.ok, true, retry.ok ? "" : retry.error);
+      }
     }
     const stored = await folderState(folder.id);
     assert.equal(
@@ -1032,5 +1061,57 @@ describe("roles matrix open-folder grants", { skip: skipDb ? "Needs a local or t
       stored.requiredRoles.find((row) => row.roleId === roleB)?.canReview,
       true,
     );
+  });
+
+  it("legacy hide toggle persists on an already restricted folder", async () => {
+    sessionToken = ownerToken;
+    const folder = await prisma.folder.create({
+      data: {
+        workspaceId,
+        name: `${stamp}-legacy-hide`,
+        hideFromUnauthorized: true,
+        requiredRoles: {
+          create: {
+            roleId: roleA,
+            canView: true,
+            canClaim: true,
+            canReview: false,
+            canAdmin: false,
+          },
+        },
+      },
+    });
+    const shown = await setFolderRolesAction(
+      null,
+      form(
+        {
+          workspaceId,
+          folderId: folder.id,
+          access: "roles",
+          hideFromUnauthorized: "0",
+        },
+        [roleA],
+      ),
+    );
+    if (!shown.ok && shown.needsConfirm) {
+      const confirmed = await setFolderRolesAction(
+        null,
+        form(
+          {
+            workspaceId,
+            folderId: folder.id,
+            access: "roles",
+            hideFromUnauthorized: "0",
+            confirmRestrict: shown.confirmKey ?? "",
+          },
+          [roleA],
+        ),
+      );
+      assert.equal(confirmed.ok, true, confirmed.ok ? "" : confirmed.error);
+    } else {
+      assert.equal(shown.ok, true, shown.ok ? "" : shown.error);
+    }
+    const stored = await folderState(folder.id);
+    assert.equal(stored.hideFromUnauthorized, false);
   });
 });

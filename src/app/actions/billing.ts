@@ -78,6 +78,9 @@ async function requireOwner(workspaceId: string) {
   throw new Error("OWNER_ONLY");
 }
 
+const BILLING_OWNER_ERROR =
+  "Only the workspace owner or org master admin can manage billing.";
+
 /**
  * Create or return the Stripe Customer linked to this user.
  * Owner-only when workspaceId is provided.
@@ -99,7 +102,7 @@ export async function ensureStripeCustomerAction(
     try {
       await requireOwner(workspaceId);
     } catch {
-      return { ok: false, error: "Only the workspace owner can manage billing." };
+      return { ok: false, error: BILLING_OWNER_ERROR };
     }
   }
 
@@ -183,7 +186,7 @@ export async function createBillingPortalSessionAction(
       ? await requireOwner(workspaceId)
       : await requireUser();
   } catch {
-    return { ok: false, error: "Only the workspace owner can manage billing." };
+    return { ok: false, error: BILLING_OWNER_ERROR };
   }
 
   const created = await liveStripeCustomerId(user.id);
@@ -229,7 +232,7 @@ export async function startWorkspaceCheckoutAction(
   try {
     user = await requireOwner(workspaceId);
   } catch {
-    return { ok: false, error: "Only the workspace owner can upgrade billing." };
+    return { ok: false, error: BILLING_OWNER_ERROR };
   }
 
   const ent = await getWorkspaceEntitlements(workspaceId);
@@ -250,6 +253,13 @@ export async function startWorkspaceCheckoutAction(
 
   const { billingWorkspaceId: couponWorkspaceId } =
     await resolveBillingWorkspaceId(workspaceId);
+  const storedCheckout = await prisma.workspaceBilling.findUnique({
+    where: { workspaceId: couponWorkspaceId },
+    select: { taxUse: true },
+  });
+  const taxUse = parseTaxUse(
+    String(formData.get("taxUse") ?? storedCheckout?.taxUse ?? ""),
+  );
   return withBillingSeatSerialization(couponWorkspaceId, async (billingWorkspaceId) => {
   const couponBilling = await prisma.workspaceBilling.findUnique({
     where: { workspaceId: billingWorkspaceId },
@@ -266,9 +276,6 @@ export async function startWorkspaceCheckoutAction(
     couponBilling?.stripeCouponId && percentDiscountActive(couponBilling)
       ? couponBilling.stripeCouponId
       : undefined;
-  const taxUse = parseTaxUse(
-    String(formData.get("taxUse") ?? couponBilling?.taxUse ?? ""),
-  );
   const base = getAppBaseUrl();
   try {
     const session = await createCheckoutSubscription({
@@ -324,7 +331,7 @@ export async function startWorkspaceCheckoutAction(
     }
     return { ok: false, error: message };
   }
-  }, { plan, seats, taxUse: parseTaxUse(String(formData.get("taxUse") ?? "")) });
+  }, { plan, seats, taxUse });
 }
 
 export async function getWorkspaceBillingSummaryAction(workspaceId: string) {
@@ -367,7 +374,7 @@ export async function previewBillingChangeAction(input: {
   try {
     await requireOwner(input.workspaceId);
   } catch {
-    return { ok: false as const, error: "Only the workspace owner can manage billing." };
+    return { ok: false as const, error: BILLING_OWNER_ERROR };
   }
   const { billingWorkspaceId } = await resolveBillingWorkspaceId(input.workspaceId);
   const ent = await getWorkspaceEntitlements(billingWorkspaceId);
@@ -475,15 +482,19 @@ export async function saveBillingLocationAction(
   try {
     await requireOwner(workspaceId);
   } catch {
-    return { ok: false, error: "Only the workspace owner can manage billing." };
+    return { ok: false, error: BILLING_OWNER_ERROR };
   }
   if (!/^[A-Z]{2}$/.test(country)) {
     return { ok: false, error: "Use a 2-letter country code, such as US." };
   }
   const { billingWorkspaceId } = await resolveBillingWorkspaceId(workspaceId);
-  await prisma.workspaceBilling.update({
-    where: { workspaceId: billingWorkspaceId },
-    data: { billingCountry: country, billingRegion: region },
+  await withBillingSeatSerialization(billingWorkspaceId, async () => {
+    const { fenceCurrentSeatOp } = await import("@/lib/billing-sync");
+    await fenceCurrentSeatOp(billingWorkspaceId);
+    await prisma.workspaceBilling.update({
+      where: { workspaceId: billingWorkspaceId },
+      data: { billingCountry: country, billingRegion: region },
+    });
   });
   revalidatePath(`/app/w/${workspaceId}/billing`);
   return { ok: true, message: "Billing location saved." };
@@ -499,7 +510,7 @@ export async function redeemPlanCodeAction(
   try {
     user = await requireOwner(workspaceId);
   } catch {
-    return { ok: false, error: "Only the workspace owner can use a plan code." };
+    return { ok: false, error: BILLING_OWNER_ERROR };
   }
   const { billingWorkspaceId } = await resolveBillingWorkspaceId(workspaceId);
   await getWorkspaceEntitlements(billingWorkspaceId);
@@ -535,7 +546,7 @@ export async function applyWorkspaceBillingAction(
   try {
     await requireOwner(workspaceId);
   } catch {
-    return { ok: false, error: "Only the workspace owner can change billing." };
+    return { ok: false, error: BILLING_OWNER_ERROR };
   }
   const { billingWorkspaceId: previewBillingId } =
     await resolveBillingWorkspaceId(workspaceId);
@@ -544,24 +555,50 @@ export async function applyWorkspaceBillingAction(
   if (seatError) return { ok: false, error: seatError };
   const billedSeats = Math.max(5, seats);
   const { billingWorkspaceId } = await resolveBillingWorkspaceId(workspaceId);
-  const taxUse = parseTaxUse(String(formData.get("taxUse") ?? ""));
   let taxUseChanged = false;
   let foreverComp = false;
   let previousTaxUse = parseTaxUse(null);
+  let previousAutoClose = false;
+  let taxUse = parseTaxUse(String(formData.get("taxUse") ?? ""));
   await withBillingSeatSerialization(billingWorkspaceId, async () => {
     const fresh = await prisma.workspaceBilling.findUnique({
       where: { workspaceId: billingWorkspaceId },
-      select: { taxUse: true, compAllPlans: true, discountEndsAt: true },
+      select: {
+        taxUse: true,
+        compAllPlans: true,
+        discountEndsAt: true,
+        autoCloseEmptySeats: true,
+      },
     });
     if (!fresh) throw new Error("Workspace billing is missing.");
     previousTaxUse = parseTaxUse(fresh.taxUse);
+    previousAutoClose = Boolean(fresh.autoCloseEmptySeats);
+    if (!String(formData.get("taxUse") ?? "").trim()) {
+      taxUse = previousTaxUse;
+    }
     taxUseChanged = previousTaxUse !== taxUse;
     foreverComp = Boolean(fresh.compAllPlans && !fresh.discountEndsAt);
+    const { fenceCurrentSeatOp } = await import("@/lib/billing-sync");
+    await fenceCurrentSeatOp(billingWorkspaceId);
     await prisma.workspaceBilling.update({
       where: { workspaceId: billingWorkspaceId },
       data: { taxUse },
     });
   }, { plan, seats: billedSeats, taxUse });
+
+  async function rollbackBillingDraft() {
+    await withBillingSeatSerialization(billingWorkspaceId, async () => {
+      const { fenceCurrentSeatOp } = await import("@/lib/billing-sync");
+      await fenceCurrentSeatOp(billingWorkspaceId);
+      await prisma.workspaceBilling.update({
+        where: { workspaceId: billingWorkspaceId },
+        data: {
+          taxUse: previousTaxUse,
+          autoCloseEmptySeats: previousAutoClose,
+        },
+      });
+    }, { plan, seats: billedSeats, taxUse: previousTaxUse });
+  }
 
   const billing = await prisma.workspaceBilling.findUnique({
     where: { workspaceId: billingWorkspaceId },
@@ -574,6 +611,7 @@ export async function applyWorkspaceBillingAction(
   ) {
     const siblings = await siblingWorkspaces(workspaceId);
     if (siblings.length > 1) {
+      await rollbackBillingDraft();
       return {
         ok: true,
         url: `/app/w/${workspaceId}/enterprise/combine?plan=${plan}&seats=${billedSeats}`,
@@ -592,6 +630,8 @@ export async function applyWorkspaceBillingAction(
           select: { compAllPlans: true, discountEndsAt: true },
         });
         if (!fresh?.compAllPlans || fresh.discountEndsAt) return false;
+        const { fenceCurrentSeatOp } = await import("@/lib/billing-sync");
+        await fenceCurrentSeatOp(billingWorkspaceId);
         await prisma.$transaction(async (tx) => {
           await tx.$executeRaw`SELECT id FROM "Workspace" WHERE id = ${billingWorkspaceId} FOR UPDATE`;
           await tx.$executeRaw`SELECT id FROM "WorkspaceBilling" WHERE "workspaceId" = ${billingWorkspaceId} FOR UPDATE`;
@@ -628,6 +668,7 @@ export async function applyWorkspaceBillingAction(
       stillForever = false;
     }
     if (!stillForever) {
+      await rollbackBillingDraft();
       return {
         ok: false,
         error: "This workspace is no longer covered by a plan code. Reload and try again.",
@@ -648,6 +689,7 @@ export async function applyWorkspaceBillingAction(
   ) {
     revalidatePath(`/app/w/${workspaceId}`);
     revalidatePath(`/app/w/${workspaceId}/billing`);
+    await rollbackBillingDraft();
     return {
       ok: true,
       message: "Free includes 5 people. Seats 6–10 are $2.50 each.",
@@ -655,12 +697,30 @@ export async function applyWorkspaceBillingAction(
   }
 
   if (!isStripeConfigured()) {
+    await rollbackBillingDraft();
     return { ok: false, error: "Stripe is not configured." };
   }
 
   return withBillingSeatSerialization(
     billingWorkspaceId,
     async () => {
+      const { fenceCurrentSeatOp } = await import("@/lib/billing-sync");
+      await fenceCurrentSeatOp(billingWorkspaceId);
+      const liveEnt = await getWorkspaceEntitlements(billingWorkspaceId);
+      const liveSeatError = checkoutQuoteError(plan, billedSeats, liveEnt.memberCount);
+      if (liveSeatError) {
+        await prisma.workspaceBilling.update({
+          where: { workspaceId: billingWorkspaceId },
+          data: {
+            taxUse: previousTaxUse,
+            autoCloseEmptySeats: previousAutoClose,
+          },
+        });
+        return { ok: false, error: liveSeatError };
+      }
+      const liveBilling = await prisma.workspaceBilling.findUnique({
+        where: { workspaceId: billingWorkspaceId },
+      });
       await prisma.workspaceBilling.update({
         where: { workspaceId: billingWorkspaceId },
         data: { autoCloseEmptySeats: plan === "ENTERPRISE" ? autoClose : false },
@@ -699,6 +759,13 @@ export async function applyWorkspaceBillingAction(
               data: { taxUse: previousTaxUse },
             });
           }
+          await prisma.workspaceBilling.update({
+            where: { workspaceId: billingWorkspaceId },
+            data: {
+              taxUse: previousTaxUse,
+              autoCloseEmptySeats: previousAutoClose,
+            },
+          });
           return { ok: false, error: message };
         }
       }
@@ -727,6 +794,13 @@ export async function applyWorkspaceBillingAction(
         customerResult = await ensureStripeCustomerAction(null, formData);
       }
       if (!customerResult.ok || !customerResult.customerId) {
+        await prisma.workspaceBilling.update({
+          where: { workspaceId: billingWorkspaceId },
+          data: {
+            taxUse: previousTaxUse,
+            autoCloseEmptySeats: previousAutoClose,
+          },
+        });
         return {
           ok: false,
           error: customerResult.ok
@@ -737,7 +811,8 @@ export async function applyWorkspaceBillingAction(
       let customerId = customerResult.customerId;
       const base = getAppBaseUrl();
       const fullDiscount =
-        (billing?.discountPercent ?? 0) >= 100 && percentDiscountActive(billing);
+        (liveBilling?.discountPercent ?? billing?.discountPercent ?? 0) >= 100 &&
+        percentDiscountActive(liveBilling ?? billing);
       let couponId = await stripeCouponForCheckout(billingWorkspaceId);
       const successUrl = `${base}/app/w/${workspaceId}/billing?billing=success`;
       const cancelUrl = `${base}/app/w/${workspaceId}/billing?billing=cancel`;
@@ -769,6 +844,13 @@ export async function applyWorkspaceBillingAction(
       try {
         const session = await openCheckout(fullDiscount, couponId, customerId);
         if (!session.url) {
+          await prisma.workspaceBilling.update({
+            where: { workspaceId: billingWorkspaceId },
+            data: {
+              taxUse: previousTaxUse,
+              autoCloseEmptySeats: previousAutoClose,
+            },
+          });
           return { ok: false, error: "Stripe did not return a payment page." };
         }
         return { ok: true, url: session.url };
@@ -810,6 +892,13 @@ export async function applyWorkspaceBillingAction(
             console.error("[billing:checkout-retry]", message);
           }
         }
+        await prisma.workspaceBilling.update({
+          where: { workspaceId: billingWorkspaceId },
+          data: {
+            taxUse: previousTaxUse,
+            autoCloseEmptySeats: previousAutoClose,
+          },
+        });
         return { ok: false, error: message };
       }
     },

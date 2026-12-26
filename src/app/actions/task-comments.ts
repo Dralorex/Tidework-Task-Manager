@@ -156,23 +156,33 @@ export async function postTaskCommentAction(
     return { ok: false, error: "Task storage is full. Free up some storage before adding comments." };
   }
 
-  await prisma.taskComment.create({
-    data: { taskId, authorId: user.id, body },
+  const existing = await prisma.taskComment.findFirst({
+    where: { taskId, authorId: user.id, body, deletedAt: null },
+    orderBy: { createdAt: "desc" },
   });
+  if (!existing) {
+    await prisma.taskComment.create({
+      data: { taskId, authorId: user.id, body },
+    });
+  }
   await prisma.taskCommentRead.upsert({
     where: { userId_taskId: { userId: user.id, taskId } },
     create: { userId: user.id, taskId, lastReadAt: new Date() },
     update: { lastReadAt: new Date() },
   });
-  await notifyMentions({
-    body,
-    authorId: user.id,
-    workspaceId: access.task.workspaceId,
-    taskId,
-    folderId: access.task.folderId,
-    taskName: access.task.name,
-    authorLabel: personLabel(user),
-  });
+  try {
+    await notifyMentions({
+      body,
+      authorId: user.id,
+      workspaceId: access.task.workspaceId,
+      taskId,
+      folderId: access.task.folderId,
+      taskName: access.task.name,
+      authorLabel: personLabel(user),
+    });
+  } catch {
+    // Comment is stored. Retrying the same body reuses the existing row.
+  }
   touch(access.task.workspaceId);
   return { ok: true };
 }
@@ -190,15 +200,16 @@ export async function editTaskCommentAction(
   }
 
   const comment = await prisma.taskComment.findFirst({
-    where: { id: commentId, deletedAt: null },
+    where: { id: commentId },
   });
-  if (!comment) return { ok: false, error: "Comment not found." };
-  if (comment.authorId !== user.id) {
-    return { ok: false, error: "You can only edit your own comments." };
-  }
+  if (!comment) return { ok: false, error: "Task not found." };
 
   const access = await requireCommentWrite(comment.taskId, user.id);
   if (!access.ok) return access;
+  if (comment.deletedAt) return { ok: false, error: "Task not found." };
+  if (comment.authorId !== user.id) {
+    return { ok: false, error: "You can only edit your own comments." };
+  }
 
   const extra = Buffer.byteLength(body) - Buffer.byteLength(comment.body);
   if (extra > 0) {
@@ -208,19 +219,24 @@ export async function editTaskCommentAction(
     }
   }
 
-  await prisma.taskComment.update({
-    where: { id: comment.id },
+  const edited = await prisma.taskComment.updateMany({
+    where: { id: comment.id, deletedAt: null, body: comment.body },
     data: { body },
   });
-  await notifyMentions({
-    body,
-    authorId: user.id,
-    workspaceId: access.task.workspaceId,
-    taskId: comment.taskId,
-    folderId: access.task.folderId,
-    taskName: access.task.name,
-    authorLabel: personLabel(user),
-  });
+  if (edited.count !== 1) return { ok: false, error: "Task not found." };
+  try {
+    await notifyMentions({
+      body,
+      authorId: user.id,
+      workspaceId: access.task.workspaceId,
+      taskId: comment.taskId,
+      folderId: access.task.folderId,
+      taskName: access.task.name,
+      authorLabel: personLabel(user),
+    });
+  } catch {
+    // The comment is already saved. A retry must not write or notify again.
+  }
   touch(access.task.workspaceId);
   return { ok: true };
 }
@@ -232,12 +248,13 @@ export async function deleteTaskCommentAction(
   const user = await requireUser();
   const commentId = String(formData.get("commentId") ?? "");
   const comment = await prisma.taskComment.findFirst({
-    where: { id: commentId, deletedAt: null },
+    where: { id: commentId },
   });
-  if (!comment) return { ok: false, error: "Comment not found." };
+  if (!comment) return { ok: false, error: "Task not found." };
 
   const access = await requireCommentTask(comment.taskId, user.id);
   if (!access.ok) return access;
+  if (comment.deletedAt) return { ok: false, error: "Task not found." };
 
   const canDeleteAny = canManagePeople(access.membership.role);
   if (comment.authorId !== user.id && !canDeleteAny) {
@@ -248,10 +265,11 @@ export async function deleteTaskCommentAction(
     if (!write.ok) return write;
   }
 
-  await prisma.taskComment.update({
-    where: { id: comment.id },
+  const deleted = await prisma.taskComment.updateMany({
+    where: { id: comment.id, deletedAt: null },
     data: { deletedAt: new Date(), body: "" },
   });
+  if (deleted.count !== 1) return { ok: false, error: "Task not found." };
   touch(access.task.workspaceId);
   return { ok: true };
 }

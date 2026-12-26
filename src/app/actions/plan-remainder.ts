@@ -30,8 +30,16 @@ export type RemainderResult =
 
 async function editor(workspaceId: string) {
   const user = await requireUser();
-  const membership = await requireMembership(workspaceId, user.id);
-  return { user, membership, error: null };
+  try {
+    const membership = await requireMembership(workspaceId, user.id);
+    return { user, membership, error: null };
+  } catch {
+    return {
+      user,
+      membership: null,
+      error: "Task not found.",
+    };
+  }
 }
 
 export async function deleteCompletedHistoryAction(
@@ -41,7 +49,7 @@ export async function deleteCompletedHistoryAction(
   const workspaceId = String(formData.get("workspaceId") ?? "");
   const folderId = String(formData.get("folderId") ?? "").trim() || null;
   const gate = await editor(workspaceId);
-  if (gate.error) return { ok: false, error: gate.error };
+  if (gate.error || !gate.membership) return { ok: false, error: gate.error ?? "Task not found." };
   const result = await deleteCompletedHistory({
     workspaceId,
     actorId: gate.user.id,
@@ -60,7 +68,7 @@ export async function deleteCompletedTasksAction(
   const workspaceId = String(formData.get("workspaceId") ?? "");
   const folderId = String(formData.get("folderId") ?? "").trim() || null;
   const gate = await editor(workspaceId);
-  if (gate.error) return { ok: false, error: gate.error };
+  if (gate.error || !gate.membership) return { ok: false, error: gate.error ?? "Task not found." };
   const result = await deleteCompletedTasks({
     workspaceId,
     actorId: gate.user.id,
@@ -87,13 +95,13 @@ export async function undoBatchAction(
   try {
     membership = await requireMembership(batch.workspaceId, user.id);
   } catch {
-    return { ok: false, error: "You can’t undo this." };
+    return { ok: false, error: "That undo is no longer available." };
   }
   if (
     !canManagePeople(membership.role) &&
     batch.actorId !== user.id
   ) {
-    return { ok: false, error: "You can’t undo this." };
+    return { ok: false, error: "That undo is no longer available." };
   }
   if (batch.kind === "completed_history" || batch.kind === "completed_tasks") {
     const { canUndoCompletedBatch } = await import("@/lib/completed-delete");
@@ -108,28 +116,42 @@ export async function undoBatchAction(
       },
     });
     if (!allowed) {
-      return { ok: false, error: "You can’t undo this." };
+      return { ok: false, error: "That undo is no longer available." };
     }
+  }
+  const claimed = await prisma.undoBatch.updateMany({
+    where: { id: batch.id, undoneAt: null, expiresAt: { gt: new Date() } },
+    data: { undoneAt: new Date() },
+  });
+  if (claimed.count !== 1) {
+    return { ok: false, error: "That undo is no longer available." };
+  }
+  const freshMembership = await prisma.membership.findUnique({
+    where: { id: membership.id },
+    select: { role: true, userId: true, workspaceId: true },
+  });
+  if (
+    !freshMembership ||
+    freshMembership.userId !== user.id ||
+    freshMembership.workspaceId !== batch.workspaceId
+  ) {
+    return { ok: false, error: "That undo is no longer available." };
   }
   try {
     if (batch.kind === "completed_history") await undoCompletedHistory(batch.payload);
     else if (batch.kind === "completed_tasks") await undoCompletedTasks(batch.payload);
     else if (batch.kind === "workspace_nest") await undoWorkspaceNest(batch.payload);
     else if (batch.kind === "workspace_delete") {
-      if (!canManagePeople(membership.role)) {
-        return { ok: false, error: "Only an owner or admin can undo a workspace delete." };
+      if (!canManagePeople(freshMembership.role)) {
+        return { ok: false, error: "That undo is no longer available." };
       }
       await undoWorkspaceDelete(batch.payload);
     } else {
-      return { ok: false, error: "That undo isn’t supported." };
+      return { ok: false, error: "That undo is no longer available." };
     }
   } catch {
-    return { ok: false, error: "You can’t undo this." };
+    return { ok: false, error: "That undo is no longer available." };
   }
-  await prisma.undoBatch.update({
-    where: { id: batch.id },
-    data: { undoneAt: new Date() },
-  });
   revalidatePath(`/app/w/${batch.workspaceId}`);
   revalidatePath("/app");
   return { ok: true, message: `Undid “${batch.label}”.` };

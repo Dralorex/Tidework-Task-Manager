@@ -5,8 +5,6 @@ import {
   getWorkspaceEntitlements,
   resolveBillingWorkspaceId,
 } from "@/lib/entitlements";
-import { SEAT_FREE_INCLUDED } from "@/lib/plans";
-
 export async function releaseInviteSeat(inviteId: string, workspaceId: string) {
   const { compensateInviteBump, reconcileSubscriptionSeatsToDb } = await import(
     "@/lib/billing-sync"
@@ -25,10 +23,13 @@ export async function releaseInviteSeat(inviteId: string, workspaceId: string) {
   const entitlements = await getWorkspaceEntitlements(workspaceId);
   const pending = await countOrgPendingInvites(workspaceId);
   const occupied = entitlements.memberCount + pending;
-  const billedSeats = Math.max(occupied, SEAT_FREE_INCLUDED);
+  const billedSeats = occupied;
   if (billing.seatQuantity > billedSeats) {
-    await prisma.workspaceBilling.update({
-      where: { workspaceId: billingWorkspaceId },
+    await prisma.workspaceBilling.updateMany({
+      where: {
+        workspaceId: billingWorkspaceId,
+        seatQuantity: billing.seatQuantity,
+      },
       data: { seatQuantity: billedSeats },
     });
   }
@@ -38,19 +39,37 @@ export async function releaseInviteSeat(inviteId: string, workspaceId: string) {
 }
 
 export async function expirePendingInvites() {
+  const failedReleaseIds = (
+    await prisma.seatBump.findMany({
+      where: { compensatedAt: null, inviteId: { not: null } },
+      select: { inviteId: true },
+    })
+  )
+    .map((row) => row.inviteId)
+    .filter((id): id is string => Boolean(id));
   const expired = await prisma.invite.findMany({
-    where: { status: "PENDING", expiresAt: { lte: new Date() } },
-    select: { id: true, workspaceId: true },
+    where: {
+      expiresAt: { lte: new Date() },
+      OR: [
+        { status: "PENDING" },
+        ...(failedReleaseIds.length > 0
+          ? [{ status: "EXPIRED" as const, id: { in: failedReleaseIds } }]
+          : []),
+      ],
+    },
+    select: { id: true, workspaceId: true, status: true },
   });
   let released = 0;
   for (const invite of expired) {
     try {
-      const updated = await prisma.invite.updateMany({
-        where: { id: invite.id, status: "PENDING" },
-        data: { status: "EXPIRED" },
-      });
-      if (updated.count !== 1) continue;
       await releaseInviteSeat(invite.id, invite.workspaceId);
+      if (invite.status === "PENDING") {
+        const updated = await prisma.invite.updateMany({
+          where: { id: invite.id, status: "PENDING" },
+          data: { status: "EXPIRED" },
+        });
+        if (updated.count !== 1) continue;
+      }
       released += 1;
     } catch (error) {
       console.error("[invite:expire]", invite.id, error);

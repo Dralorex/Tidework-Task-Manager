@@ -155,12 +155,15 @@ export async function updatePersonalEventAction(
   });
   if (!event) return { ok: false, error: "Event not found." };
 
-  await prisma.personalCalendarEvent.update({
-    where: { id: eventId },
+  const updated = await prisma.personalCalendarEvent.updateMany({
+    where: { id: eventId, userId: user.id, updatedAt: event.updatedAt },
     data: {
       ...eventWriteData(parsed),
     },
   });
+  if (updated.count !== 1) {
+    return { ok: false, error: "This event changed. Reload and try again." };
+  }
 
   revalidatePath("/app/calendar");
   return { ok: true };
@@ -178,10 +181,13 @@ export async function hidePersonalEventAction(
   });
   if (!event) return { ok: false, error: "Event not found." };
 
-  await prisma.personalCalendarEvent.update({
-    where: { id: eventId },
+  const hiddenWrite = await prisma.personalCalendarEvent.updateMany({
+    where: { id: eventId, userId: user.id, updatedAt: event.updatedAt },
     data: { hidden },
   });
+  if (hiddenWrite.count !== 1) {
+    return { ok: false, error: "This event changed. Reload and try again." };
+  }
   revalidatePath("/app/calendar");
   return { ok: true };
 }
@@ -254,12 +260,19 @@ export async function updateWorkspaceEventAction(
   );
   if (!parsed.ok) return { ok: false, error: parsed.error };
 
-  await prisma.workspaceCalendarEvent.update({
-    where: { id: eventId },
+  const updated = await prisma.workspaceCalendarEvent.updateMany({
+    where: {
+      id: eventId,
+      workspaceId: event.workspaceId,
+      updatedAt: event.updatedAt,
+    },
     data: {
       ...eventWriteData(parsed),
     },
   });
+  if (updated.count !== 1) {
+    return { ok: false, error: "This event changed. Reload and try again." };
+  }
 
   revalidatePath("/app/calendar");
   return { ok: true };
@@ -405,10 +418,13 @@ export async function moveCalendarItemAction(
       where: { id: recordId, userId: user.id },
     });
     if (!event) return { ok: false, error: "Event not found." };
-    await prisma.personalCalendarEvent.update({
-      where: { id: recordId },
+    const moved = await prisma.personalCalendarEvent.updateMany({
+      where: { id: recordId, userId: user.id, updatedAt: event.updatedAt },
       data: movedSpan(event),
     });
+    if (moved.count !== 1) {
+      return { ok: false, error: "This event changed. Reload and try again." };
+    }
     revalidatePath("/app/calendar");
     return { ok: true };
   }
@@ -422,10 +438,17 @@ export async function moveCalendarItemAction(
     if (!canEditContent(membership.role)) {
       return { ok: false, error: "Only editors and above can move workspace events." };
     }
-    await prisma.workspaceCalendarEvent.update({
-      where: { id: recordId },
+    const moved = await prisma.workspaceCalendarEvent.updateMany({
+      where: {
+        id: recordId,
+        workspaceId: event.workspaceId,
+        updatedAt: event.updatedAt,
+      },
       data: movedSpan(event),
     });
+    if (moved.count !== 1) {
+      return { ok: false, error: "This event changed. Reload and try again." };
+    }
     revalidatePath("/app/calendar");
     return { ok: true };
   }
@@ -437,6 +460,7 @@ export async function moveCalendarItemAction(
   });
   if (!task) return { ok: false, error: "Task not found." };
   const folderStamp = task.folder;
+  if (!folderStamp) return { ok: false, error: "Task not found." };
 
   const membership = await prisma.membership.findUnique({
     where: {
@@ -513,7 +537,7 @@ export async function moveCalendarItemAction(
       assigneeId: task.assigneeId,
       folderId: task.folderId,
       deletedAt: null,
-      ...(folderStamp ? { folder: { updatedAt: folderStamp.updatedAt } } : {}),
+      folder: { updatedAt: folderStamp.updatedAt },
       workspace: {
         memberships: {
           some: {

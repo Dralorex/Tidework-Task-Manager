@@ -5,7 +5,11 @@ import {
   canSeedTestDatabase,
   prismaTestDatabaseUrl,
 } from "../../e2e/fixtures/guard";
-import { previewTargetIsCurrentMember } from "./folder-preview";
+import {
+  previewTargetIsCurrentMember,
+  privateTagWhere,
+  privateTagsOwnerId,
+} from "./folder-preview";
 import { createPrismaAdapter } from "./prisma-adapter";
 
 describe("workspace preview privacy", () => {
@@ -62,20 +66,30 @@ describe("workspace preview privacy", () => {
         ],
       });
 
-      const privateUserId = admin.id;
+      const previewTargetId = member.id;
+      const privateUserId = privateTagsOwnerId(admin.id);
       assert.equal(privateUserId, admin.id);
+      assert.notEqual(privateUserId, previewTargetId);
       const privateTagsForUser = await prisma.tag.findMany({
+        where: privateTagWhere(workspace.id, admin.id),
+        orderBy: { name: "asc" },
+        select: { name: true, creatorId: true },
+      });
+      const previewedMemberTags = await prisma.tag.findMany({
         where: {
           workspaceId: workspace.id,
           isPublic: false,
-          creatorId: privateUserId,
+          creatorId: previewTargetId,
         },
-        orderBy: { name: "asc" },
-        select: { name: true, creatorId: true },
+        select: { name: true },
       });
       assert.deepEqual(
         privateTagsForUser.map((tag) => tag.name),
         ["admin-secret"],
+      );
+      assert.deepEqual(
+        previewedMemberTags.map((tag) => tag.name),
+        ["member-secret"],
       );
       assert.equal(
         privateTagsForUser.some((tag) => tag.creatorId === member.id),

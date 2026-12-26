@@ -171,8 +171,8 @@ export function WorkspaceTaskList({
           notice.kind === "complete"
             ? await undoCompleteTaskAction(null, fd)
             : await undoDeleteTaskAction(null, fd);
-        if (result && !result.ok) {
-          setUndoError(result.error);
+        if (!result || !result.ok) {
+          setUndoError(result?.error ?? "Couldn’t undo that.");
           return;
         }
       } catch {

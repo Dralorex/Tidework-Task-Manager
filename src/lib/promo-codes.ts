@@ -3,6 +3,7 @@ import { Prisma } from "@/generated/prisma/client";
 import { prisma } from "@/lib/db";
 import { getStripe } from "@/lib/stripe";
 import {
+  currentSeatOp,
   fenceCurrentSeatOp,
   seatIdempotency,
   withBillingSeatSerialization,
@@ -457,7 +458,11 @@ export async function replaceExpiredCheckoutCoupon(workspaceId: string) {
           workspaceId,
         },
       },
-      { idempotencyKey: seatIdempotency(`coupon-replace:${workspaceId}`) },
+      {
+        idempotencyKey: seatIdempotency(
+          `coupon-replace:${workspaceId}:${promo.id}:${promo.discountPercent}:${promo.durationMonths}`,
+        ),
+      },
     );
     await prisma.workspaceBilling.update({
       where: { workspaceId },
@@ -478,7 +483,9 @@ async function ensureStripeCoupon(promoId: string) {
   const stripe = getStripe();
   if (!stripe) return null;
   try {
-    await fenceCurrentSeatOp();
+    const store = currentSeatOp();
+    if (!store) throw new Error("Seat change is missing its billing lock.");
+    await fenceCurrentSeatOp(store.billingWorkspaceId);
     const coupon = await stripe.coupons.create(
       {
         percent_off: promo.discountPercent,
@@ -486,7 +493,11 @@ async function ensureStripeCoupon(promoId: string) {
         ...stripeCouponLimitFields(promo),
         metadata: { promoCodeId: promo.id, code: promo.code },
       },
-      { idempotencyKey: seatIdempotency(`coupon:${promo.id}`) },
+      {
+        idempotencyKey: seatIdempotency(
+          `coupon:${promo.id}:${promo.discountPercent}:${promo.durationMonths}`,
+        ),
+      },
     );
     await prisma.promoCode.update({
       where: { id: promo.id },
@@ -503,11 +514,17 @@ async function applyCouponToSubscription(subscriptionId: string, couponId: strin
   const stripe = getStripe();
   if (!stripe) return false;
   try {
-    await fenceCurrentSeatOp();
+    const store = currentSeatOp();
+    if (!store) throw new Error("Seat change is missing its billing lock.");
+    await fenceCurrentSeatOp(store.billingWorkspaceId);
     await stripe.subscriptions.update(
       subscriptionId,
       { discounts: [{ coupon: couponId }] },
-      { idempotencyKey: seatIdempotency(`coupon-apply:${subscriptionId}`) },
+      {
+        idempotencyKey: seatIdempotency(
+          `coupon-apply:${subscriptionId}:${couponId}`,
+        ),
+      },
     );
     return true;
   } catch (err) {

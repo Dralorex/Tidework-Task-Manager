@@ -53,8 +53,10 @@ async function ensureProduct(
   );
   if (found) {
     if (productTaxCode(found) !== taxCode) {
-      await fenceCurrentSeatOp();
-      await stripe.products.update(
+      const store = currentSeatOp();
+      if (!store) throw new Error("Seat change is missing its billing lock.");
+      await fenceCurrentSeatOp(store.billingWorkspaceId);
+        await stripe.products.update(
         found.id,
         { tax_code: taxCode },
         { idempotencyKey: seatIdempotency(`product-tax:${found.id}:${taxCode}`) },
@@ -62,7 +64,9 @@ async function ensureProduct(
     }
     return found.id;
   }
-  await fenceCurrentSeatOp();
+  const createStore = currentSeatOp();
+  if (!createStore) throw new Error("Seat change is missing its billing lock.");
+  await fenceCurrentSeatOp(createStore.billingWorkspaceId);
   const created = await stripe.products.create(
     {
       name,
@@ -435,18 +439,27 @@ const seatOperationStore = new AsyncLocalStorage<{
   fence: number;
 }>();
 
-function currentSeatOp() {
+export function currentSeatOp() {
   return seatOperationStore.getStore();
 }
 
-export async function fenceCurrentSeatOp(workspaceId?: string) {
+export async function fenceCurrentSeatOp(workspaceId: string) {
   const store = currentSeatOp();
   if (!store) {
     throw new Error("Seat change is missing its billing lock.");
   }
-  const id = workspaceId ?? store.billingWorkspaceId;
-  await assertSeatFence(id, store.fence);
-  await renewSeatLease(id, store.leaseOperationId, store.fence);
+  if (!workspaceId) {
+    throw new Error("Seat change is missing its billing workspace.");
+  }
+  if (workspaceId !== store.billingWorkspaceId) {
+    throw new Error("Seat change is missing its billing workspace.");
+  }
+  await assertSeatFence(store.billingWorkspaceId, store.fence);
+  await renewSeatLease(
+    store.billingWorkspaceId,
+    store.leaseOperationId,
+    store.fence,
+  );
 }
 
 export function seatIdempotency(suffix: string) {
@@ -487,8 +500,11 @@ function seatFingerprint(
   seats: number,
   intent?: SeatIntent,
 ) {
+  const storedTaxUse = billing.taxUse === "personal" ? "personal" : "business";
   const taxUse =
-    (intent?.taxUse ?? billing.taxUse) === "personal" ? "personal" : "business";
+    intent?.taxUse === "personal" || intent?.taxUse === "business"
+      ? intent.taxUse
+      : storedTaxUse;
   return [
     intent?.plan ?? billing.plan,
     billing.interval ?? "none",
@@ -514,7 +530,7 @@ async function claimSeatOperation(
     });
     if (!billing) throw new Error("Workspace billing is missing.");
     return {
-      operationId: crypto.randomUUID(),
+      operationId: `${held.operationId}:${seatFingerprint(billing, seats, intent)}`,
       leaseOperationId: held.leaseOperationId,
       billing,
       fingerprint: seatFingerprint(billing, seats, intent),
@@ -876,7 +892,12 @@ async function syncStripeSeatsFromBilling(opts: {
     fence: opts.fence,
     baseItemId: latest.stripeBaseItemId,
   });
-  if (latest.plan === "FREE" && latest.stripeBaseItemId) {
+  if (
+    latest.plan === "FREE" &&
+    latest.stripeBaseItemId &&
+    latest.stripeBaseItemId !== existingSeatItemId &&
+    latest.stripeBaseItemId !== latest.stripeSeatItemId
+  ) {
     await fenceCurrentSeatOp(opts.billingWorkspaceId);
     try {
       await stripe.subscriptionItems.del(
@@ -890,6 +911,16 @@ async function syncStripeSeatsFromBilling(opts: {
     await writeBillingIfFence(opts.billingWorkspaceId, opts.fence, {
       stripeBaseItemId: null,
     });
+  } else if (
+    latest.plan === "FREE" &&
+    latest.stripeBaseItemId &&
+    !latest.stripeSeatItemId
+  ) {
+    await writeBillingIfFence(opts.billingWorkspaceId, opts.fence, {
+      stripeSeatItemId: latest.stripeBaseItemId,
+      stripeBaseItemId: null,
+    });
+    existingSeatItemId = latest.stripeBaseItemId;
   }
 
   let priceId: string | null = null;
@@ -1262,12 +1293,20 @@ export async function compensateSeatBump(bumpId: string) {
   }
 }
 
-export async function compensateInviteBump(inviteId: string) {
+export async function compensateInviteBump(
+  inviteId: string,
+  opts?: { required?: boolean },
+) {
   const bump = await prisma.seatBump.findFirst({
     where: { inviteId, compensatedAt: null },
     orderBy: { createdAt: "desc" },
   });
-  if (!bump) return;
+  if (!bump) {
+    if (opts?.required) {
+      throw new Error("Invite seat bump is missing.");
+    }
+    return;
+  }
   await compensateSeatBump(bump.id);
 }
 
@@ -1375,9 +1414,10 @@ export async function handleCheckoutCompleted(session: Stripe.Checkout.Session) 
     console.warn("[billing] checkout missing workspaceId metadata", subId);
     return;
   }
-  await withBillingSeatSerialization(workspaceId, async () => {
+  const { billingWorkspaceId } = await resolveBillingWorkspaceId(workspaceId);
+  await withBillingSeatSerialization(billingWorkspaceId, async () => {
     if (!subscription.metadata?.workspaceId && session.metadata?.workspaceId) {
-      await fenceCurrentSeatOp(workspaceId);
+      await fenceCurrentSeatOp(billingWorkspaceId);
       subscription = await stripe.subscriptions.update(
         subId,
         {
@@ -1393,15 +1433,17 @@ export async function handleCheckoutCompleted(session: Stripe.Checkout.Session) 
     }
     await turnTaxOnForLaterInvoices(stripe, subId);
     subscription = await stripe.subscriptions.retrieve(subId);
-    await syncSubscriptionToWorkspaceLocked(subscription, workspaceId);
-    await cancelOtherWorkspaceSubscriptions(stripe, workspaceId, subId);
+    await syncSubscriptionToWorkspaceLocked(subscription, billingWorkspaceId);
+    await cancelOtherWorkspaceSubscriptions(stripe, billingWorkspaceId, subId);
   });
 }
 
 /** A 100% code skips tax on the $0 card page. Later invoices still need it. */
 async function turnTaxOnForLaterInvoices(stripe: Stripe, subscriptionId: string) {
   try {
-    await fenceCurrentSeatOp();
+    const store = currentSeatOp();
+    if (!store) throw new Error("Seat change is missing its billing lock.");
+    await fenceCurrentSeatOp(store.billingWorkspaceId);
     await stripe.subscriptions.update(
       subscriptionId,
       { automatic_tax: { enabled: true } },
@@ -1547,7 +1589,9 @@ async function priceForAmount(
       price.recurring?.interval === stripeInterval(interval),
   );
   if (existing) return existing;
-  await fenceCurrentSeatOp();
+  const store = currentSeatOp();
+  if (!store) throw new Error("Seat change is missing its billing lock.");
+  await fenceCurrentSeatOp(store.billingWorkspaceId);
   return stripe.prices.create(
     {
       currency: "usd",
@@ -1744,7 +1788,10 @@ async function applySubscriptionChangeLocked(opts: {
       interval,
       { workspaceId: opts.workspaceId, plan: activePlan },
     );
-    if (billing.stripeBaseItemId) {
+    const duplicateSeatBase =
+      Boolean(billing.stripeBaseItemId) &&
+      billing.stripeBaseItemId === billing.stripeSeatItemId;
+    if (billing.stripeBaseItemId && !duplicateSeatBase) {
       await fenceCurrentSeatOp(opts.workspaceId);
       await stripe.subscriptionItems.update(
         billing.stripeBaseItemId,
@@ -1818,7 +1865,10 @@ async function applySubscriptionChangeLocked(opts: {
           baseItemId: latestSeat?.stripeBaseItemId ?? billing.stripeBaseItemId,
         });
       }
-      if (liveSeatItemId) {
+      if (
+        liveSeatItemId &&
+        liveSeatItemId !== (latestSeat?.stripeBaseItemId ?? billing.stripeBaseItemId)
+      ) {
         await fenceCurrentSeatOp(opts.workspaceId);
         await stripe.subscriptionItems.update(
           liveSeatItemId,
@@ -2042,7 +2092,10 @@ export async function applyDueBillingChanges() {
         interval,
         { workspaceId: fresh.workspaceId, plan: nextPlan },
       );
-      if (fresh.stripeBaseItemId) {
+      const dueDuplicateSeatBase =
+        Boolean(fresh.stripeBaseItemId) &&
+        fresh.stripeBaseItemId === fresh.stripeSeatItemId;
+      if (fresh.stripeBaseItemId && !dueDuplicateSeatBase) {
         if (fence != null) {
           await assertSeatFence(fresh.workspaceId, fence);
           const leaseId = seatOperationStore.getStore()?.leaseOperationId;

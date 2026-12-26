@@ -1142,3 +1142,12 @@ model UndoBatch {
   @@index([workspaceId, undoneAt])
   @@index([expiresAt])
 }
+
+/** One-time folder grant confirmation tokens. */
+model FolderGrantConfirmUse {
+  token     String   @id
+  expiresAt DateTime
+  usedAt    DateTime @default(now())
+
+  @@index([expiresAt])
+}

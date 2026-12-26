@@ -193,6 +193,15 @@ export function seriesStartAfterOccurrenceDrag(opts: {
   );
 }
 
+/** Recurring series drags apply only after the user confirms. */
+export function seriesDragApplies(opts: {
+  recurring: boolean;
+  confirmed: boolean;
+}): boolean {
+  if (!opts.recurring) return true;
+  return opts.confirmed;
+}
+
 export function expandEventOccurrences<
   T extends CalendarSpanInput & { id: string },
 >(

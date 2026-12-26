@@ -26,6 +26,7 @@ import {
   eventSpanDayKeys,
   expandEventOccurrences,
   parseRecurrenceCadence,
+  seriesDragApplies,
   seriesStartAfterOccurrenceDrag,
   shiftSpanByDays,
 } from "@/lib/calendar-span";
@@ -951,13 +952,15 @@ export function CalendarBoard({
       occurrenceStart: fromDay,
       toDay,
     });
-    if (
-      series &&
-      parseRecurrenceCadence(series.recurrenceCadence) &&
-      !window.confirm(
-        "This moves the whole series. Move every occurrence by the same number of days?",
-      )
-    ) {
+    const recurring = Boolean(
+      series && parseRecurrenceCadence(series.recurrenceCadence),
+    );
+    const confirmed = recurring
+      ? window.confirm(
+          "This moves the whole series. Move every occurrence by the same number of days?",
+        )
+      : true;
+    if (!seriesDragApplies({ recurring, confirmed })) {
       return;
     }
 

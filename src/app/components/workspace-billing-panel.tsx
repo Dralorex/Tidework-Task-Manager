@@ -87,7 +87,7 @@ export function WorkspaceBillingPanel({
         </Link>
       ) : (
         <p className="mt-3 text-sm text-[#0A3D45]/60">
-          Only the workspace owner can change billing.
+          Only the workspace owner or org master admin can change billing.
         </p>
       )}
     </div>

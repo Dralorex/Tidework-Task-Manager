@@ -200,6 +200,7 @@ export function WorkspaceBillingEditor({
     setCodeError(null);
     setCodeJustApplied(false);
     startTransition(async () => {
+      let navigating = false;
       try {
         const fd = new FormData();
         fd.set("workspaceId", workspaceId);
@@ -222,6 +223,7 @@ export function WorkspaceBillingEditor({
           return;
         }
         if (result.url) {
+          navigating = true;
           window.location.href = result.url;
           return;
         }
@@ -233,7 +235,7 @@ export function WorkspaceBillingEditor({
           setNote("Saved. Reload if the page does not update.");
         }
       } finally {
-        billingLock.current = false;
+        if (!navigating) billingLock.current = false;
       }
     });
   }

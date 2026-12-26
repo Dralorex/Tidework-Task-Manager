@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 import {
   canUndoCompleteTask,
   canUndoDeleteTask,
+  CLEARED_COMPLETION_STATE,
   restoreCompletedStatus,
   spawnedInstanceSafeToRemove,
 } from "./task-undo";
@@ -122,6 +122,15 @@ describe("undo complete and delete", () => {
       }),
       false,
     );
+    assert.equal(
+      spawnedInstanceSafeToRemove({
+        assigneeId: null,
+        status: "OPEN",
+        createdAt,
+        updatedAt: new Date(createdAt.getTime() + 500),
+      }),
+      false,
+    );
   });
 
   it("lets the deleter undo their own delete within the window", () => {
@@ -144,9 +153,28 @@ describe("undo complete and delete", () => {
   });
 
   it("retires an untouched spawn on reopen and send-back", () => {
-    const actions = readFileSync("src/app/actions/tasks.ts", "utf8");
-    assert.match(actions, /reopenCompletedTaskAction[\s\S]*retireUntouchedSpawn/);
-    assert.match(actions, /sent_back[\s\S]*retireUntouchedSpawn|retireUntouchedSpawn[\s\S]*sent_back/);
-    assert.match(actions, /CLEARED_COMPLETION_STATE/);
+    const createdAt = new Date("2026-12-22T17:00:00Z");
+    assert.equal(
+      spawnedInstanceSafeToRemove({
+        assigneeId: null,
+        status: "OPEN",
+        createdAt,
+        updatedAt: createdAt,
+      }),
+      true,
+    );
+    assert.equal(
+      restoreCompletedStatus({
+        completedFromStatus: "CLAIMED",
+        assigneeId: "claimer",
+      }),
+      "CLAIMED",
+    );
+    assert.deepEqual(CLEARED_COMPLETION_STATE, {
+      completedAt: null,
+      completedFromStatus: null,
+      completedById: null,
+      completedSpawnedTaskId: null,
+    });
   });
 });

@@ -48,7 +48,7 @@ describe("notification task copy", () => {
         task: null,
         canSeeFolder: false,
       }),
-      true,
+      false,
     );
     assert.equal(
       notificationShowsTaskCopy({

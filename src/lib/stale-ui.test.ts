@@ -49,7 +49,7 @@ describe("stale UI", () => {
   it("clears successful forms, keeps failed ones, and marks the sender online", () => {
     const forms = read("src/app/components/forms.tsx");
     assert.doesNotMatch(forms, /form\.reset\(\)/);
-    assert.match(forms, /if \(result && !result\.ok\)/);
+    assert.match(forms, /if \(!result\.ok\)/);
     assert.match(forms, /showAppToast/);
     assert.match(forms, /isNextRedirectError/);
 

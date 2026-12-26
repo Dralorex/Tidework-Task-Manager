@@ -231,7 +231,7 @@ export async function canUndoCompletedBatch(opts: {
       where: { id: { in: ids }, workspaceId: opts.workspaceId },
       select: { id: true, folderId: true, createdById: true },
     });
-    if (tasks.length === 0) return false;
+    if (tasks.length !== ids.length) return false;
     if (canManagePeople(actor.role)) return true;
     const access = await loadMembershipFolderAccess({
       workspaceId: opts.workspaceId,
@@ -254,6 +254,7 @@ export async function canUndoCompletedBatch(opts: {
     where: { id: { in: taskIds }, workspaceId: opts.workspaceId },
     select: { folderId: true, createdById: true },
   });
+  if (tasks.length !== taskIds.length) return false;
   if (canManagePeople(actor.role)) return true;
   const access = await loadMembershipFolderAccess({
     workspaceId: opts.workspaceId,

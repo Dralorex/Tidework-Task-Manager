@@ -1087,5 +1087,31 @@ describe(
       assert.equal(folder.requiredRoles[0]?.canReview, true);
       assert.equal(folder.requiredRoles[0]?.canAdmin, true);
     });
+
+    it("move clamp failure rolls back the folder move", async () => {
+      sessionToken = ownerToken;
+      const folder = await prisma.folder.create({
+        data: {
+          workspaceId,
+          name: `${stamp}-clamp-move`,
+          parentId: parentFolderId,
+        },
+      });
+      const { failNextFolderClamp } = await import("./folder-access");
+      failNextFolderClamp(folder.id);
+      const moved = await moveFolderAction(
+        null,
+        form({
+          workspaceId,
+          folderId: folder.id,
+          parentId: "",
+        }),
+      );
+      assert.equal(moved.ok, false);
+      const stored = await prisma.folder.findUniqueOrThrow({
+        where: { id: folder.id },
+      });
+      assert.equal(stored.parentId, parentFolderId);
+    });
   },
 );

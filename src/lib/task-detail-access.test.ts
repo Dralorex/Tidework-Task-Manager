@@ -132,6 +132,7 @@ describe("task detail folder access", () => {
             activities: stored.activities,
           }
         : hiddenFolderTaskDetail();
+      const missing = hiddenFolderTaskDetail();
       assert.equal(detail.ok, false);
       assert.equal("checklistItems" in detail, false);
       assert.equal("activities" in detail, false);
@@ -139,6 +140,8 @@ describe("task detail folder access", () => {
       assert.equal("name" in detail, false);
       assert.equal(JSON.stringify(detail).includes("private-step"), false);
       assert.equal(JSON.stringify(detail).includes("private-comment"), false);
+      assert.equal(detail.error, missing.error);
+      assert.deepEqual(Object.keys(detail).sort(), Object.keys(missing).sort());
     } finally {
       if (workspaceId) {
         await prisma.workspace.deleteMany({ where: { id: workspaceId } });

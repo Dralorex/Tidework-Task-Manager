@@ -178,6 +178,8 @@ export async function inviteMemberAction(
               OR: [
                 ...(targetUsername ? [{ targetUsername }] : []),
                 ...(targetEmail ? [{ targetEmail }] : []),
+                ...(invitee?.username ? [{ targetUsername: invitee.username }] : []),
+                ...(invitee?.email ? [{ targetEmail: invitee.email }] : []),
               ],
             },
           });
@@ -221,12 +223,25 @@ export async function inviteMemberAction(
             OR: [
               ...(targetUsername ? [{ targetUsername }] : []),
               ...(targetEmail ? [{ targetEmail }] : []),
+              ...(invitee?.username ? [{ targetUsername: invitee.username }] : []),
+              ...(invitee?.email ? [{ targetEmail: invitee.email }] : []),
             ],
           },
           select: { id: true },
         }),
       );
-      const alreadyReserved = linkInvite || alreadySeated || alreadyPending;
+      const alreadyMemberHere = invitee
+        ? Boolean(
+            await tx.membership.findUnique({
+              where: {
+                workspaceId_userId: { workspaceId, userId: invitee.id },
+              },
+              select: { id: true },
+            }),
+          )
+        : false;
+      const alreadyReserved =
+        linkInvite || alreadySeated || alreadyPending || alreadyMemberHere;
       let seatGate = await assertCanAddMember(
         workspaceId,
         alreadyReserved ? Math.max(0, reservedCount - 1) : reservedCount,
@@ -322,7 +337,7 @@ export async function inviteMemberAction(
             const { compensateInviteBump } = await import(
               "@/lib/billing-sync"
             );
-            await compensateInviteBump(invite.id);
+            await compensateInviteBump(invite.id, { required: true });
           } catch (stripeErr) {
             const { enqueueSeatSyncRetry } = await import("@/lib/billing-sync");
             await enqueueSeatSyncRetry(billingWorkspaceId, stripeErr);
@@ -548,23 +563,33 @@ export async function acceptInviteAction(
       where: { workspaceId: billingWorkspaceId },
       select: { compAllPlans: true, stripeSubscriptionId: true, seatQuantity: true },
     });
-    if (billing && !billing.compAllPlans && billing.stripeSubscriptionId) {
-      const { reconcileSubscriptionSeatsToDb, compensateInviteBump } =
-        await import("@/lib/billing-sync");
+    if (billing && !billing.compAllPlans) {
+      const { reconcileSubscriptionSeatsToDb } = await import("@/lib/billing-sync");
       try {
         const { getWorkspaceEntitlements, countOrgPendingInvites } =
           await import("@/lib/entitlements");
-        const ent = await getWorkspaceEntitlements(invite.workspaceId);
-        const pending = await countOrgPendingInvites(invite.workspaceId);
-        const occupied = ent.memberCount + pending;
-        const billedSeats = Math.max(occupied, SEAT_FREE_INCLUDED);
-        if (billing.seatQuantity > billedSeats) {
-          await prisma.workspaceBilling.update({
+        await prisma.$transaction(async (tx) => {
+          await tx.$executeRaw`SELECT id FROM "WorkspaceBilling" WHERE "workspaceId" = ${billingWorkspaceId} FOR UPDATE`;
+          const ent = await getWorkspaceEntitlements(invite.workspaceId, tx);
+          const pending = await countOrgPendingInvites(invite.workspaceId, tx);
+          const occupied = ent.memberCount + pending;
+          const locked = await tx.workspaceBilling.findUnique({
             where: { workspaceId: billingWorkspaceId },
-            data: { seatQuantity: billedSeats },
+            select: { seatQuantity: true },
           });
+          if (locked && locked.seatQuantity > occupied) {
+            await tx.workspaceBilling.updateMany({
+              where: {
+                workspaceId: billingWorkspaceId,
+                seatQuantity: locked.seatQuantity,
+              },
+              data: { seatQuantity: occupied },
+            });
+          }
+        });
+        if (billing.stripeSubscriptionId) {
+          await reconcileSubscriptionSeatsToDb(billingWorkspaceId);
         }
-        await reconcileSubscriptionSeatsToDb(billingWorkspaceId);
       } catch (syncErr) {
         const { enqueueSeatSyncRetry } = await import("@/lib/billing-sync");
         await enqueueSeatSyncRetry(billingWorkspaceId, syncErr);
@@ -617,6 +642,19 @@ export async function declineInviteAction(
     invite.targetEmail && user.email && invite.targetEmail === user.email;
   if (!openLink && !matchesUsername && !matchesEmail) {
     return { ok: false, error: "This invite isn’t for your account." };
+  }
+  if (openLink) {
+    const invited = await prisma.notification.findFirst({
+      where: {
+        userId: user.id,
+        type: "WORKSPACE_INVITE",
+        meta: { contains: invite.token },
+      },
+      select: { id: true },
+    });
+    if (!invited && invite.invitedById !== user.id) {
+      return { ok: false, error: "This invite isn’t for your account." };
+    }
   }
 
   await prisma.$transaction([
@@ -838,13 +876,28 @@ export async function updateApprovalRequiredAction(
     where: { workspaceId, userId: { in: [...new Set(listedIds)] } },
     select: { id: true, userId: true, role: true },
   });
-  const writable = members.filter((member) => {
+  if (listedIds.length === 0) {
+    return { ok: true };
+  }
+  if (members.length !== new Set(listedIds).size) {
+    return {
+      ok: false,
+      error: "Those approval settings are out of date. Reload and try again.",
+    };
+  }
+  const stale = members.some((member) => {
     const expected = expectedMembership.get(member.userId);
-    return !expected || expected === member.id;
+    return Boolean(expected && expected !== member.id);
   });
+  if (stale || expectedMembership.size !== new Set(listedIds).size) {
+    return {
+      ok: false,
+      error: "Those approval settings are out of date. Reload and try again.",
+    };
+  }
 
   await prisma.$transaction(
-    writable.map((member) =>
+    members.map((member) =>
       prisma.membership.update({
         where: { id: member.id },
         data: {

@@ -166,9 +166,10 @@ function TaskEditorMenu({
       fd.set("priority", priority);
       fd.set("dueDate", dueDate);
       const result = await updateTaskAction(null, fd);
-      if (result && !result.ok) {
-        setError(result.error);
-        showAppToast(result.error, "error");
+      if (!result || !result.ok) {
+        const message = result?.error ?? "Couldn’t update that task.";
+        setError(message);
+        showAppToast(message, "error");
         return;
       }
       publishTaskLiveUpdate({
@@ -192,8 +193,8 @@ function TaskEditorMenu({
       fd.set("reason", reason.trim());
       fd.set("workNote", workNote.trim());
       const result = await forceUnclaimTaskAction(null, fd);
-      if (result && !result.ok) {
-        setError(result.error);
+      if (!result || !result.ok) {
+        setError(result?.error ?? "Couldn’t save that change.");
         return;
       }
       close();
@@ -209,8 +210,8 @@ function TaskEditorMenu({
       fd.set("taskId", task.id);
       try {
         const result = await deleteTaskAction(null, fd);
-        if (result && !result.ok) {
-          setError(result.error);
+        if (!result || !result.ok) {
+          setError(result?.error ?? "Couldn’t delete that task.");
           return;
         }
       } catch {
@@ -236,8 +237,8 @@ function TaskEditorMenu({
       fd.set("taskId", task.id);
       fd.set("folderId", moveFolderId);
       const result = await moveTaskToFolderAction(null, fd);
-      if (result && !result.ok) {
-        setError(result.error);
+      if (!result || !result.ok) {
+        setError(result?.error ?? "Couldn’t save that change.");
         return;
       }
       close();
@@ -780,9 +781,10 @@ export function WorkspaceTaskRow({
       fd.set("label", label);
       try {
         const result = await addChecklistItemAction(null, fd);
-        if (result && !result.ok) {
-          setChecklistError(result.error);
-          showAppToast(result.error, "error");
+        if (!result || !result.ok) {
+          const message = result?.error ?? "Couldn’t add that checklist item.";
+          setChecklistError(message);
+          showAppToast(message, "error");
           return;
         }
       } catch {
@@ -819,8 +821,8 @@ export function WorkspaceTaskRow({
       fd.set("itemId", itemId);
       try {
         const result = await toggleChecklistItemAction(null, fd);
-        if (result && !result.ok) {
-          setChecklistError(result.error);
+        if (!result || !result.ok) {
+          setChecklistError(result?.error ?? "Couldn’t save that checkmark.");
           return;
         }
       } catch {

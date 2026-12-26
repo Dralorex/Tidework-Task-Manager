@@ -248,7 +248,7 @@ async function taskWriteGuard(
     assigneeId: task.assigneeId,
     folderId: task.folderId,
     deletedAt: null,
-    ...(folderUpdatedAt ? { folder: { updatedAt: folderUpdatedAt } } : {}),
+    folder: { updatedAt: folderUpdatedAt ?? new Date(0) },
     ...(membership
       ? {
           workspace: {
@@ -296,6 +296,8 @@ async function mutateIfTaskUnchanged(
 ) {
   return prisma.$transaction(async (tx) => {
     await tx.$executeRaw`SELECT id FROM "Task" WHERE id = ${task.id} FOR UPDATE`;
+    await tx.$executeRaw`SELECT id FROM "Folder" WHERE id = ${task.folderId} FOR UPDATE`;
+    await tx.$executeRaw`SELECT id FROM "FolderRole" WHERE "folderId" = ${task.folderId} FOR UPDATE`;
     if (membership) {
       await tx.$executeRaw`SELECT id FROM "Membership" WHERE id = ${membership.id} FOR UPDATE`;
     }
@@ -948,10 +950,38 @@ export async function moveFolderAction(
     if (!dest) return { ok: false, error: "Destination folder not found." };
   }
 
+  try {
   await prisma.$transaction(async (tx) => {
     await tx.$executeRaw`SELECT id FROM "Folder" WHERE id = ${folderId} FOR UPDATE`;
     if (newParentId) {
       await tx.$executeRaw`SELECT id FROM "Folder" WHERE id = ${newParentId} FOR UPDATE`;
+    }
+    await tx.$executeRaw`SELECT id FROM "Membership" WHERE id = ${membership.id} FOR UPDATE`;
+    const locked = await tx.folder.findFirst({
+      where: { id: folderId, workspaceId },
+    });
+    if (!locked) throw new Error("Folder not found.");
+    const actor = await tx.membership.findUnique({
+      where: { id: membership.id },
+      select: { role: true, userId: true },
+    });
+    if (!actor || actor.userId !== user.id) throw new Error("Folder not found.");
+    const lockedAdmin = canManagePeople(actor.role);
+    if (!lockedAdmin && !newParentId) {
+      const grantCount = await tx.folderRole.count({ where: { folderId } });
+      const restricted =
+        locked.hideFromUnauthorized || locked.alwaysAccessible || grantCount > 0;
+      if (restricted) {
+        throw new Error(
+          "Only workspace admins can move a restricted folder to the workspace root.",
+        );
+      }
+    }
+    if (newParentId) {
+      const dest = await tx.folder.findFirst({
+        where: { id: newParentId, workspaceId },
+      });
+      if (!dest) throw new Error("Destination folder not found.");
     }
     await tx.folder.update({
       where: { id: folderId },
@@ -963,9 +993,14 @@ export async function moveFolderAction(
         data: { updatedAt: new Date() },
       });
     }
+    const { clampFolderTreeToParent } = await import("@/lib/folder-access");
+    await clampFolderTreeToParent(workspaceId, folderId);
   });
-  const { clampFolderTreeToParent } = await import("@/lib/folder-access");
-  await clampFolderTreeToParent(workspaceId, folderId);
+  } catch (error) {
+    const message =
+      error instanceof Error ? error.message : "Could not move that folder.";
+    return { ok: false, error: message };
+  }
 
   touched(workspaceId);
   revalidatePath("/app", "layout");
@@ -2211,13 +2246,22 @@ export async function undoCompleteTaskAction(
     return { ok: false, error: "Undo is no longer available." };
   }
 
-  const reviewAccess = await assertFolderPermission({
-    workspaceId,
-    folderId: task.folderId,
-    membershipId: membership.id,
-    membershipRole: membership.role,
-    permission: "review",
-  });
+  const [reviewAccess, claimAccess] = await Promise.all([
+    assertFolderPermission({
+      workspaceId,
+      folderId: task.folderId,
+      membershipId: membership.id,
+      membershipRole: membership.role,
+      permission: "review",
+    }),
+    assertFolderPermission({
+      workspaceId,
+      folderId: task.folderId,
+      membershipId: membership.id,
+      membershipRole: membership.role,
+      permission: "claim",
+    }),
+  ]);
   if (
     !canUndoCompleteTask({
       role: membership.role,
@@ -2226,6 +2270,14 @@ export async function undoCompleteTaskAction(
       userId: user.id,
       completedFromStatus: task.completedFromStatus,
     })
+  ) {
+    return { ok: false, error: "Only a reviewer can undo this completion." };
+  }
+  if (
+    task.completedById === user.id &&
+    !canManagePeople(membership.role) &&
+    !claimAccess.ok &&
+    !reviewAccess.ok
   ) {
     return { ok: false, error: "Only a reviewer can undo this completion." };
   }

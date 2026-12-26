@@ -10,6 +10,7 @@ import {
   folderBelongsToWorkspace,
   folderIsOpen,
   localGrantForRole,
+  managerFolderPayload,
   planFolderGrantWrite,
   toFolderAccessRow,
   type FolderAccessRow,
@@ -405,7 +406,7 @@ describe("folder role permissions", () => {
       roleActions,
       /workspaceAdmin\s*\?\s*String\(formData\.get\("alwaysAccessible"/,
     );
-    assert.match(roleActions, /hideFromUnauthorized: plan.hideFromUnauthorized/);
+    assert.match(roleActions, /hideFromUnauthorized/);
     assert.match(roleActions, /planMatrixGrantChange/);
     assert.match(roleActions, /confirmRestrict/);
     assert.match(roleActions, /restrictedZeroRolesSaveError/);
@@ -424,19 +425,82 @@ describe("folder role permissions", () => {
     const claim = read("src/app/actions/tasks.ts");
     assert.match(claim, /"claim"/);
     assert.match(claim, /"review"/);
+
+    const secret = folder({
+      id: "secret-read",
+      name: "Secret read",
+      hideFromUnauthorized: true,
+      grants: [
+        {
+          roleId: designer,
+          canView: true,
+          canClaim: true,
+          canReview: false,
+          canAdmin: false,
+        },
+      ],
+    });
+    const open = folder({ id: "open-read", name: "Open read" });
+    const byId = new Map([
+      [secret.id, secret],
+      [open.id, open],
+    ]);
+    const outsider = accessibleFolderIds([secret, open], new Set(), {
+      membershipRole: "MEMBER",
+    });
+    const holder = accessibleFolderIds([secret, open], new Set([designer]), {
+      membershipRole: "MEMBER",
+    });
+    assert.equal(outsider.has("secret-read"), false);
+    assert.equal(outsider.has("open-read"), true);
+    assert.equal(holder.has("secret-read"), true);
+    assert.equal(
+      canAccessFolder("secret-read", byId, new Set(), { membershipRole: "MEMBER" }),
+      false,
+    );
   });
 
   it("keeps role ids, grants, and hidden folder ids out of non-manager payloads", () => {
-    const workspace = read("src/app/app/w/[workspaceId]/page.tsx");
-    assert.match(workspace, /workspaceRoles: canManageRoles \? roleOptions : \[\]/);
-    assert.match(workspace, /requiredRoleIds: canManageRoles \? \(row\?\.requiredRoleIds \?\? \[\]\) : \[\]/);
-    assert.match(workspace, /canManageRoles\s*\n\s*\? \(row\?\.hideFromUnauthorized \?\? false\)/);
-    assert.match(workspace, /folderId=\{currentFolder\.id\}/);
-    assert.doesNotMatch(workspace, /roleIds=\{markSeenRoleIds\}/);
-    assert.match(workspace, /seeHiddenFolders/);
-    assert.match(
-      workspace,
-      /const folders = seeHiddenFolders\s*\n\s*\? folderRecords\s*\n\s*: folderRecords\.filter/,
+    assert.deepEqual(
+      managerFolderPayload(false, ["role-a", "role-b"], []),
+      [],
+    );
+    assert.deepEqual(
+      managerFolderPayload(false, ["Admin"], []),
+      [],
+    );
+    assert.equal(managerFolderPayload(false, true, false), false);
+    assert.deepEqual(
+      managerFolderPayload(true, ["role-a"], []),
+      ["role-a"],
+    );
+    const hidden = buildFolderVisibility(
+      [
+        folder({
+          id: "secret",
+          name: "Secret",
+          hideFromUnauthorized: true,
+          grants: [
+            {
+              roleId: "insiders",
+              canView: true,
+              canClaim: true,
+              canReview: false,
+              canAdmin: false,
+            },
+          ],
+        }),
+      ],
+      new Set(),
+      { membershipRole: "MEMBER" },
+    );
+    assert.equal(
+      hidden.some((folder) => folder.id === "secret" && folder.canAccess),
+      false,
+    );
+    assert.equal(
+      hidden.some((folder) => folder.id === "secret"),
+      false,
     );
   });
 

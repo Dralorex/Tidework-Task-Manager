@@ -1700,6 +1700,12 @@ describe("task create/edit permission matrix", { skip: skipDb ? "Needs a local o
     assert.equal(missingDetail.ok, false);
     if (!hiddenDetail.ok && !missingDetail.ok) {
       assert.equal(hiddenDetail.error, missingDetail.error);
+      assert.deepEqual(
+        Object.keys(hiddenDetail).sort(),
+        Object.keys(missingDetail).sort(),
+      );
+      assert.equal("checklistItems" in hiddenDetail, false);
+      assert.equal("comments" in hiddenDetail, false);
     }
 
     const hiddenComment = await postTaskCommentAction(
@@ -1766,7 +1772,7 @@ describe("task create/edit permission matrix", { skip: skipDb ? "Needs a local o
       form({
         workspaceId,
         taskId: hiddenTaskId,
-        assigneeId: hiddenMember.userId,
+        assignTo: hiddenMember.userId,
       }),
     );
     const missingAssign = await assignTaskAction(
@@ -1774,7 +1780,7 @@ describe("task create/edit permission matrix", { skip: skipDb ? "Needs a local o
       form({
         workspaceId,
         taskId: "missing-task-id",
-        assigneeId: hiddenMember.userId,
+        assignTo: hiddenMember.userId,
       }),
     );
     assert.equal(hiddenAssign.ok, false);
@@ -1901,7 +1907,7 @@ describe("task create/edit permission matrix", { skip: skipDb ? "Needs a local o
       form({
         workspaceId,
         taskId: hiddenTaskId,
-        assigneeId: stranger.id,
+        assignTo: stranger.id,
       }),
     );
     const missingAssign = await assignTaskAction(
@@ -1909,7 +1915,7 @@ describe("task create/edit permission matrix", { skip: skipDb ? "Needs a local o
       form({
         workspaceId,
         taskId: "missing-task-id",
-        assigneeId: stranger.id,
+        assignTo: stranger.id,
       }),
     );
     assert.equal(hiddenAssign.ok, false);
@@ -2092,6 +2098,155 @@ describe("task create/edit permission matrix", { skip: skipDb ? "Needs a local o
     assert.equal(renamed.ok, true, renamed.ok ? "" : renamed.error);
   });
 
+  it("child canReview under an alwaysAccessible parent passes for the holder", async () => {
+    const reviewRole = await prisma.workspaceRole.create({
+      data: { workspaceId, name: `${stamp}-aa-child-review` },
+    });
+    const reviewer = await makeMember(
+      (await makeUser("aa-child-reviewer")).id,
+      "MEMBER",
+      reviewRole.id,
+    );
+    const parent = await prisma.folder.create({
+      data: {
+        workspaceId,
+        name: `${stamp}-aa-parent`,
+        hideFromUnauthorized: true,
+        alwaysAccessible: true,
+      },
+    });
+    const child = await prisma.folder.create({
+      data: {
+        workspaceId,
+        parentId: parent.id,
+        name: `${stamp}-aa-review-child`,
+        hideFromUnauthorized: true,
+        requiredRoles: {
+          create: {
+            roleId: reviewRole.id,
+            canView: true,
+            canClaim: true,
+            canReview: true,
+            canAdmin: false,
+          },
+        },
+      },
+    });
+    const task = await prisma.task.create({
+      data: {
+        workspaceId,
+        folderId: child.id,
+        name: `${stamp}-aa-child-review-task`,
+        createdById: owner.userId,
+        assigneeId: memberClaim.userId,
+        status: "IN_REVIEW",
+        completionComment: "ready",
+      },
+    });
+    asActor(reviewer);
+    const reviewed = await reviewTaskAction(
+      null,
+      form({ workspaceId, taskId: task.id, decision: "approve" }),
+    );
+    assert.equal(reviewed.ok, true, reviewed.ok ? "" : reviewed.error);
+    const blocked = await prisma.task.create({
+      data: {
+        workspaceId,
+        folderId: child.id,
+        name: `${stamp}-aa-child-review-blocked`,
+        createdById: owner.userId,
+        assigneeId: memberClaim.userId,
+        status: "IN_REVIEW",
+        completionComment: "ready",
+      },
+    });
+    asActor(alwaysAccessMember);
+    const denied = await reviewTaskAction(
+      null,
+      form({ workspaceId, taskId: blocked.id, decision: "approve" }),
+    );
+    assert.equal(denied.ok, false);
+    const stored = await prisma.task.findUniqueOrThrow({
+      where: { id: blocked.id },
+    });
+    assert.equal(stored.status, "IN_REVIEW");
+  });
+
+  it("double undoBatch restores the batch once", async () => {
+    const { deleteCompletedTasksAction, undoBatchAction } = await import(
+      "../app/actions/plan-remainder"
+    );
+    const done = await prisma.task.create({
+      data: {
+        workspaceId,
+        folderId: openFolderId,
+        name: `${stamp}-double-undo`,
+        createdById: editorClaim.userId,
+        status: "DONE",
+        completedAt: new Date(),
+      },
+    });
+    asActor(editorClaim);
+    const deleted = await deleteCompletedTasksAction(
+      null,
+      form({ workspaceId, folderId: openFolderId }),
+    );
+    assert.equal(deleted.ok, true, deleted.ok ? "" : deleted.error);
+    const batch = await prisma.undoBatch.findFirstOrThrow({
+      where: {
+        workspaceId,
+        actorId: editorClaim.userId,
+        kind: "completed_tasks",
+      },
+      orderBy: { createdAt: "desc" },
+    });
+    const [first, second] = await Promise.all([
+      undoBatchAction(null, form({ undoId: batch.id })),
+      undoBatchAction(null, form({ undoId: batch.id })),
+    ]);
+    const wins = [first, second].filter((result) => result.ok);
+    assert.equal(wins.length, 1);
+    const stored = await prisma.task.findUniqueOrThrow({ where: { id: done.id } });
+    assert.equal(stored.deletedAt, null);
+  });
+
+  it("completer undo fails after the claim grant is removed", async () => {
+    const task = await prisma.task.create({
+      data: {
+        workspaceId,
+        folderId: hiddenFolderId,
+        name: `${stamp}-completer-undo`,
+        createdById: memberClaim.userId,
+        assigneeId: memberClaim.userId,
+        status: "DONE",
+        completedAt: new Date(),
+        completedById: memberClaim.userId,
+        completedFromStatus: "CLAIMED",
+      },
+    });
+    await prisma.membershipRole.deleteMany({
+      where: { membershipId: memberClaim.membershipId },
+    });
+    asActor(memberClaim);
+    const undone = await undoCompleteTaskAction(
+      null,
+      form({ workspaceId, taskId: task.id }),
+    );
+    assert.equal(undone.ok, false);
+    const stored = await prisma.task.findUniqueOrThrow({ where: { id: task.id } });
+    assert.equal(stored.status, "DONE");
+    await prisma.membershipRole.create({
+      data: {
+        membershipId: memberClaim.membershipId,
+        roleId: (
+          await prisma.workspaceRole.findFirstOrThrow({
+            where: { workspaceId, name: `${stamp}-claim` },
+          })
+        ).id,
+      },
+    });
+  });
+
   it("completed-delete undo is denied after the actor is revoked", async () => {
     const { deleteCompletedTasksAction, undoBatchAction } = await import(
       "../app/actions/plan-remainder"
@@ -2135,5 +2290,185 @@ describe("task create/edit permission matrix", { skip: skipDb ? "Needs a local o
     await prisma.membershipRole.create({
       data: { membershipId: editorClaim.membershipId, roleId: claimRole.id },
     });
+  });
+
+  it("comment edit/delete, undoBatch, and completed-batch stay indistinguishable", async () => {
+    asActor(owner);
+    const comment = await prisma.taskComment.create({
+      data: {
+        taskId: hiddenTaskId,
+        authorId: owner.userId,
+        body: "secret comment",
+      },
+    });
+    asActor(hiddenMember);
+    const hiddenEdit = await editTaskCommentAction(
+      null,
+      form({ commentId: comment.id, body: "leaked" }),
+    );
+    const missingEdit = await editTaskCommentAction(
+      null,
+      form({ commentId: "missing-comment", body: "leaked" }),
+    );
+    const hiddenDelete = await deleteTaskCommentAction(
+      null,
+      form({ commentId: comment.id }),
+    );
+    const missingDelete = await deleteTaskCommentAction(
+      null,
+      form({ commentId: "missing-comment" }),
+    );
+    assert.equal(hiddenEdit.ok, false);
+    assert.equal(missingEdit.ok, false);
+    assert.equal(hiddenDelete.ok, false);
+    assert.equal(missingDelete.ok, false);
+    if (!hiddenEdit.ok && !missingEdit.ok) {
+      assert.equal(hiddenEdit.error, missingEdit.error);
+      assert.deepEqual(Object.keys(hiddenEdit).sort(), Object.keys(missingEdit).sort());
+    }
+    if (!hiddenDelete.ok && !missingDelete.ok) {
+      assert.equal(hiddenDelete.error, missingDelete.error);
+    }
+    const still = await prisma.taskComment.findUniqueOrThrow({
+      where: { id: comment.id },
+    });
+    assert.equal(still.body, "secret comment");
+
+    asActor(owner);
+    await deleteTaskCommentAction(null, form({ commentId: comment.id }));
+    const editAfterDelete = await editTaskCommentAction(
+      null,
+      form({ commentId: comment.id, body: "restored" }),
+    );
+    assert.equal(editAfterDelete.ok, false);
+    const deleted = await prisma.taskComment.findUniqueOrThrow({
+      where: { id: comment.id },
+    });
+    assert.equal(deleted.body, "");
+    assert.ok(deleted.deletedAt);
+
+    const { undoBatchAction, deleteCompletedTasksAction } = await import(
+      "../app/actions/plan-remainder"
+    );
+    const done = await prisma.task.create({
+      data: {
+        workspaceId,
+        folderId: hiddenFolderId,
+        name: `${stamp}-hidden-done`,
+        createdById: owner.userId,
+        status: "DONE",
+        completedAt: new Date(),
+      },
+    });
+    asActor(hiddenMember);
+    const hiddenCompleted = await deleteCompletedTasksAction(
+      null,
+      form({ workspaceId, folderId: hiddenFolderId }),
+    );
+    const missingCompleted = await deleteCompletedTasksAction(
+      null,
+      form({ workspaceId, folderId: "missing-folder" }),
+    );
+    assert.equal(hiddenCompleted.ok, false);
+    assert.equal(missingCompleted.ok, false);
+    if (!hiddenCompleted.ok && !missingCompleted.ok) {
+      assert.equal(hiddenCompleted.error, missingCompleted.error);
+    }
+
+    asActor(owner);
+    const visibleDone = await prisma.task.create({
+      data: {
+        workspaceId,
+        folderId: openFolderId,
+        name: `${stamp}-open-done`,
+        createdById: owner.userId,
+        status: "DONE",
+        completedAt: new Date(),
+      },
+    });
+    const batchDelete = await deleteCompletedTasksAction(
+      null,
+      form({ workspaceId, folderId: openFolderId }),
+    );
+    assert.equal(batchDelete.ok, true, batchDelete.ok ? "" : batchDelete.error);
+    const batch = await prisma.undoBatch.findFirstOrThrow({
+      where: { workspaceId, actorId: owner.userId, kind: "completed_tasks" },
+      orderBy: { createdAt: "desc" },
+    });
+    const stranger = await prisma.user.create({
+      data: { username: `${stamp}-undo-stranger`, passwordHash: "test-hash" },
+    });
+    const strangerToken = randomSessionToken();
+    await prisma.session.create({
+      data: {
+        token: strangerToken,
+        userId: stranger.id,
+        expiresAt: new Date(Date.now() + 60 * 60 * 1000),
+      },
+    });
+    sessionToken = strangerToken;
+    const nonMemberUndo = await undoBatchAction(null, form({ undoId: batch.id }));
+    const missingUndo = await undoBatchAction(
+      null,
+      form({ undoId: "missing-undo" }),
+    );
+    assert.equal(nonMemberUndo.ok, false);
+    assert.equal(missingUndo.ok, false);
+    if (!nonMemberUndo.ok && !missingUndo.ok) {
+      assert.equal(nonMemberUndo.error, missingUndo.error);
+      assert.deepEqual(
+        Object.keys(nonMemberUndo).sort(),
+        Object.keys(missingUndo).sort(),
+      );
+    }
+    await prisma.undoBatch.update({
+      where: { id: batch.id },
+      data: { payload: JSON.stringify({ taskIds: [] }) },
+    });
+    asActor(owner);
+    const emptyUndo = await undoBatchAction(null, form({ undoId: batch.id }));
+    assert.equal(emptyUndo.ok, false);
+    await prisma.undoBatch.update({
+      where: { id: batch.id },
+      data: {
+        payload: JSON.stringify({
+          taskIds: [visibleDone.id, "missing-subset-id"],
+        }),
+      },
+    });
+    const subsetUndo = await undoBatchAction(null, form({ undoId: batch.id }));
+    assert.equal(subsetUndo.ok, false);
+    const storedDone = await prisma.task.findUniqueOrThrow({
+      where: { id: visibleDone.id },
+    });
+    assert.ok(storedDone.deletedAt);
+    void done;
+  });
+
+  it("editor cannot bypass a locked in-review task", async () => {
+    const locked = await prisma.task.create({
+      data: {
+        workspaceId,
+        folderId: openFolderId,
+        name: `${stamp}-locked-editor`,
+        createdById: memberClaim.userId,
+        status: "IN_REVIEW",
+        assigneeId: memberClaim.userId,
+      },
+    });
+    asActor(editorClaim);
+    const edited = await updateTaskAction(
+      null,
+      form({
+        workspaceId,
+        taskId: locked.id,
+        name: "editor-bypass",
+        description: "",
+        priority: "MEDIUM",
+      }),
+    );
+    assert.equal(edited.ok, false);
+    const stored = await prisma.task.findUniqueOrThrow({ where: { id: locked.id } });
+    assert.equal(stored.name, locked.name);
   });
 });

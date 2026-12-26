@@ -58,7 +58,7 @@ export function spawnedInstanceSafeToRemove(opts: {
 }) {
   if (opts.assigneeId) return false;
   if (opts.status !== "OPEN") return false;
-  return opts.updatedAt.getTime() - opts.createdAt.getTime() <= 2_000;
+  return opts.updatedAt.getTime() <= opts.createdAt.getTime();
 }
 
 export const TASK_UNDO_WINDOW_MS = 15_000;

@@ -1,5 +1,8 @@
-import { createHmac, timingSafeEqual } from "node:crypto";
+import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import type { Prisma } from "@/generated/prisma/client";
 import { prisma } from "@/lib/db";
+
+type ConfirmDb = Prisma.TransactionClient | typeof prisma;
 import {
   canFolderPermission,
   toFolderAccessRow,
@@ -42,6 +45,7 @@ export type FolderGrantConfirmInput = {
   roleId?: string;
   next?: FolderGrantFlags;
   expiresAt: number;
+  nonce?: string;
 };
 
 function confirmPayload(input: FolderGrantConfirmInput) {
@@ -64,12 +68,13 @@ function confirmPayload(input: FolderGrantConfirmInput) {
         }),
     folderUpdatedAt: input.folderUpdatedAt ?? 0,
     expiresAt: input.expiresAt,
+    nonce: input.nonce ?? "",
   });
 }
 
 export function folderGrantConfirmIssuedAt(token: string) {
   const parts = token.split(".");
-  if (parts.length !== 3) return null;
+  if (parts.length !== 4) return null;
   const issuedAt = Number(parts[1]);
   return Number.isFinite(issuedAt) ? issuedAt : null;
 }
@@ -83,9 +88,10 @@ export function folderGrantConfirmKey(
   }
   const expiresAt = input.expiresAt ?? Date.now() + FOLDER_GRANT_CONFIRM_TTL_MS;
   const folderUpdatedAt = input.folderUpdatedAt ?? 0;
-  const payload = confirmPayload({ ...input, expiresAt, folderUpdatedAt });
+  const nonce = input.nonce ?? randomBytes(16).toString("hex");
+  const payload = confirmPayload({ ...input, expiresAt, folderUpdatedAt, nonce });
   const signature = createHmac("sha256", secret).update(payload).digest("hex");
-  return `${expiresAt}.${folderUpdatedAt}.${signature}`;
+  return `${expiresAt}.${folderUpdatedAt}.${nonce}.${signature}`;
 }
 
 export function folderGrantConfirmMatches(
@@ -95,25 +101,43 @@ export function folderGrantConfirmMatches(
 ) {
   if (!token || !secret) return false;
   const parts = token.split(".");
-  if (parts.length !== 3) return false;
+  if (parts.length !== 4) return false;
   const expiresAt = Number(parts[0]);
   const folderUpdatedAt = Number(parts[1]);
-  const signature = parts[2];
+  const nonce = parts[2];
+  const signature = parts[3];
   if (
     !Number.isFinite(expiresAt) ||
     expiresAt < Date.now() ||
     !Number.isFinite(folderUpdatedAt) ||
+    !nonce ||
     !signature
   ) {
     return false;
   }
   const expected = folderGrantConfirmKey(
-    { ...input, expiresAt, folderUpdatedAt },
+    { ...input, expiresAt, folderUpdatedAt, nonce },
     secret,
   );
   const left = Buffer.from(token);
   const right = Buffer.from(expected);
   return left.length === right.length && timingSafeEqual(left, right);
+}
+
+export async function consumeFolderGrantConfirm(
+  token: string,
+  db: ConfirmDb = prisma,
+) {
+  const expiresAt = Number(token.split(".")[0]);
+  if (!Number.isFinite(expiresAt) || expiresAt < Date.now()) return false;
+  try {
+    await db.folderGrantConfirmUse.create({
+      data: { token, expiresAt: new Date(expiresAt) },
+    });
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export async function folderGrantMemberLosers(opts: {
@@ -125,8 +149,10 @@ export async function folderGrantMemberLosers(opts: {
     alwaysVisible: boolean;
     grants: Array<{ roleId: string } & FolderGrantFlags>;
   };
+  db?: ConfirmDb;
 }): Promise<string[]> {
-  const folders = await loadFolderAccessRows(opts.workspaceId);
+  const db = opts.db ?? prisma;
+  const folders = await loadFolderAccessRows(opts.workspaceId, db);
   const current = folders.find((folder) => folder.id === opts.folderId);
   if (!current) return [];
   const planned = toFolderAccessRow({
@@ -146,7 +172,7 @@ export async function folderGrantMemberLosers(opts: {
   const afterById = new Map(afterFolders.map((folder) => [folder.id, folder]));
   const affected = descendantIds(opts.folderId, folders);
 
-  const members = await prisma.membership.findMany({
+  const members = await db.membership.findMany({
     where: {
       workspaceId: opts.workspaceId,
       role: { in: ["EDITOR", "MEMBER"] },

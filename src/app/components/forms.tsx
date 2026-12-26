@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import type { ActionResult } from "@/app/actions/auth";
 import { showAppToast } from "@/app/components/app-toast";
 import { enterAdvancesFocus } from "@/lib/form-keyboard";
+import { inlineFormResult, inlineFormSignals } from "@/lib/form-action-result";
 import { isNextRedirectError } from "@/lib/next-redirect";
 
 export type { ActionResult };
@@ -112,29 +113,35 @@ export function InlineActionForm({
     setRefreshNote(null);
     let hold = false;
     try {
-      let result = await action(null, formData);
-      if (result && !result.ok && result.needsConfirm) {
+      let result = inlineFormResult(await action(null, formData));
+      if (!result.ok && "needsConfirm" in result && result.needsConfirm) {
         if (!window.confirm(result.error)) {
           setState(null);
           return;
         }
         formData.set("confirmRestrict", result.confirmKey ?? "");
-        result = await action(null, formData);
+        result = inlineFormResult(await action(null, formData));
       }
       setState(result);
-      if (result && !result.ok) {
+      if (!result.ok) {
         return;
       }
-      if (successMessage) showAppToast(successMessage);
+      const success = inlineFormSignals({ result, successMessage });
+      if (success.toast) showAppToast(success.toast);
       try {
         onSuccess?.();
         router.refresh();
       } catch (refreshError) {
+        const lockedSuccess = inlineFormSignals({
+          result,
+          successMessage,
+          refreshThrew: true,
+        });
         hold = true;
         setLocked(true);
         setPending(false);
         setState({ ok: true });
-        setRefreshNote("Saved. Reload if the page does not update.");
+        setRefreshNote(lockedSuccess.note ?? "Saved. Reload if the page does not update.");
         throw refreshError;
       }
       submitLock.current = false;

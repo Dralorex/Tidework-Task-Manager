@@ -8,10 +8,7 @@ import {
   setFolderRolePermissionsAction,
   setWorkspaceRoleHideFoldersAction,
 } from "@/app/actions/roles";
-import {
-  minGrantFlags,
-  OPEN_FOLDER_GRANT,
-} from "@/lib/folder-permissions";
+import { localMatrixGrant, matrixGrantFor } from "@/lib/folder-permissions";
 import { ChatSidebarSection } from "@/app/components/chat-sidebar-section";
 import { blinkRing } from "@/app/components/onboarding-prompt";
 import { useWorkspaceOnboarding } from "@/app/components/workspace-onboarding-context";
@@ -40,53 +37,13 @@ type MatrixFolder = {
   updatedAt?: string;
 };
 
-function localMatrixGrant(
-  folder: MatrixFolder,
-  roleId: string,
-  grants: FolderGrantView[],
-) {
-  const stored =
-    grants.find(
-      (grant) => grant.folderId === folder.id && grant.roleId === roleId,
-    ) ?? null;
-  if (folder.alwaysAccessible) {
-    return {
-      canView: true,
-      canClaim: Boolean(stored?.canClaim),
-      canReview: Boolean(stored?.canReview),
-      canAdmin: Boolean(stored?.canAdmin),
-    };
-  }
-  if (!folder.restricted) return { ...OPEN_FOLDER_GRANT };
-  return (
-    grants.find(
-      (grant) => grant.folderId === folder.id && grant.roleId === roleId,
-    ) ?? {
-      canView: false,
-      canClaim: false,
-      canReview: false,
-      canAdmin: false,
-    }
-  );
-}
-
 function grantFor(
   folder: MatrixFolder,
   roleId: string,
   grants: FolderGrantView[],
   folders: MatrixFolder[],
 ) {
-  let grant = localMatrixGrant(folder, roleId, grants);
-  let parentId = folder.parentId;
-  const seen = new Set<string>([folder.id]);
-  while (parentId && !seen.has(parentId)) {
-    seen.add(parentId);
-    const parent = folders.find((row) => row.id === parentId);
-    if (!parent) break;
-    grant = minGrantFlags(grant, localMatrixGrant(parent, roleId, grants));
-    parentId = parent.parentId;
-  }
-  return grant;
+  return matrixGrantFor(folder, roleId, grants, folders);
 }
 
 function folderDepth(folder: MatrixFolder, folders: MatrixFolder[]) {
@@ -156,8 +113,8 @@ export function WorkspaceRolesPanel({
       fd.set("workspaceId", workspaceId);
       fd.set("name", name.trim());
       const result = await createWorkspaceRoleAction(null, fd);
-      if (result && !result.ok) {
-        setError(result.error);
+      if (!result || !result.ok) {
+        setError(result?.error ?? "Could not save that role change.");
         return;
       }
       setName("");
@@ -180,8 +137,8 @@ export function WorkspaceRolesPanel({
       fd.set("workspaceId", workspaceId);
       fd.set("roleId", roleId);
       const result = await deleteWorkspaceRoleAction(null, fd);
-      if (result && !result.ok) {
-        setError(result.error);
+      if (!result || !result.ok) {
+        setError(result?.error ?? "Could not save that role change.");
         return;
       }
       try {
@@ -204,6 +161,7 @@ export function WorkspaceRolesPanel({
   ) {
     setError(null);
     startTransition(async () => {
+      try {
       const fd = new FormData();
       fd.set("workspaceId", workspaceId);
       fd.set("folderId", folder.id);
@@ -214,19 +172,26 @@ export function WorkspaceRolesPanel({
       fd.set("canAdmin", next.canAdmin ? "1" : "0");
       fd.set("expectedUpdatedAt", folder.updatedAt ?? "");
       let result = await setFolderRolePermissionsAction(null, fd);
-      if (result && !result.ok && result.needsConfirm) {
+      if (!result) {
+        setError("Could not save folder permissions. Try again.");
+        return;
+      }
+      if (!result.ok && result.needsConfirm) {
         if (!window.confirm(result.error)) return;
         fd.set("confirmRestrict", result.confirmKey ?? "");
         result = await setFolderRolePermissionsAction(null, fd);
       }
-      if (result && !result.ok) {
-        setError(result.error);
+      if (!result || !result.ok) {
+        setError(result?.error ?? "Could not save folder permissions. Try again.");
         return;
       }
       try {
         router.refresh();
       } catch {
         setError("Saved. Reload if the page does not update.");
+      }
+      } catch {
+        setError("Could not save folder permissions. Try again.");
       }
     });
   }
@@ -239,8 +204,8 @@ export function WorkspaceRolesPanel({
       fd.set("roleId", roleId);
       fd.set("hideFolders", hideFolders ? "1" : "0");
       const result = await setWorkspaceRoleHideFoldersAction(null, fd);
-      if (result && !result.ok) {
-        setError(result.error);
+      if (!result || !result.ok) {
+        setError(result?.error ?? "Could not save that role change.");
         return;
       }
       if (active && track === "full" && step === "roles-hide") {

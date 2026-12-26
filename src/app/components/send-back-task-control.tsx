@@ -30,8 +30,8 @@ export function SendBackTaskControl({
       fd.set("reason", reason.trim());
       try {
         const result = await reviewTaskAction(null, fd);
-        if (result && !result.ok) {
-          setError(result.error);
+        if (!result || !result.ok) {
+          setError(result?.error ?? "Could not send this task back. Try again.");
           return;
         }
       } catch {

@@ -112,8 +112,8 @@ export function ApprovalRequiredSettings({
       }
       try {
         const result = await updateApprovalRequiredAction(null, fd);
-        if (result && !result.ok) {
-          setError(result.error);
+        if (!result || !result.ok) {
+          setError(result?.error ?? "Could not save approval rules. Try again.");
           return;
         }
         setSaved(true);

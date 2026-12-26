@@ -88,8 +88,8 @@ export function FolderActions({
       setRenaming(false);
       setOpen(false);
       router.refresh();
-    } else if (result && !result.ok) {
-      alert(result.error);
+    } else {
+      alert(result?.error ?? "Could not rename that folder.");
     }
   }
 
@@ -105,7 +105,7 @@ export function FolderActions({
     if (result?.ok) {
       if (result.resetUrl) router.push(result.resetUrl);
       else router.refresh();
-    } else if (result && !result.ok) alert(result.error);
+    } else alert(result?.error ?? "Could not delete that folder.");
   }
 
   function saveAccess() {
@@ -122,13 +122,17 @@ export function FolderActions({
       fd.set("alwaysVisible", alwaysShow ? "1" : "0");
       fd.set("alwaysAccessible", alwaysAccess ? "1" : "0");
       let result = await setFolderRolesAction(null, fd);
-      if (result && !result.ok && result.needsConfirm) {
+      if (!result) {
+        setError("Could not save folder access. Try again.");
+        return;
+      }
+      if (!result.ok && result.needsConfirm) {
         if (!window.confirm(result.error)) return;
         fd.set("confirmRestrict", result.confirmKey ?? "");
         result = await setFolderRolesAction(null, fd);
       }
-      if (result && !result.ok) {
-        setError(result.error);
+      if (!result || !result.ok) {
+        setError(result?.error ?? "Could not save folder access. Try again.");
         return;
       }
       setOpen(false);
@@ -157,8 +161,8 @@ export function FolderActions({
       fd.set("folderId", folderId);
       fd.set("parentId", moveParentId);
       const result = await moveFolderAction(null, fd);
-      if (result && !result.ok) {
-        setError(result.error);
+      if (!result || !result.ok) {
+        setError(result?.error ?? "Could not move that folder.");
         return;
       }
       close();

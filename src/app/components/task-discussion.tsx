@@ -56,7 +56,7 @@ export function TaskDiscussion({
     startTransition(async () => {
       const result = await loadOlderTaskCommentsAction(taskId, olderCursor);
       if (!result.ok) {
-        setError(result.error);
+          setError(result?.error ?? "Could not save that comment. Try again.");
         return;
       }
       onCommentsChange?.({
@@ -77,8 +77,8 @@ export function TaskDiscussion({
         fd.set("taskId", taskId);
         fd.set("body", body);
         const result = await postTaskCommentAction(null, fd);
-        if (result && !result.ok) {
-          setError(result.error);
+        if (!result || !result.ok) {
+          setError(result?.error ?? "Could not save that comment. Try again.");
           return;
         }
         setBody("");
@@ -105,8 +105,8 @@ export function TaskDiscussion({
         fd.set("commentId", commentId);
         fd.set("body", editBody);
         const result = await editTaskCommentAction(null, fd);
-        if (result && !result.ok) {
-          setError(result.error);
+        if (!result || !result.ok) {
+          setError(result?.error ?? "Could not save that comment. Try again.");
           return;
         }
         setEditingId(null);
@@ -132,8 +132,8 @@ export function TaskDiscussion({
         const fd = new FormData();
         fd.set("commentId", commentId);
         const result = await deleteTaskCommentAction(null, fd);
-        if (result && !result.ok) {
-          setError(result.error);
+        if (!result || !result.ok) {
+          setError(result?.error ?? "Could not save that comment. Try again.");
           return;
         }
         try {

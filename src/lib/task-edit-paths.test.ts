@@ -1218,4 +1218,88 @@ describe("secondary task edit paths", { skip: skipDb ? "Needs a local or test-na
     });
     assert.ok(folderAfter.updatedAt.getTime() > folderBefore.updatedAt.getTime());
   });
+
+  it("ancestor flip and custom-role removal between check and write do not land", async () => {
+    const parent = await prisma.folder.create({
+      data: { workspaceId, name: `${stamp}-ancestor-parent` },
+    });
+    const child = await prisma.folder.create({
+      data: {
+        workspaceId,
+        parentId: parent.id,
+        name: `${stamp}-ancestor-child`,
+      },
+    });
+    const task = await makeTask({
+      folderId: child.id,
+      createdById: claimMember.userId,
+    });
+    asActor(claimMember);
+    const original = prisma.task.updateMany.bind(prisma.task);
+    prisma.task.updateMany = (async (args: Parameters<typeof original>[0]) => {
+      await prisma.folder.update({
+        where: { id: parent.id },
+        data: { hideFromUnauthorized: true, updatedAt: new Date() },
+      });
+      await prisma.folder.update({
+        where: { id: child.id },
+        data: { updatedAt: new Date() },
+      });
+      return original(args);
+    }) as unknown as typeof prisma.task.updateMany;
+    try {
+      const edited = await updateTaskAction(
+        null,
+        form({
+          workspaceId,
+          taskId: task.id,
+          name: "ancestor-flip",
+          description: "",
+          priority: "MEDIUM",
+        }),
+      );
+      assert.equal(edited.ok, false);
+    } finally {
+      prisma.task.updateMany = original;
+    }
+    const stored = await prisma.task.findUniqueOrThrow({ where: { id: task.id } });
+    assert.equal(stored.name, task.name);
+
+    const roleTask = await makeTask({
+      folderId: openFolderId,
+      createdById: claimMember.userId,
+    });
+    const membership = await prisma.membership.findFirstOrThrow({
+      where: { workspaceId, userId: claimMember.userId },
+    });
+    prisma.task.updateMany = (async (args: Parameters<typeof original>[0]) => {
+      await prisma.membershipRole.deleteMany({
+        where: { membershipId: membership.id },
+      });
+      await prisma.membership.update({
+        where: { id: membership.id },
+        data: { updatedAt: new Date() },
+      });
+      return original(args);
+    }) as unknown as typeof prisma.task.updateMany;
+    try {
+      const edited = await updateTaskAction(
+        null,
+        form({
+          workspaceId,
+          taskId: roleTask.id,
+          name: "role-removed",
+          description: "",
+          priority: "MEDIUM",
+        }),
+      );
+      assert.equal(edited.ok, false);
+    } finally {
+      prisma.task.updateMany = original;
+    }
+    const roleStored = await prisma.task.findUniqueOrThrow({
+      where: { id: roleTask.id },
+    });
+    assert.equal(roleStored.name, roleTask.name);
+  });
 });

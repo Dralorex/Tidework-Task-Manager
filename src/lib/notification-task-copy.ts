@@ -5,9 +5,7 @@ export function notificationShowsTaskCopy(opts: {
   canSeeFolder: boolean;
   taskAlert?: boolean;
 }): boolean {
-  if (opts.taskAlert && (opts.taskId == null || opts.taskId === "")) return false;
-  if (opts.taskId === undefined && !opts.taskAlert) return true;
-  if (!opts.taskId) return false;
+  if (opts.taskId == null || opts.taskId === "") return false;
   if (!opts.task || opts.task.deletedAt) return false;
   return opts.canSeeFolder;
 }

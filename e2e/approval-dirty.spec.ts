@@ -143,13 +143,17 @@ test.describe("approval dirty set", () => {
         "rejoin",
       ]);
       await pageA.getByRole("button", { name: "Save approval rules" }).click();
-      await expect(pageA.getByText("Saved.")).toBeVisible();
+      await expect(
+        pageA.getByText("Those approval settings are out of date. Reload and try again."),
+      ).toBeVisible();
       expect(
         runTsx("e2e/fixtures/read-approval-flag.ts", [
           fixture.workspaceId,
           fixture.memberBId,
         ]),
       ).toBe("0");
+      await pageA.reload();
+      await openApproval(pageA, fixture.workspaceId);
 
       await contextA.route("**/*", async (route) => {
         if (route.request().method() === "POST") {

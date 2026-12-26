@@ -6,6 +6,10 @@ function canManagePeople(role: Role) {
 
 export type FolderPermission = "view" | "claim" | "review" | "admin";
 
+export function managerFolderPayload<T>(canManage: boolean, value: T, empty: T): T {
+  return canManage ? value : empty;
+}
+
 export type FolderGrant = {
   roleId: string;
   canView: boolean;
@@ -144,6 +148,68 @@ export function planFolderGrantWrite(opts: {
       ...grant,
     })),
   };
+}
+
+export type MatrixFolderView = {
+  id: string;
+  parentId: string | null;
+  restricted: boolean;
+  alwaysAccessible: boolean;
+};
+
+export type MatrixGrantView = {
+  folderId: string;
+  roleId: string;
+} & FolderGrantFlags;
+
+export function localMatrixGrant(
+  folder: MatrixFolderView,
+  roleId: string,
+  grants: MatrixGrantView[],
+): FolderGrantFlags {
+  const stored =
+    grants.find(
+      (grant) => grant.folderId === folder.id && grant.roleId === roleId,
+    ) ?? null;
+  if (folder.alwaysAccessible) {
+    return {
+      canView: true,
+      canClaim: Boolean(stored?.canClaim),
+      canReview: Boolean(stored?.canReview),
+      canAdmin: Boolean(stored?.canAdmin),
+    };
+  }
+  if (!folder.restricted) return { ...OPEN_FOLDER_GRANT };
+  return (
+    stored ?? {
+      canView: false,
+      canClaim: false,
+      canReview: false,
+      canAdmin: false,
+    }
+  );
+}
+
+/** Matrix display grant. Always-accessible and open ancestors are a view floor only. */
+export function matrixGrantFor(
+  folder: MatrixFolderView,
+  roleId: string,
+  grants: MatrixGrantView[],
+  folders: MatrixFolderView[],
+): FolderGrantFlags {
+  let grant = localMatrixGrant(folder, roleId, grants);
+  let parentId = folder.parentId;
+  const seen = new Set<string>([folder.id]);
+  while (parentId && !seen.has(parentId)) {
+    seen.add(parentId);
+    const parent = folders.find((row) => row.id === parentId);
+    if (!parent) break;
+    if (!parent.alwaysAccessible && parent.restricted) {
+      grant = minGrantFlags(grant, localMatrixGrant(parent, roleId, grants));
+    }
+    parentId = parent.parentId;
+  }
+  return grant;
 }
 
 const NO_FOLDER_GRANT: FolderGrantFlags = {

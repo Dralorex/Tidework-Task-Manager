@@ -188,12 +188,14 @@ export default async function NotificationsPage() {
       notification.type === "TASK_APPROVED" ||
       notification.type === "TASK_REOPENED" ||
       notification.type === "TASK_MENTION";
-    const showCopy = notificationShowsTaskCopy({
-      taskId: meta.taskId,
-      task,
-      canSeeFolder,
-      taskAlert,
-    });
+    const showCopy = taskAlert
+      ? notificationShowsTaskCopy({
+          taskId: meta.taskId,
+          task,
+          canSeeFolder,
+          taskAlert,
+        })
+      : true;
     showTaskCopyByNotification.set(notification.id, showCopy);
     notifications.push(notification);
   }

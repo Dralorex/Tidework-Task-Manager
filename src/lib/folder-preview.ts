@@ -2,6 +2,19 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 
 export const FOLDER_PREVIEW_COOKIE = "rowgon_folder_preview";
 
+/** Private tags always belong to the signed-in viewer, including during preview. */
+export function privateTagsOwnerId(viewerUserId: string) {
+  return viewerUserId;
+}
+
+export function privateTagWhere(workspaceId: string, viewerUserId: string) {
+  return {
+    workspaceId,
+    isPublic: false,
+    creatorId: privateTagsOwnerId(viewerUserId),
+  };
+}
+
 export function previewTargetIsCurrentMember(opts: {
   membershipFound: boolean;
   deletedAt: Date | string | null | undefined;

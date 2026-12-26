@@ -1,5 +1,7 @@
-import type { Role } from "@/generated/prisma/client";
+import type { Prisma, Role } from "@/generated/prisma/client";
 import { prisma } from "@/lib/db";
+
+export type FolderDb = Prisma.TransactionClient | typeof prisma;
 import {
   accessibleFolderIds,
   canAccessFolder,
@@ -38,8 +40,9 @@ const folderRoleSelect = {
 
 export async function loadFolderAccessRows(
   workspaceId: string,
+  db: FolderDb = prisma,
 ): Promise<FolderAccessRow[]> {
-  const folders = await prisma.folder.findMany({
+  const folders = await db.folder.findMany({
     where: { workspaceId },
     orderBy: { name: "asc" },
     include: {
@@ -53,8 +56,9 @@ export async function loadFolderAccessRows(
 
 export async function loadUserCustomRoleIds(
   membershipId: string,
+  db: FolderDb = prisma,
 ): Promise<Set<string>> {
-  const rows = await prisma.membershipRole.findMany({
+  const rows = await db.membershipRole.findMany({
     where: { membershipId },
     select: { roleId: true },
   });
@@ -150,11 +154,20 @@ export async function assertFolderPermission(opts: {
  * Stored grants stay as written. Effective access is the min of this folder
  * and every ancestor, checked by canFolderPermission.
  */
+let clampFailureFolderId: string | null = null;
+
+export function failNextFolderClamp(folderId: string) {
+  clampFailureFolderId = folderId;
+}
+
 export async function clampFolderTreeToParent(
   _workspaceId: string,
-  _folderId: string,
+  folderId: string,
 ) {
-  return;
+  if (clampFailureFolderId === folderId) {
+    clampFailureFolderId = null;
+    throw new Error("Could not clamp folder grants after the move.");
+  }
 }
 
 export async function cascadeFolderRestrictions(
