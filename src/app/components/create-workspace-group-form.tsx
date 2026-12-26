@@ -1,73 +1,94 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useState } from "react";
 import { InlineActionForm } from "@/app/components/forms";
 import { ChatSidebarSection } from "@/app/components/chat-sidebar-section";
-import {
-  FriendInvitePicker,
-  type InviteFriendOption,
-} from "@/app/components/friend-invite-picker";
 import { createGroupChatAction } from "@/app/actions/social";
+import {
+  groupChatCreateBlocked,
+  groupChatLimitMessage,
+} from "@/lib/workspace-group-membership";
 
-type WorkspaceOption = { id: string; name: string };
+type WorkspaceOption = {
+  id: string;
+  name: string;
+  groupChatCount: number;
+  maxGroupChats: number | null;
+};
 
-/** Create a workspace group with a member picker for the selected workspace. */
+/** Create a workspace group. Every current workspace member is included. */
 export function CreateWorkspaceGroupForm({
   workspaces,
-  membersByWorkspace,
 }: {
   workspaces: WorkspaceOption[];
-  membersByWorkspace: Record<string, InviteFriendOption[]>;
 }) {
   const [workspaceId, setWorkspaceId] = useState(workspaces[0]?.id ?? "");
-
-  const members = useMemo(
-    () => membersByWorkspace[workspaceId] ?? [],
-    [membersByWorkspace, workspaceId],
-  );
+  const selected =
+    workspaces.find((workspace) => workspace.id === workspaceId) ?? workspaces[0];
+  const blocked = selected
+    ? groupChatCreateBlocked(selected.groupChatCount, selected.maxGroupChats)
+    : false;
+  const limitMessage = selected
+    ? groupChatLimitMessage(selected.maxGroupChats)
+    : null;
 
   if (workspaces.length === 0) return null;
 
   return (
     <ChatSidebarSection
       title="New workspace group (Admin+)"
-      description="Pick a workspace, then choose members from that workspace."
+      description="Every current workspace member is included. People who join later get access automatically."
     >
-      <InlineActionForm
-        className="flex flex-col gap-2"
-        action={createGroupChatAction}
-        submitLabel="Create workspace group"
-      >
-        <select
-          name="workspaceId"
-          className="tide-input text-sm"
-          required
-          value={workspaceId}
-          onChange={(e) => setWorkspaceId(e.target.value)}
+      {blocked && limitMessage ? (
+        <div className="flex flex-col gap-2">
+          <select
+            name="workspaceId"
+            className="tide-input text-sm"
+            value={workspaceId}
+            onChange={(e) => setWorkspaceId(e.target.value)}
+          >
+            {workspaces.map((ws) => (
+              <option key={ws.id} value={ws.id}>
+                {ws.name}
+              </option>
+            ))}
+          </select>
+          <p className="text-sm text-[color:var(--tide-deep)]/75">{limitMessage}</p>
+          <button
+            type="button"
+            disabled
+            className="tide-btn-secondary text-sm opacity-50"
+          >
+            Create workspace group
+          </button>
+        </div>
+      ) : (
+        <InlineActionForm
+          className="flex flex-col gap-2"
+          action={createGroupChatAction}
+          submitLabel="Create workspace group"
         >
-          {workspaces.map((ws) => (
-            <option key={ws.id} value={ws.id}>
-              {ws.name}
-            </option>
-          ))}
-        </select>
-        <input
-          name="name"
-          required
-          placeholder="Group name"
-          className="tide-input text-sm"
-        />
-        <FriendInvitePicker
-          key={workspaceId}
-          friends={members}
-          mode="multi"
-          membersName="members"
-          required={false}
-          searchPlaceholder="Search members"
-          selectedItemNoun="member"
-          emptyMessage="No other members in this workspace yet."
-        />
-      </InlineActionForm>
+          <select
+            name="workspaceId"
+            className="tide-input text-sm"
+            required
+            value={workspaceId}
+            onChange={(e) => setWorkspaceId(e.target.value)}
+          >
+            {workspaces.map((ws) => (
+              <option key={ws.id} value={ws.id}>
+                {ws.name}
+              </option>
+            ))}
+          </select>
+          <input
+            name="name"
+            required
+            placeholder="Group name"
+            className="tide-input text-sm"
+          />
+        </InlineActionForm>
+      )}
     </ChatSidebarSection>
   );
 }

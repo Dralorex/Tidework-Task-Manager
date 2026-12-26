@@ -5,6 +5,12 @@ import { InlineActionForm } from "@/app/components/forms";
 import { getCurrentUser } from "@/lib/auth";
 import { prisma } from "@/lib/db";
 
+export const metadata = {
+  title: "Workspace invite",
+  description: "Accept a Rowgon workspace invite.",
+  robots: { index: false, follow: false },
+};
+
 export default async function InvitePage({
   params,
 }: {
@@ -39,11 +45,13 @@ export default async function InvitePage({
             Join {invite.workspace.name}
           </h1>
           <p className="mt-2 text-sm text-[#0A3D45]/70">
-            Sign in or create an account matching{" "}
-            {invite.targetUsername
-              ? `@${invite.targetUsername}`
-              : invite.targetEmail}{" "}
-            to accept.
+            {invite.targetUsername || invite.targetEmail
+              ? `Sign in or create an account matching ${
+                  invite.targetUsername
+                    ? `@${invite.targetUsername}`
+                    : invite.targetEmail
+                } to accept.`
+              : "Sign in or create an account to accept this invite link."}
           </p>
           <div className="mt-6 flex justify-center gap-3">
             <Link

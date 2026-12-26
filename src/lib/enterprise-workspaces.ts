@@ -139,6 +139,7 @@ export async function splitTopLevelFolders(opts: {
           workspaceId: child.id,
           userId: membership.userId,
           role: membership.role,
+          mustSendApproval: membership.mustSendApproval,
         },
       });
       const links = membership.customRoles

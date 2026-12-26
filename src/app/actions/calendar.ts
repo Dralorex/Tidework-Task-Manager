@@ -3,40 +3,78 @@
 import { revalidatePath } from "next/cache";
 import { requireUser } from "@/lib/auth";
 import { prisma } from "@/lib/db";
+import { loadMembershipFolderAccess } from "@/lib/folder-access";
+import { canAccessFolder, canEditTask } from "@/lib/folder-permissions";
+import {
+  claimedPeerMoveDenied,
+  lockedTaskMutationDenied,
+} from "@/lib/locked-task-mutation";
 import { canEditContent, requireMembership } from "@/lib/permissions";
 import type { ActionResult } from "@/app/actions/auth";
+import {
+  dateOnlyKey,
+  diffCalendarDays,
+  parseDateOnly,
+  zonedDayKey,
+} from "@/lib/calendar-date";
+import {
+  EVENT_DESCRIPTION_MAX,
+  EVENT_TITLE_MAX,
+  parseEventTimes,
+  parseRecurrenceCadence,
+  shiftSpanByDays,
+} from "@/lib/calendar-span";
+import { resolveUserTimeZone } from "@/lib/user-timezone";
 
-function parseEventFields(formData: FormData) {
+function parseEventFields(formData: FormData, timeZone: string) {
   const title = String(formData.get("title") ?? "").trim();
   const description = String(formData.get("description") ?? "").trim();
   const dateRaw = String(formData.get("date") ?? "").trim();
+  const endDateRaw = String(formData.get("endDate") ?? "").trim();
   const allDay = String(formData.get("allDay") ?? "") === "true";
   const startTime = String(formData.get("startTime") ?? "").trim();
   const endTime = String(formData.get("endTime") ?? "").trim();
+  const recurrenceCadence = parseRecurrenceCadence(
+    String(formData.get("recurrenceCadence") ?? "").trim(),
+  );
+  const untilRaw = String(formData.get("recurrenceUntil") ?? "").trim();
 
   if (!title) return { ok: false as const, error: "Title is required." };
+  if (title.length > EVENT_TITLE_MAX) {
+    return {
+      ok: false as const,
+      error: `Title can be at most ${EVENT_TITLE_MAX} characters.`,
+    };
+  }
+  if (description.length > EVENT_DESCRIPTION_MAX) {
+    return {
+      ok: false as const,
+      error: `Description can be at most ${EVENT_DESCRIPTION_MAX} characters.`,
+    };
+  }
   if (!dateRaw) return { ok: false as const, error: "Pick a date." };
 
-  const day = new Date(`${dateRaw}T12:00:00`);
-  if (Number.isNaN(day.getTime())) return { ok: false as const, error: "Invalid date." };
+  const times = parseEventTimes({
+    dateRaw,
+    endDateRaw,
+    allDay,
+    startTime,
+    endTime,
+    timeZone,
+  });
+  if (!times.ok) return times;
 
-  let startAt: Date | null = null;
-  let endAt: Date | null = null;
-  if (!allDay) {
-    if (!startTime || !endTime) {
+  let recurrenceUntil: Date | null = null;
+  if (recurrenceCadence && untilRaw) {
+    recurrenceUntil = parseDateOnly(untilRaw);
+    if (!recurrenceUntil) {
+      return { ok: false as const, error: "Invalid repeat-until date." };
+    }
+    if (untilRaw < dateRaw) {
       return {
         ok: false as const,
-        error: "Set a start and end time, or mark all-day.",
+        error: "Repeat until must be on or after the start date.",
       };
-    }
-    startAt = new Date(`${dateRaw}T${startTime}:00`);
-    endAt = new Date(`${dateRaw}T${endTime}:00`);
-    if (
-      Number.isNaN(startAt.getTime()) ||
-      Number.isNaN(endAt.getTime()) ||
-      endAt <= startAt
-    ) {
-      return { ok: false as const, error: "End time must be after start time." };
     }
   }
 
@@ -44,10 +82,37 @@ function parseEventFields(formData: FormData) {
     ok: true as const,
     title,
     description,
-    date: day,
+    date: times.date,
+    endDate: times.endDate,
     allDay,
-    startAt,
-    endAt,
+    startAt: times.startAt,
+    endAt: times.endAt,
+    recurrenceCadence,
+    recurrenceUntil,
+  };
+}
+
+function eventWriteData(parsed: {
+  title: string;
+  description: string;
+  date: Date;
+  endDate: Date | null;
+  allDay: boolean;
+  startAt: Date | null;
+  endAt: Date | null;
+  recurrenceCadence: string | null;
+  recurrenceUntil: Date | null;
+}) {
+  return {
+    title: parsed.title,
+    description: parsed.description,
+    date: parsed.date,
+    endDate: parsed.endDate,
+    allDay: parsed.allDay,
+    startAt: parsed.startAt,
+    endAt: parsed.endAt,
+    recurrenceCadence: parsed.recurrenceCadence,
+    recurrenceUntil: parsed.recurrenceUntil,
   };
 }
 
@@ -56,18 +121,16 @@ export async function createPersonalEventAction(
   formData: FormData,
 ): Promise<ActionResult> {
   const user = await requireUser();
-  const parsed = parseEventFields(formData);
+  const parsed = parseEventFields(
+    formData,
+    await resolveUserTimeZone(user.timeZone),
+  );
   if (!parsed.ok) return { ok: false, error: parsed.error };
 
   await prisma.personalCalendarEvent.create({
     data: {
       userId: user.id,
-      title: parsed.title,
-      description: parsed.description,
-      date: parsed.date,
-      allDay: parsed.allDay,
-      startAt: parsed.startAt,
-      endAt: parsed.endAt,
+      ...eventWriteData(parsed),
     },
   });
 
@@ -81,7 +144,10 @@ export async function updatePersonalEventAction(
 ): Promise<ActionResult> {
   const user = await requireUser();
   const eventId = String(formData.get("eventId") ?? "");
-  const parsed = parseEventFields(formData);
+  const parsed = parseEventFields(
+    formData,
+    await resolveUserTimeZone(user.timeZone),
+  );
   if (!parsed.ok) return { ok: false, error: parsed.error };
 
   const event = await prisma.personalCalendarEvent.findFirst({
@@ -89,17 +155,15 @@ export async function updatePersonalEventAction(
   });
   if (!event) return { ok: false, error: "Event not found." };
 
-  await prisma.personalCalendarEvent.update({
-    where: { id: eventId },
+  const updated = await prisma.personalCalendarEvent.updateMany({
+    where: { id: eventId, userId: user.id, updatedAt: event.updatedAt },
     data: {
-      title: parsed.title,
-      description: parsed.description,
-      date: parsed.date,
-      allDay: parsed.allDay,
-      startAt: parsed.startAt,
-      endAt: parsed.endAt,
+      ...eventWriteData(parsed),
     },
   });
+  if (updated.count !== 1) {
+    return { ok: false, error: "This event changed. Reload and try again." };
+  }
 
   revalidatePath("/app/calendar");
   return { ok: true };
@@ -117,10 +181,13 @@ export async function hidePersonalEventAction(
   });
   if (!event) return { ok: false, error: "Event not found." };
 
-  await prisma.personalCalendarEvent.update({
-    where: { id: eventId },
+  const hiddenWrite = await prisma.personalCalendarEvent.updateMany({
+    where: { id: eventId, userId: user.id, updatedAt: event.updatedAt },
     data: { hidden },
   });
+  if (hiddenWrite.count !== 1) {
+    return { ok: false, error: "This event changed. Reload and try again." };
+  }
   revalidatePath("/app/calendar");
   return { ok: true };
 }
@@ -152,19 +219,17 @@ export async function createWorkspaceEventAction(
     return { ok: false, error: "Only editors and above can add workspace events." };
   }
 
-  const parsed = parseEventFields(formData);
+  const parsed = parseEventFields(
+    formData,
+    await resolveUserTimeZone(user.timeZone),
+  );
   if (!parsed.ok) return { ok: false, error: parsed.error };
 
   await prisma.workspaceCalendarEvent.create({
     data: {
       workspaceId,
       createdById: user.id,
-      title: parsed.title,
-      description: parsed.description,
-      date: parsed.date,
-      allDay: parsed.allDay,
-      startAt: parsed.startAt,
-      endAt: parsed.endAt,
+      ...eventWriteData(parsed),
     },
   });
 
@@ -189,20 +254,25 @@ export async function updateWorkspaceEventAction(
     return { ok: false, error: "Only editors and above can edit workspace events." };
   }
 
-  const parsed = parseEventFields(formData);
+  const parsed = parseEventFields(
+    formData,
+    await resolveUserTimeZone(user.timeZone),
+  );
   if (!parsed.ok) return { ok: false, error: parsed.error };
 
-  await prisma.workspaceCalendarEvent.update({
-    where: { id: eventId },
+  const updated = await prisma.workspaceCalendarEvent.updateMany({
+    where: {
+      id: eventId,
+      workspaceId: event.workspaceId,
+      updatedAt: event.updatedAt,
+    },
     data: {
-      title: parsed.title,
-      description: parsed.description,
-      date: parsed.date,
-      allDay: parsed.allDay,
-      startAt: parsed.startAt,
-      endAt: parsed.endAt,
+      ...eventWriteData(parsed),
     },
   });
+  if (updated.count !== 1) {
+    return { ok: false, error: "This event changed. Reload and try again." };
+  }
 
   revalidatePath("/app/calendar");
   return { ok: true };
@@ -299,9 +369,48 @@ export async function moveCalendarItemAction(
   dateRaw: string,
 ): Promise<ActionResult> {
   const user = await requireUser();
-  const date = new Date(`${dateRaw}T12:00:00`);
-  if (!dateRaw || Number.isNaN(date.getTime())) {
+  const date = parseDateOnly(dateRaw);
+  if (!date) {
     return { ok: false, error: "Invalid date." };
+  }
+  const targetDate = date;
+  const timeZone = await resolveUserTimeZone(user.timeZone);
+
+  function movedSpan(event: {
+    date: Date;
+    endDate: Date | null;
+    allDay: boolean;
+    startAt: Date | null;
+    endAt: Date | null;
+  }) {
+    const fromDay =
+      !event.allDay && event.startAt
+        ? zonedDayKey(event.startAt, timeZone)
+        : dateOnlyKey(event.date);
+    const shifted = shiftSpanByDays(
+      event,
+      diffCalendarDays(dateRaw, fromDay),
+      timeZone,
+    );
+    const nextDate: Date =
+      shifted.date instanceof Date
+        ? shifted.date
+        : (parseDateOnly(dateOnlyKey(shifted.date)) ?? targetDate);
+    return {
+      date: nextDate,
+      endDate:
+        shifted.endDate instanceof Date || shifted.endDate == null
+          ? shifted.endDate
+          : parseDateOnly(String(shifted.endDate)),
+      startAt:
+        shifted.startAt instanceof Date || shifted.startAt == null
+          ? shifted.startAt
+          : new Date(shifted.startAt),
+      endAt:
+        shifted.endAt instanceof Date || shifted.endAt == null
+          ? shifted.endAt
+          : new Date(shifted.endAt),
+    };
   }
 
   if (kind === "personal") {
@@ -309,10 +418,13 @@ export async function moveCalendarItemAction(
       where: { id: recordId, userId: user.id },
     });
     if (!event) return { ok: false, error: "Event not found." };
-    await prisma.personalCalendarEvent.update({
-      where: { id: recordId },
-      data: { date },
+    const moved = await prisma.personalCalendarEvent.updateMany({
+      where: { id: recordId, userId: user.id, updatedAt: event.updatedAt },
+      data: movedSpan(event),
     });
+    if (moved.count !== 1) {
+      return { ok: false, error: "This event changed. Reload and try again." };
+    }
     revalidatePath("/app/calendar");
     return { ok: true };
   }
@@ -326,45 +438,123 @@ export async function moveCalendarItemAction(
     if (!canEditContent(membership.role)) {
       return { ok: false, error: "Only editors and above can move workspace events." };
     }
-    await prisma.workspaceCalendarEvent.update({
-      where: { id: recordId },
-      data: { date },
+    const moved = await prisma.workspaceCalendarEvent.updateMany({
+      where: {
+        id: recordId,
+        workspaceId: event.workspaceId,
+        updatedAt: event.updatedAt,
+      },
+      data: movedSpan(event),
     });
+    if (moved.count !== 1) {
+      return { ok: false, error: "This event changed. Reload and try again." };
+    }
     revalidatePath("/app/calendar");
     return { ok: true };
   }
 
-  // task — recordId is CalendarEvent id
-  const cal = await prisma.calendarEvent.findFirst({
-    where: { id: recordId, userId: user.id },
-    include: { task: true },
+  // task — recordId is the task id
+  const task = await prisma.task.findFirst({
+    where: { id: recordId, deletedAt: null },
+    include: { folder: { select: { updatedAt: true } } },
   });
-  if (!cal) return { ok: false, error: "Task event not found." };
+  if (!task) return { ok: false, error: "Task not found." };
+  const folderStamp = task.folder;
+  if (!folderStamp) return { ok: false, error: "Task not found." };
 
   const membership = await prisma.membership.findUnique({
     where: {
       workspaceId_userId: {
-        workspaceId: cal.task.workspaceId,
+        workspaceId: task.workspaceId,
         userId: user.id,
       },
     },
   });
-  if (!membership) return { ok: false, error: "Forbidden." };
+  if (!membership) return { ok: false, error: "Task not found." };
+  const membershipStamp = membership.updatedAt;
 
-  const isAssignee = cal.task.assigneeId === user.id;
-  if (!isAssignee && !canEditContent(membership.role)) {
-    return { ok: false, error: "You can only move tasks you’re assigned to." };
+  const access = await loadMembershipFolderAccess({
+    workspaceId: task.workspaceId,
+    membershipId: membership.id,
+    membershipRole: membership.role,
+  });
+  if (
+    !access.byId.has(task.folderId) ||
+    !canAccessFolder(task.folderId, access.byId, access.userRoleIds, {
+      membershipRole: access.membershipRole,
+    })
+  ) {
+    return { ok: false, error: "Task not found." };
+  }
+  const lockedStatus = task.status === "IN_REVIEW" || task.status === "DONE";
+  if (
+    !lockedStatus &&
+    !canEditTask(task.folderId, access.byId, access.userRoleIds, {
+      membershipRole: access.membershipRole,
+      userId: user.id,
+      createdById: task.createdById,
+    })
+  ) {
+    return { ok: false, error: "You can’t edit this task." };
+  }
+  const locked = await lockedTaskMutationDenied({
+    workspaceId: task.workspaceId,
+    membershipId: membership.id,
+    membershipRole: membership.role,
+    folderId: task.folderId,
+    userId: user.id,
+    createdById: task.createdById,
+    status: task.status,
+  });
+  if (locked) return { ok: false, error: locked };
+  const claimedMove = await claimedPeerMoveDenied({
+    workspaceId: task.workspaceId,
+    membershipId: membership.id,
+    membershipRole: membership.role,
+    folderId: task.folderId,
+    userId: user.id,
+    createdById: task.createdById,
+    assigneeId: task.assigneeId,
+    status: task.status,
+  });
+  if (claimedMove) return { ok: false, error: claimedMove };
+  const freshMembership = await prisma.membership.findUnique({
+    where: { id: membership.id },
+    select: { role: true, updatedAt: true },
+  });
+  if (
+    !freshMembership ||
+    freshMembership.role !== membership.role ||
+    freshMembership.updatedAt.getTime() !== membershipStamp.getTime()
+  ) {
+    return { ok: false, error: "This task changed. Reload and try again." };
   }
 
-  await prisma.task.update({
-    where: { id: cal.taskId },
+  const moved = await prisma.task.updateMany({
+    where: {
+      id: task.id,
+      status: task.status,
+      assigneeId: task.assigneeId,
+      folderId: task.folderId,
+      deletedAt: null,
+      folder: { updatedAt: folderStamp.updatedAt },
+      workspace: {
+        memberships: {
+          some: {
+            id: membership.id,
+            role: membership.role,
+            updatedAt: membershipStamp,
+          },
+        },
+      },
+    },
     data: { dueDate: date },
   });
-  const { syncCalendarForTask } = await import("@/lib/calendar");
-  await syncCalendarForTask(cal.taskId);
-
+  if (moved.count !== 1) {
+    return { ok: false, error: "This task changed. Reload and try again." };
+  }
   revalidatePath("/app/calendar");
-  revalidatePath(`/app/w/${cal.task.workspaceId}`);
+  revalidatePath(`/app/w/${task.workspaceId}`);
   return { ok: true };
 }
 

@@ -16,6 +16,7 @@ import {
   WorkspaceSoftNavShell,
 } from "@/app/components/workspace-soft-nav-shell";
 import { WorkspaceTaskList } from "@/app/components/workspace-task-list";
+import { ApprovalRequiredSettings } from "@/app/components/approval-required-settings";
 import { inviteMemberAction } from "@/app/actions/workspaces";
 import { FriendInvitePicker } from "@/app/components/friend-invite-picker";
 import { PendingInvitesDropdown } from "@/app/components/pending-invites-dropdown";
@@ -41,13 +42,33 @@ import { computeFolderTaskCounts, collectSubtreeFolderIds } from "@/lib/folder-c
 import {
   buildFolderVisibility,
   canAccessFolder,
+  canFolderPermission,
   getRoleActivityUnread,
   loadUserCustomRoleIds,
+  toFolderAccessRow,
   type FolderAccessRow,
 } from "@/lib/folder-access";
+import { canEditTask, managerFolderPayload } from "@/lib/folder-permissions";
+import { cookies } from "next/headers";
+import {
+  FOLDER_PREVIEW_COOKIE,
+  previewTargetIsCurrentMember,
+  resolveFolderPreviewTarget,
+} from "@/lib/folder-preview";
+import { FolderPreviewBar } from "@/app/components/folder-preview-bar";
 import { canEditContent, canManagePeople, isOwnerOnlyAction } from "@/lib/permissions";
+import { onboardingAudience } from "@/lib/workspace-onboarding";
 import { compareTasksByUrgency } from "@/lib/urgency";
-import { personLabel, searchRelevance } from "@/lib/utils";
+import { utcStartOfDay, zonedDayKey } from "@/lib/calendar-date";
+import { resolveUserTimeZone } from "@/lib/user-timezone";
+import { personLabel } from "@/lib/utils";
+import { searchTaskRelevance } from "@/lib/task-search";
+import {
+  showingFirstNotice,
+  taskDiscussionUnread,
+  WORKSPACE_DISCUSSION_TAKE,
+  WORKSPACE_TASK_TAKE,
+} from "@/lib/task-discussion";
 import { parseTagNames } from "@/lib/tags";
 import { TagFilterField } from "@/app/components/tag-filter-field";
 import { WorkspacePulseStrip } from "@/app/components/workspace-pulse-strip";
@@ -66,7 +87,20 @@ import {
   collectDescendantIds,
 } from "@/lib/folder-tree";
 import { syncDueRecurrences } from "@/lib/recurrence";
-import { getWorkspaceEntitlements } from "@/lib/entitlements";
+import {
+  countOrgPendingInvites,
+  getWorkspaceEntitlements,
+} from "@/lib/entitlements";
+import {
+  inviteSeatWarning,
+  planMaxSeats,
+  seatUsageLabel,
+} from "@/lib/invite-seats";
+
+export const metadata = {
+  title: "Workspace",
+  description: "Folders, tasks, and members in this workspace.",
+};
 
 const personSelect = {
   id: true,
@@ -76,6 +110,7 @@ const personSelect = {
 
 const taskInclude = {
   assignee: { select: personSelect },
+  createdBy: { select: personSelect },
   folder: { select: { id: true, name: true } },
   lastUnclaimedBy: { select: personSelect },
   lastSentBackBy: { select: personSelect },
@@ -84,6 +119,7 @@ const taskInclude = {
       tag: { select: { name: true, isPublic: true, creatorId: true } },
     },
   },
+  checklistItems: { select: { label: true }, orderBy: { sortOrder: "asc" as const } },
 };
 
 const taskDetailInclude = {
@@ -112,6 +148,7 @@ export default async function WorkspacePage({
     setup?: string;
     inbox?: string;
     task?: string;
+    previewAs?: string;
   }>;
 }) {
   const user = await getCurrentUser();
@@ -145,7 +182,51 @@ export default async function WorkspacePage({
 
   const workspaceArchived = isArchived(workspace);
 
-  const [folderRecordsAll, userRoleIds, workspaceRoles] = await Promise.all([
+  const cookieStore = await cookies();
+  const previewRequested = resolveFolderPreviewTarget({
+    queryPreviewAs: sp.previewAs,
+    cookieValue: cookieStore.get(FOLDER_PREVIEW_COOKIE)?.value,
+    workspaceId,
+    sessionToken:
+      cookieStore.get("rowgon_session")?.value ??
+      cookieStore.get("tidework_session")?.value,
+    viewerCanManagePeople: canManagePeople(membership.role),
+  });
+  const previewMembership =
+    previewRequested && canManagePeople(membership.role)
+      ? await prisma.membership.findUnique({
+          where: {
+            workspaceId_userId: { workspaceId, userId: previewRequested },
+          },
+          include: {
+            user: {
+              select: {
+                id: true,
+                username: true,
+                nickname: true,
+                deletedAt: true,
+                deletedUsername: true,
+              },
+            },
+          },
+        })
+      : null;
+  const previewing = Boolean(
+    previewMembership &&
+      previewMembership.userId !== user.id &&
+      previewTargetIsCurrentMember({
+        membershipFound: true,
+        deletedAt: previewMembership.user.deletedAt,
+      }),
+  );
+  const folderViewer =
+    previewing && previewMembership ? previewMembership : membership;
+  const { privateTagWhere, privateTagsOwnerId } = await import(
+    "@/lib/folder-preview"
+  );
+  const privateUserId = privateTagsOwnerId(membership.userId);
+
+  const [folderRecordsAll, userRoleIds, adminRoleIds, workspaceRoles] = await Promise.all([
     prisma.folder.findMany({
       where: { workspaceId },
       orderBy: { name: "asc" },
@@ -153,12 +234,19 @@ export default async function WorkspacePage({
         requiredRoles: {
           select: {
             roleId: true,
+            canView: true,
+            canClaim: true,
+            canReview: true,
+            canAdmin: true,
             role: { select: { hideFolders: true } },
           },
         },
       },
     }),
-    loadUserCustomRoleIds(membership.id),
+    loadUserCustomRoleIds(folderViewer.id),
+    previewing
+      ? loadUserCustomRoleIds(membership.id)
+      : Promise.resolve(new Set<string>()),
     prisma.workspaceRole.findMany({
       where: { workspaceId },
       orderBy: { name: "asc" },
@@ -167,21 +255,14 @@ export default async function WorkspacePage({
   ]);
 
   const folderRecords = folderRecordsAll.filter((f) =>
-    canViewArchived(user.id, membership.role, f),
+    canViewArchived(folderViewer.userId, folderViewer.role, f),
   );
 
-  const folderAccessRows: FolderAccessRow[] = folderRecords.map((f) => ({
-    id: f.id,
-    parentId: f.parentId,
-    name: f.name,
-    requiredRoleIds: f.requiredRoles.map((r) => r.roleId),
-    hideFromUnauthorized: f.hideFromUnauthorized,
-    alwaysVisible: f.alwaysVisible,
-    alwaysAccessible: f.alwaysAccessible,
-    roleHidesFolder: f.requiredRoles.some((r) => r.role.hideFolders),
-  }));
+  const folderAccessRows: FolderAccessRow[] = folderRecords.map((f) =>
+    toFolderAccessRow(f),
+  );
   const foldersById = new Map(folderAccessRows.map((f) => [f.id, f]));
-  const visibilityOpts = { membershipRole: membership.role };
+  const visibilityOpts = { membershipRole: folderViewer.role };
   const visibleFolders = buildFolderVisibility(
     folderAccessRows,
     userRoleIds,
@@ -191,15 +272,23 @@ export default async function WorkspacePage({
     visibleFolders.filter((f) => f.canAccess).map((f) => f.id),
   );
 
-  const folders = folderRecords;
+  const seeHiddenFolders = canManagePeople(folderViewer.role);
+  const visibleFolderIds = new Set(visibleFolders.map((folder) => folder.id));
+  const folders = seeHiddenFolders
+    ? folderRecords
+    : folderRecords.filter((folder) => visibleFolderIds.has(folder.id));
   const activeFolders = folders.filter((f) => !isArchived(f));
-  const roleOptions = workspaceRoles.map((r) => ({ id: r.id, name: r.name }));
+  const roleOptions = canManagePeople(folderViewer.role)
+    ? workspaceRoles.map((r) => ({ id: r.id, name: r.name }))
+    : [];
 
+  const countableFolderIds = [...accessibleFolderIds];
   const [taskCountRows, doneCountRows, totalCountRows] = await Promise.all([
     prisma.task.groupBy({
       by: ["folderId"],
       where: {
         workspaceId,
+        folderId: { in: countableFolderIds },
         status: "OPEN",
         assigneeId: null,
         deletedAt: null,
@@ -208,28 +297,40 @@ export default async function WorkspacePage({
     }),
     prisma.task.groupBy({
       by: ["folderId"],
-      where: { workspaceId, status: "DONE", deletedAt: null },
+      where: {
+        workspaceId,
+        folderId: { in: countableFolderIds },
+        status: "DONE",
+        deletedAt: null,
+      },
       _count: { _all: true },
     }),
     prisma.task.groupBy({
       by: ["folderId"],
-      where: { workspaceId, deletedAt: null },
+      where: {
+        workspaceId,
+        folderId: { in: countableFolderIds },
+        deletedAt: null,
+      },
       _count: { _all: true },
     }),
   ]);
+  const countableFolders = folders.filter((folder) =>
+    accessibleFolderIds.has(folder.id),
+  );
   const directCounts = new Map(
     taskCountRows.map((r) => [r.folderId, r._count._all]),
   );
-  const folderCounts = computeFolderTaskCounts(folders, directCounts);
+  const folderCounts = computeFolderTaskCounts(countableFolders, directCounts);
   const directTotalCounts = new Map(
     totalCountRows.map((r) => [r.folderId, r._count._all]),
   );
   const folderDoneCounts = computeFolderTaskCounts(
-    folders,
+    countableFolders,
     new Map(doneCountRows.map((r) => [r.folderId, r._count._all])),
   );
   const folderTotalCounts = computeFolderTaskCounts(
-    folders,
+    countableFolders,
     directTotalCounts,
   );
 
@@ -294,7 +395,7 @@ export default async function WorkspacePage({
 
   // Folder browse stays local; tag filter includes the folder subtree so
   // tags from lower paths remain useful.
-  const inboxFolderFilter = canManagePeople(membership.role)
+  const inboxFolderFilter = canManagePeople(folderViewer.role)
     ? {}
     : { folderId: { in: [...accessibleFolderIds] } };
 
@@ -308,17 +409,24 @@ export default async function WorkspacePage({
           ? [currentFolder.id]
           : [];
 
+  const taskOrderBy = [
+    { dueDate: "asc" as const },
+    { createdAt: "asc" as const },
+    { id: "asc" as const },
+  ];
   let tasks =
     inbox === "mine"
       ? await prisma.task.findMany({
           where: {
             workspaceId,
-            assigneeId: user.id,
+            assigneeId: privateUserId,
             status: { in: ["OPEN", "CLAIMED", "IN_REVIEW"] },
             deletedAt: null,
             ...inboxFolderFilter,
           },
           include: taskInclude,
+          orderBy: taskOrderBy,
+          take: WORKSPACE_TASK_TAKE,
         })
       : inbox === "review"
         ? await prisma.task.findMany({
@@ -329,6 +437,8 @@ export default async function WorkspacePage({
               ...inboxFolderFilter,
             },
             include: taskInclude,
+            orderBy: taskOrderBy,
+            take: WORKSPACE_TASK_TAKE,
           })
         : taskFolderIds.length === 0
           ? []
@@ -339,7 +449,10 @@ export default async function WorkspacePage({
                 deletedAt: null,
               },
               include: taskInclude,
+              orderBy: taskOrderBy,
+              take: WORKSPACE_TASK_TAKE,
             });
+  const tasksTruncated = tasks.length === WORKSPACE_TASK_TAKE;
 
   const [publicTagsInScope, privateTagsForUser] = await Promise.all([
     tagScopeFolderIds.length === 0
@@ -356,11 +469,7 @@ export default async function WorkspacePage({
           select: { name: true },
         }),
     prisma.tag.findMany({
-      where: {
-        workspaceId,
-        isPublic: false,
-        creatorId: user.id,
-      },
+      where: privateTagWhere(workspaceId, membership.userId),
       orderBy: { name: "asc" },
       select: { name: true },
     }),
@@ -372,22 +481,66 @@ export default async function WorkspacePage({
     new Set([...publicTagOptions, ...privateTagOptions]),
   ).sort((a, b) => a.localeCompare(b));
 
+  const discussionTaskIds = tasks.map((task) => task.id);
+  const [discussionComments, discussionReads] =
+    discussionTaskIds.length === 0
+      ? [[], []]
+      : await Promise.all([
+          prisma.taskComment.findMany({
+            where: { taskId: { in: discussionTaskIds }, deletedAt: null },
+            orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+            take: WORKSPACE_DISCUSSION_TAKE,
+            select: {
+              taskId: true,
+              authorId: true,
+              createdAt: true,
+              deletedAt: true,
+              ...(q ? { body: true } : {}),
+            },
+          }),
+          prisma.taskCommentRead.findMany({
+            where: { userId: privateUserId, taskId: { in: discussionTaskIds } },
+            select: { taskId: true, lastReadAt: true },
+          }),
+        ]);
+  const readAtByTask = new Map(discussionReads.map((row) => [row.taskId, row.lastReadAt]));
+  const discussionTruncated = discussionComments.length === WORKSPACE_DISCUSSION_TAKE;
+  const commentsByTask = new Map<string, typeof discussionComments>();
+  for (const comment of discussionComments) {
+    const list = commentsByTask.get(comment.taskId) ?? [];
+    list.push(comment);
+    commentsByTask.set(comment.taskId, list);
+  }
+
+  const urgencyNow = new Date();
+  const urgencyTimeZone = await resolveUserTimeZone(user.timeZone);
   tasks = tasks
     .map((t) => ({
       ...t,
       tags: t.tags.filter(
         (tt) =>
           tt.tag.isPublic ||
-          (tt.tag.creatorId === user.id && t.assigneeId === user.id),
+          (tt.tag.creatorId === privateUserId && t.assigneeId === privateUserId),
       ),
     }))
-    .sort(compareTasksByUrgency);
+    .sort((a, b) =>
+      compareTasksByUrgency(a, b, urgencyNow, urgencyTimeZone),
+    );
+
+  tasks = tasks.filter((task) => accessibleFolderIds.has(task.folderId));
 
   if (q || tagFilters.length > 0) {
     tasks = tasks
       .map((t) => ({
         task: t,
-        relevance: q ? searchRelevance(q, t.name) : 1,
+        relevance: q
+          ? searchTaskRelevance(q, {
+              ...t,
+              comments: (commentsByTask.get(t.id) ?? []).map((comment) => ({
+                body: "body" in comment ? String(comment.body ?? "") : "",
+              })),
+            })
+          : 1,
       }))
       .filter(({ task, relevance }) => {
         if (q && relevance <= 0) return false;
@@ -398,7 +551,11 @@ export default async function WorkspacePage({
         }
         return true;
       })
-      .sort((a, b) => b.relevance - a.relevance || compareTasksByUrgency(a.task, b.task))
+      .sort(
+        (a, b) =>
+          b.relevance - a.relevance ||
+          compareTasksByUrgency(a.task, b.task, urgencyNow, urgencyTimeZone),
+      )
       .map(({ task }) => task);
   }
 
@@ -406,10 +563,16 @@ export default async function WorkspacePage({
   let taskMissing = false;
   if (focusTaskId && !tasks.some((task) => task.id === focusTaskId)) {
     const found = await prisma.task.findFirst({
-      where: { id: focusTaskId, workspaceId },
+      where: { id: focusTaskId, workspaceId, deletedAt: null },
       select: { folderId: true },
     });
-    if (found && found.folderId && sp.folder !== found.folderId && !inbox) {
+    if (
+      found &&
+      found.folderId &&
+      accessibleFolderIds.has(found.folderId) &&
+      sp.folder !== found.folderId &&
+      !inbox
+    ) {
       redirect(
         `/app/w/${workspaceId}?folder=${found.folderId}&task=${focusTaskId}`,
       );
@@ -423,21 +586,34 @@ export default async function WorkspacePage({
   } | null = null;
   if (focusTaskId && !taskMissing) {
     focusedDetail = await prisma.task.findFirst({
-      where: { id: focusTaskId, workspaceId },
+      where: { id: focusTaskId, workspaceId, deletedAt: null },
       select: taskDetailInclude,
     });
   }
 
-  const canEditBase = canEditContent(membership.role);
+  const canEditBase = !previewing && canEditContent(membership.role);
   const canEdit =
     canEditBase &&
     !workspaceArchived &&
     !folderArchived &&
     (!currentFolder || accessibleFolderIds.has(currentFolder.id));
-  const canInvite = canManagePeople(membership.role) && !workspaceArchived;
-  const canArchive = canManagePeople(membership.role);
-  const canManageRoles = canManagePeople(membership.role);
-  const isOwner = isOwnerOnlyAction(membership.role);
+  const canCreateTask =
+    !previewing &&
+    !workspaceArchived &&
+    !folderArchived &&
+    Boolean(currentFolder) &&
+    canFolderPermission(
+      currentFolder!.id,
+      foldersById,
+      userRoleIds,
+      "claim",
+      visibilityOpts,
+    );
+  const canInvite =
+    !previewing && canManagePeople(membership.role) && !workspaceArchived;
+  const canArchive = !previewing && canManagePeople(membership.role);
+  const canManageRoles = !previewing && canManagePeople(membership.role);
+  const isOwner = !previewing && isOwnerOnlyAction(membership.role);
   const personalInterface = parsePersonalInterfacePrefs(user.interfacePrefsJson);
   const workspaceInterfaceDefaults = parseWorkspaceInterfaceDefaults(
     workspace.interfaceDefaultsJson,
@@ -450,14 +626,9 @@ export default async function WorkspacePage({
   const showPulse = ui.pulse;
   const showInboxTabs = ui.inbox;
 
-  const currentRequiredRoleIds = currentFolder
-    ? (foldersById.get(currentFolder.id)?.requiredRoleIds ?? [])
-    : [];
-  const markSeenRoleIds = currentRequiredRoleIds.filter((id) =>
-    userRoleIds.has(id),
-  );
+  const seenRoleIds = previewing ? adminRoleIds : userRoleIds;
 
-  const pulseFolderFilter = canManagePeople(membership.role)
+  const pulseFolderFilter = canManagePeople(folderViewer.role)
     ? {}
     : { folderId: { in: [...accessibleFolderIds] } };
   const now = new Date();
@@ -485,10 +656,14 @@ export default async function WorkspacePage({
     savedTemplates,
   ] = await Promise.all([
     getWorkspaceEntitlements(workspaceId),
-    getRoleActivityUnread(user.id, workspaceId, userRoleIds),
+    getRoleActivityUnread(privateUserId, workspaceId, seenRoleIds),
     canInvite
       ? prisma.invite.findMany({
-          where: { workspaceId, status: "PENDING" },
+          where: {
+            workspaceId,
+            status: "PENDING",
+            expiresAt: { gt: now },
+          },
           orderBy: { createdAt: "desc" },
         })
       : Promise.resolve([]),
@@ -530,7 +705,11 @@ export default async function WorkspacePage({
             workspaceId,
             deletedAt: null,
             ...pulseFolderFilter,
-            dueDate: { lt: now },
+            dueDate: {
+              lt: utcStartOfDay(
+                zonedDayKey(now, await resolveUserTimeZone(user.timeZone)),
+              ),
+            },
             status: { not: "DONE" },
           },
         })
@@ -540,7 +719,7 @@ export default async function WorkspacePage({
         workspaceId,
         deletedAt: null,
         ...pulseFolderFilter,
-        assigneeId: user.id,
+        assigneeId: privateUserId,
         status: { in: ["CLAIMED", "OPEN"] },
       },
     }),
@@ -601,8 +780,16 @@ export default async function WorkspacePage({
     username: m.user.username,
     label: personLabel(m.user),
     role: m.role,
-    customRoleIds: m.customRoles.map((cr) => cr.roleId),
-    customRoleNames: m.customRoles.map((cr) => cr.role.name),
+    customRoleIds: managerFolderPayload(
+      canManageRoles,
+      m.customRoles.map((cr) => cr.roleId),
+      [],
+    ),
+    customRoleNames: managerFolderPayload(
+      canManageRoles,
+      m.customRoles.map((cr) => cr.role.name),
+      [],
+    ),
     isSelf: m.userId === user.id,
     isFriend: friendIds.has(m.userId),
     requestPending: pendingFriendIds.has(m.userId),
@@ -653,11 +840,27 @@ export default async function WorkspacePage({
       folderId,
       folderName,
       canManageRoles,
-      workspaceRoles: roleOptions,
-      requiredRoleIds: row?.requiredRoleIds ?? [],
-      hideFromUnauthorized: row?.hideFromUnauthorized ?? false,
-      alwaysVisible: row?.alwaysVisible ?? false,
-      alwaysAccessible: row?.alwaysAccessible ?? false,
+      workspaceRoles: managerFolderPayload(canManageRoles, roleOptions, []),
+      requiredRoleIds: managerFolderPayload(
+        canManageRoles,
+        row?.requiredRoleIds ?? [],
+        [],
+      ),
+      hideFromUnauthorized: managerFolderPayload(
+        canManageRoles,
+        row?.hideFromUnauthorized ?? false,
+        false,
+      ),
+      alwaysVisible: managerFolderPayload(
+        canManageRoles,
+        row?.alwaysVisible ?? false,
+        false,
+      ),
+      alwaysAccessible: managerFolderPayload(
+        canManageRoles,
+        row?.alwaysAccessible ?? false,
+        false,
+      ),
       currentParentId: row?.parentId ?? null,
       moveOptions: buildNestedFolderOptions(moveableFolders, {
         excludeIds: exclude,
@@ -672,6 +875,17 @@ export default async function WorkspacePage({
     showTotal: workspace.showUrgencyTotal,
   };
 
+  const pendingInviteCount = await countOrgPendingInvites(workspaceId);
+  const seatInput = {
+    plan: entitlements.plan,
+    memberCount: entitlements.memberCount,
+    pendingInviteCount,
+    seatQuantity: entitlements.seatQuantity,
+    maxSeats: planMaxSeats(entitlements.plan),
+  };
+  const seatUsage = seatUsageLabel(seatInput);
+  const seatWarning = inviteSeatWarning(seatInput);
+
   const atSeatCap =
     entitlements.definition.maxSeats != null &&
     entitlements.memberCount >= entitlements.definition.maxSeats;
@@ -683,6 +897,7 @@ export default async function WorkspacePage({
     canInvite && ui.sidebarInvite ? { id: "invite", label: "Invite" } : null,
     canManageRoles && ui.sidebarRoles ? { id: "roles", label: "Roles" } : null,
     canManageRoles ? { id: "urgency", label: "Urgency Chips" } : null,
+    isOwner ? { id: "approval", label: "Approval" } : null,
     canManageRoles ? { id: "defaults", label: "Interface Defaults" } : null,
     user.showInterfaceTogglesInWorkspace
       ? { id: "mine", label: "My Interface" }
@@ -740,6 +955,10 @@ export default async function WorkspacePage({
         hasRole={workspaceRoles.length > 0}
         canManageRoles={canManageRoles}
         canEdit={canEditBase && !workspaceArchived}
+        audience={onboardingAudience({
+          canEdit: canEditBase && !workspaceArchived,
+          memberCount: entitlements.memberCount,
+        })}
         enabled={ui.onboarding}
       >
         <div className="flex flex-wrap items-end justify-between gap-4">
@@ -784,7 +1003,7 @@ export default async function WorkspacePage({
                   Chat retention
                 </AppLink>
               ) : null}
-              {membership.role === "OWNER" && !workspaceArchived ? (
+              {isOwner && !workspaceArchived ? (
                 <AppLink
                   href={`/app/w/${workspaceId}/enterprise`}
                   className="text-sm text-[#0A3D45]/70 underline underline-offset-2"
@@ -795,6 +1014,25 @@ export default async function WorkspacePage({
             </div>
           </div>
 
+          {canManagePeople(membership.role) ? (
+            <FolderPreviewBar
+              workspaceId={workspaceId}
+              previewUserId={previewing && previewMembership ? previewMembership.userId : null}
+              previewLabel={
+                previewing && previewMembership
+                  ? personLabel(previewMembership.user)
+                  : null
+              }
+              members={workspaceMembers
+                .filter((member) => member.userId !== user.id)
+                .map((member) => ({
+                  userId: member.userId,
+                  label: personLabel(member.user),
+                  role: member.role,
+                }))}
+            />
+          ) : null}
+
           <form className="flex flex-wrap gap-2" action={`/app/w/${workspaceId}`} method="get">
             {currentFolder ? (
               <input type="hidden" name="folder" value={currentFolder.id} />
@@ -803,7 +1041,7 @@ export default async function WorkspacePage({
             <input
               name="q"
               defaultValue={q}
-              placeholder="Search names…"
+              placeholder="Search name, notes, checklist, tags, folders, people…"
               className="tide-input min-w-[12rem]"
             />
             <TagFilterField tags={searchTagOptions} defaultValue={tagFilterRaw} />
@@ -868,8 +1106,14 @@ export default async function WorkspacePage({
             invite: (
               <ChatSidebarSection
                 title="Invite"
-                description="Invite a friend by username, or type an email. They’ll get a link to join this workspace."
+                description="Invite a teammate by username, or type an email. They’ll get a link to join this workspace."
               >
+                <p className="text-xs text-[#0A3D45]/70">{seatUsage}</p>
+                {seatWarning ? (
+                  <p className="rounded-lg bg-[#E85D4C]/12 px-3 py-2 text-xs text-[#9b2f22]">
+                    {seatWarning}
+                  </p>
+                ) : null}
                 <InlineActionForm
                   className="flex flex-col gap-2"
                   action={inviteMemberAction}
@@ -897,7 +1141,7 @@ export default async function WorkspacePage({
                 />
               </ChatSidebarSection>
             ),
-            roles: (
+            roles: canManageRoles ? (
               <WorkspaceRolesPanel
                 workspaceId={workspaceId}
                 roles={workspaceRoles.map((r) => ({
@@ -907,8 +1151,43 @@ export default async function WorkspacePage({
                   hideFolders: r.hideFolders,
                 }))}
                 canManage={canManageRoles}
+                folders={folderRecords
+                  .filter((folder) => !isArchived(folder))
+                  .map((folder) => ({
+                  id: folder.id,
+                  name: folder.name,
+                  parentId: folder.parentId,
+                  restricted:
+                    folder.requiredRoles.length > 0 || folder.hideFromUnauthorized,
+                  alwaysAccessible: folder.alwaysAccessible,
+                  updatedAt: folder.updatedAt.toISOString(),
+                }))}
+                grants={folderRecords
+                  .filter((folder) => !isArchived(folder))
+                  .flatMap((folder) =>
+                  folder.requiredRoles.map((grant) => ({
+                    folderId: folder.id,
+                    roleId: grant.roleId,
+                    canView: grant.canView,
+                    canClaim: grant.canClaim,
+                    canReview: grant.canReview,
+                    canAdmin: grant.canAdmin,
+                  })),
+                )}
               />
-            ),
+            ) : null,
+            approval: isOwner ? (
+              <ApprovalRequiredSettings
+                workspaceId={workspaceId}
+                members={workspaceMembers.map((member) => ({
+                  userId: member.userId,
+                  membershipId: member.id,
+                  label: personLabel(member.user),
+                  role: member.role,
+                  mustSendApproval: member.mustSendApproval,
+                }))}
+              />
+            ) : null,
             urgency: (
               <UrgencyChipSettings
                 workspaceId={workspaceId}
@@ -932,6 +1211,8 @@ export default async function WorkspacePage({
                 members={memberRows}
                 viewerRole={membership.role}
                 workspaceRoles={roleOptions}
+                seatUsage={seatUsage}
+                seatWarning={seatWarning}
               />
             ),
           }}
@@ -957,10 +1238,10 @@ export default async function WorkspacePage({
           </div>
         ) : null}
 
-        {markSeenRoleIds.length > 0 ? (
+        {currentFolder ? (
           <MarkRoleActivitySeen
             workspaceId={workspaceId}
-            roleIds={markSeenRoleIds}
+            folderId={currentFolder.id}
           />
         ) : null}
 
@@ -1019,6 +1300,25 @@ export default async function WorkspacePage({
                 </div>
               </div>
               <p className="text-sm text-[#0A3D45]/60">{sectionDescription}</p>
+              {showingFirstNotice(WORKSPACE_TASK_TAKE, tasksTruncated, "tasks") ? (
+                <p className="mt-2 text-xs text-[#0A3D45]/60">
+                  {showingFirstNotice(WORKSPACE_TASK_TAKE, tasksTruncated, "tasks")}
+                </p>
+              ) : null}
+              {showingFirstNotice(
+                WORKSPACE_DISCUSSION_TAKE,
+                discussionTruncated,
+                "comments",
+              ) ? (
+                <p className="mt-1 text-xs text-[#0A3D45]/60">
+                  {showingFirstNotice(
+                    WORKSPACE_DISCUSSION_TAKE,
+                    discussionTruncated,
+                    "comments",
+                  )}
+                  {q ? " Search uses those comments." : ""}
+                </p>
+              ) : null}
 
               {!inbox &&
               canArchive &&
@@ -1042,7 +1342,8 @@ export default async function WorkspacePage({
                     id: f.id,
                     name: f.name,
                     locked: f.locked,
-                    restricted: f.requiredRoleIds.length > 0,
+                    restricted:
+                      f.requiredRoleIds.length > 0 || f.hideFromUnauthorized,
                     done: folderDoneCounts.get(f.id) ?? 0,
                     total: folderTotalCounts.get(f.id) ?? 0,
                     unclaimed: folderCounts.get(f.id) ?? 0,
@@ -1059,7 +1360,7 @@ export default async function WorkspacePage({
               ) : null}
             </div>
 
-            {!inbox && canEdit && currentFolder ? (
+            {!inbox && canCreateTask && currentFolder ? (
               <WorkspaceAddTaskPanel
                 workspaceId={workspaceId}
                 folderId={currentFolder.id}
@@ -1075,8 +1376,12 @@ export default async function WorkspacePage({
             ) : null}
             <WorkspaceTaskList
               workspaceId={workspaceId}
-              userId={user.id}
+              userId={privateUserId}
               canEdit={canEdit}
+              canModerateDiscussion={!previewing && canManagePeople(membership.role)}
+              mustSendApproval={membership.mustSendApproval}
+              completeRole={membership.role}
+              memberCount={entitlements.memberCount}
               isRoot={listIsRoot}
               folderId={listIsRoot ? null : currentFolder?.id}
               tasks={tasks.map((task) => ({
@@ -1092,6 +1397,46 @@ export default async function WorkspacePage({
                 activities:
                   task.id === focusTaskId ? (focusedDetail?.activities ?? []) : [],
                 detailsLoaded: task.id === focusTaskId && Boolean(focusedDetail),
+                unreadDiscussion: taskDiscussionUnread({
+                  viewerId: privateUserId,
+                  lastReadAt: readAtByTask.get(task.id) ?? null,
+                  comments: commentsByTask.get(task.id) ?? [],
+                }),
+                createdById: task.createdBy.id,
+                canClaimFolder:
+                  !previewing &&
+                  canFolderPermission(
+                    task.folderId,
+                    foldersById,
+                    userRoleIds,
+                    "claim",
+                    visibilityOpts,
+                  ),
+                canEditTask:
+                  !previewing &&
+                  canEditTask(task.folderId, foldersById, userRoleIds, {
+                    ...visibilityOpts,
+                    userId: user.id,
+                    createdById: task.createdBy.id,
+                  }),
+                canAdminFolder:
+                  !previewing &&
+                  canFolderPermission(
+                    task.folderId,
+                    foldersById,
+                    userRoleIds,
+                    "admin",
+                    visibilityOpts,
+                  ),
+                canReviewFolder:
+                  !previewing &&
+                  canFolderPermission(
+                    task.folderId,
+                    foldersById,
+                    userRoleIds,
+                    "review",
+                    visibilityOpts,
+                  ),
               }))}
               focusTaskId={taskMissing ? undefined : focusTaskId || undefined}
               listVersion={Date.now()}

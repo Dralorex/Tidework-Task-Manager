@@ -4,27 +4,45 @@ import Link from "next/link";
 import { PageInfoTip } from "@/app/components/page-info-tip";
 import {
   addMonths,
+  addWeeks,
   eachDayOfInterval,
   endOfMonth,
   endOfWeek,
   format,
   isSameMonth,
-  parseISO,
   startOfMonth,
   startOfWeek,
   subMonths,
+  subWeeks,
 } from "date-fns";
 import {
+  addCalendarDays,
+  dateOnlyKey,
+  formatClock,
+  formatDateOnly,
+  zonedDayKey,
+} from "@/lib/calendar-date";
+import {
+  eventSpanDayKeys,
+  expandEventOccurrences,
+  parseRecurrenceCadence,
+  seriesDragApplies,
+  seriesStartAfterOccurrenceDrag,
+  shiftSpanByDays,
+} from "@/lib/calendar-span";
+import {
+  createContext,
   useActionState,
+  useContext,
   useEffect,
   useMemo,
   useRef,
   useState,
   useTransition,
 } from "react";
-import { useFormStatus } from "react-dom";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import type { ActionResult } from "@/app/actions/auth";
+import { isNextRedirectError } from "@/lib/next-redirect";
 import {
   createPersonalEventAction,
   createWorkspaceEventAction,
@@ -39,8 +57,22 @@ import {
 } from "@/app/actions/calendar";
 
 type Scope = "personal" | "workspace";
-type View = "list" | "month";
-export type CalendarKind = "personal" | "task" | "workspace" | "birthday";
+type View = "month" | "week" | "day" | "agenda";
+const CALENDAR_VIEWS: View[] = ["month", "week", "day", "agenda"];
+
+function parseCalendarView(raw: string | null | undefined, fallback: View): View {
+  if (raw === "list") return "agenda";
+  if (raw === "month" || raw === "week" || raw === "day" || raw === "agenda") {
+    return raw;
+  }
+  return fallback;
+}
+export type CalendarKind =
+  | "personal"
+  | "task"
+  | "workspace"
+  | "birthday"
+  | "payment";
 type EventAction = (
   previous: ActionResult | null,
   formData: FormData,
@@ -53,13 +85,23 @@ export type CalendarBoardEvent = {
   title: string;
   description: string;
   date: string;
+  endDate?: string | null;
   allDay: boolean;
   startAt: string | null;
   endAt: string | null;
+  recurrenceCadence?: string | null;
+  recurrenceUntil?: string | null;
+  seriesId?: string;
   sourceLabel: string;
   href?: string;
   canMove?: boolean;
 };
+
+const CalendarTimeZone = createContext("UTC");
+
+function useCalendarTimeZone() {
+  return useContext(CalendarTimeZone);
+}
 
 const KIND_META: Record<
   CalendarKind,
@@ -71,7 +113,7 @@ const KIND_META: Record<
     bar: "bg-[#3DBEAB]",
   },
   task: {
-    label: "Task",
+    label: "Task due dates",
     chip: "bg-[#E85D4C]/18 text-[#9b2f22]",
     bar: "bg-[#E85D4C]",
   },
@@ -85,9 +127,20 @@ const KIND_META: Record<
     chip: "bg-[#e0b56a]/35 text-[#6b4a12]",
     bar: "bg-[#e0b56a]",
   },
+  payment: {
+    label: "Payment",
+    chip: "bg-[#1F7A8C]/18 text-[#0A3D45]",
+    bar: "bg-[#1F7A8C]",
+  },
 };
 
-const ALL_KINDS: CalendarKind[] = ["personal", "task", "workspace", "birthday"];
+const ALL_KINDS: CalendarKind[] = [
+  "personal",
+  "task",
+  "workspace",
+  "birthday",
+  "payment",
+];
 
 function toggleKind(current: CalendarKind[], kind: CalendarKind) {
   if (current.includes(kind)) {
@@ -116,54 +169,124 @@ type CalendarWorkspace = {
   filterEnabled: boolean;
 };
 
-function SubmitButton({ label }: { label: string }) {
-  const { pending } = useFormStatus();
-  return (
-    <button
-      type="submit"
-      disabled={pending}
-      className="tide-btn-secondary text-sm disabled:opacity-60"
-    >
-      {pending ? "Working…" : label}
-    </button>
-  );
+function eventEndDateKey(event: CalendarBoardEvent, timeZone: string) {
+  if (event.endDate) return dateOnlyKey(event.endDate);
+  if (!event.allDay && event.endAt) return zonedDayKey(event.endAt, timeZone);
+  return eventDateKey(event, timeZone);
 }
 
 function EventForm({
   action,
   event,
+  seriesEvent,
   workspaceId,
   defaultDate,
   onSaved,
 }: {
   action: EventAction;
   event?: CalendarBoardEvent;
+  seriesEvent?: CalendarBoardEvent;
   workspaceId?: string | null;
   defaultDate?: string;
   onSaved?: () => void;
 }) {
   const router = useRouter();
-  const formRef = useRef<HTMLFormElement>(null);
+  const timeZone = useCalendarTimeZone();
+  const origin = seriesEvent ?? event;
+  const initialDate = origin ? eventDateKey(origin, timeZone) : (defaultDate ?? "");
+  const initialEnd = origin ? eventEndDateKey(origin, timeZone) : initialDate;
+  const editsWholeSeries = Boolean(
+    origin && parseRecurrenceCadence(origin.recurrenceCadence),
+  );
+  const [title, setTitle] = useState(event?.title ?? "");
+  const [description, setDescription] = useState(event?.description ?? "");
+  const [date, setDate] = useState(initialDate);
+  const [endDate, setEndDate] = useState(initialEnd === initialDate ? "" : initialEnd);
   const [allDay, setAllDay] = useState(event?.allDay ?? true);
-  const [state, formAction] = useActionState(
-    async (previous: ActionResult | null, formData: FormData) => {
-      const result = await action(previous, formData);
-      if (result.ok) {
-        if (!event) {
-          formRef.current?.reset();
-          setAllDay(true);
-        }
+  const [startTime, setStartTime] = useState(
+    event?.startAt ? formatClock(event.startAt, timeZone) : "",
+  );
+  const [endTime, setEndTime] = useState(
+    event?.endAt ? formatClock(event.endAt, timeZone) : "",
+  );
+  const [recurrenceCadence, setRecurrenceCadence] = useState(
+    parseRecurrenceCadence(event?.recurrenceCadence) ?? "",
+  );
+  const [recurrenceUntil, setRecurrenceUntil] = useState(
+    event?.recurrenceUntil ? dateOnlyKey(event.recurrenceUntil) : "",
+  );
+  const [pending, setPending] = useState(false);
+  const submitLock = useRef(false);
+  const [locked, setLocked] = useState(false);
+  const [savedNote, setSavedNote] = useState<string | null>(null);
+  const [state, setState] = useState<ActionResult | null>(null);
+  const overnight =
+    !allDay &&
+    Boolean(startTime && endTime && endTime <= startTime) &&
+    (!endDate || endDate === date);
+
+  async function onSubmit(formEvent: React.FormEvent<HTMLFormElement>) {
+    formEvent.preventDefault();
+    if (submitLock.current || pending || locked) return;
+    submitLock.current = true;
+    const formData = new FormData(formEvent.currentTarget);
+    if (editsWholeSeries) {
+      if (
+        !window.confirm(
+          "This edits the whole series. Save changes to every occurrence?",
+        )
+      ) {
+        submitLock.current = false;
+        return;
+      }
+    }
+    setPending(true);
+    setSavedNote(null);
+    let hold = false;
+    try {
+      const result = await action(null, formData);
+      setState(result);
+      if (!result.ok) return;
+      if (!event) {
+        setTitle("");
+        setDescription("");
+        setDate(defaultDate ?? "");
+        setEndDate("");
+        setAllDay(true);
+        setStartTime("");
+        setEndTime("");
+        setRecurrenceCadence("");
+        setRecurrenceUntil("");
+      }
+      try {
         onSaved?.();
         router.refresh();
+      } catch {
+        hold = true;
+        setLocked(true);
+        setPending(false);
+        setSavedNote("Saved. Reload if the page does not update.");
+        return;
       }
-      return result;
-    },
-    null,
-  );
+    } catch (error) {
+      if (isNextRedirectError(error)) throw error;
+      setState({ ok: false, error: "Something went wrong. Try again." });
+    } finally {
+      if (!hold) {
+        submitLock.current = false;
+        setPending(false);
+      }
+    }
+  }
 
   return (
-    <form ref={formRef} action={formAction} className="grid gap-3 sm:grid-cols-2">
+    <form onSubmit={onSubmit} className="grid min-w-0 gap-3 sm:grid-cols-2">
       {event ? <input type="hidden" name="eventId" value={event.recordId} /> : null}
+      {editsWholeSeries ? (
+        <p className="text-sm text-[#0A3D45]/75 sm:col-span-2">
+          This edits the whole series. Dates start from the series origin.
+        </p>
+      ) : null}
       {workspaceId ? (
         <input type="hidden" name="workspaceId" value={workspaceId} />
       ) : null}
@@ -172,8 +295,9 @@ function EventForm({
         <input
           name="title"
           required
-          defaultValue={event?.title}
-          className="tide-input mt-1"
+          value={title}
+          onChange={(e) => setTitle(e.target.value)}
+          className="tide-input mt-1 min-w-0 max-w-full"
           placeholder="Event title"
         />
       </label>
@@ -181,24 +305,34 @@ function EventForm({
         Description
         <textarea
           name="description"
-          defaultValue={event?.description}
-          className="tide-input mt-1 min-h-24"
+          value={description}
+          onChange={(e) => setDescription(e.target.value)}
+          className="tide-input mt-1 min-h-24 min-w-0 max-w-full"
           placeholder="Notes or details"
         />
       </label>
-      <label className="text-sm font-medium text-[#0A3D45]">
-        Date
+      <label className="min-w-0 text-sm font-medium text-[#0A3D45]">
+        Starts on
         <input
           name="date"
           type="date"
           required
-          defaultValue={
-            event ? format(parseISO(event.date), "yyyy-MM-dd") : defaultDate
-          }
-          className="tide-input mt-1"
+          value={date}
+          onChange={(e) => setDate(e.target.value)}
+          className="tide-input mt-1 min-w-0 max-w-full"
         />
       </label>
-      <label className="flex items-center gap-2 self-end pb-3 text-sm text-[#0A3D45]">
+      <label className="min-w-0 text-sm font-medium text-[#0A3D45]">
+        Ends on
+        <input
+          name="endDate"
+          type="date"
+          value={endDate}
+          onChange={(e) => setEndDate(e.target.value)}
+          className="tide-input mt-1 min-w-0 max-w-full"
+        />
+      </label>
+      <label className="flex items-center gap-2 self-end pb-3 text-sm text-[#0A3D45] sm:col-span-2">
         <input
           name="allDay"
           type="checkbox"
@@ -210,37 +344,77 @@ function EventForm({
       </label>
       {!allDay ? (
         <>
-          <label className="text-sm font-medium text-[#0A3D45]">
+          <label className="min-w-0 text-sm font-medium text-[#0A3D45]">
             Starts
             <input
               name="startTime"
               type="time"
               required
-              defaultValue={
-                event?.startAt ? format(parseISO(event.startAt), "HH:mm") : ""
-              }
-              className="tide-input mt-1"
+              value={startTime}
+              onChange={(e) => setStartTime(e.target.value)}
+              className="tide-input mt-1 min-w-0 max-w-full"
             />
           </label>
-          <label className="text-sm font-medium text-[#0A3D45]">
+          <label className="min-w-0 text-sm font-medium text-[#0A3D45]">
             Ends
             <input
               name="endTime"
               type="time"
               required
-              defaultValue={
-                event?.endAt ? format(parseISO(event.endAt), "HH:mm") : ""
-              }
-              className="tide-input mt-1"
+              value={endTime}
+              onChange={(e) => setEndTime(e.target.value)}
+              className="tide-input mt-1 min-w-0 max-w-full"
             />
           </label>
         </>
       ) : null}
+      {overnight ? (
+        <p className="text-xs text-[#0A3D45]/65 sm:col-span-2">
+          This event ends the next day.
+        </p>
+      ) : null}
+      <label className="min-w-0 text-sm font-medium text-[#0A3D45]">
+        Repeats
+        <select
+          name="recurrenceCadence"
+          value={recurrenceCadence}
+          onChange={(e) => setRecurrenceCadence(e.target.value)}
+          className="tide-input mt-1 min-w-0 max-w-full"
+        >
+          <option value="">Does not repeat</option>
+          <option value="daily">Daily</option>
+          <option value="weekly">Weekly</option>
+          <option value="monthly">Monthly</option>
+        </select>
+      </label>
+      {recurrenceCadence ? (
+        <label className="min-w-0 text-sm font-medium text-[#0A3D45]">
+          Repeat until
+          <input
+            name="recurrenceUntil"
+            type="date"
+            value={recurrenceUntil}
+            onChange={(e) => setRecurrenceUntil(e.target.value)}
+            className="tide-input mt-1 min-w-0 max-w-full"
+          />
+        </label>
+      ) : (
+        <input type="hidden" name="recurrenceUntil" value="" />
+      )}
       {state && !state.ok ? (
         <p className="text-sm text-[#9b2f22] sm:col-span-2">{state.error}</p>
       ) : null}
+      {savedNote ? (
+        <p className="text-sm text-[#0A3D45]/75 sm:col-span-2">{savedNote}</p>
+      ) : null}
       <div className="sm:col-span-2">
-        <SubmitButton label={event ? "Save changes" : "Add event"} />
+        <button
+          type="submit"
+          disabled={pending || locked}
+          className="tide-btn-secondary text-sm disabled:opacity-60"
+        >
+          {pending ? "Working…" : event ? "Save changes" : "Add event"}
+        </button>
       </div>
     </form>
   );
@@ -293,6 +467,7 @@ function QuickActionForm({
 }
 
 function HiddenEventsPanel({ events }: { events: CalendarBoardEvent[] }) {
+  const timeZone = useCalendarTimeZone();
   return (
     <details className="relative">
       <summary className="tide-btn-secondary cursor-pointer list-none text-sm">
@@ -314,7 +489,7 @@ function HiddenEventsPanel({ events }: { events: CalendarBoardEvent[] }) {
                     {event.title}
                   </p>
                   <p className="mt-0.5 text-xs text-[#0A3D45]/55">
-                    {eventWhen(event)}
+                    {eventWhen(event, timeZone)}
                   </p>
                 </div>
                 <QuickActionForm
@@ -422,17 +597,83 @@ function PersonalFilters({
   );
 }
 
-function eventDateKey(event: CalendarBoardEvent) {
-  return format(parseISO(event.date), "yyyy-MM-dd");
+function eventDateKey(event: CalendarBoardEvent, timeZone: string) {
+  if (!event.allDay && event.startAt) return zonedDayKey(event.startAt, timeZone);
+  return dateOnlyKey(event.date);
 }
 
-function eventWhen(event: CalendarBoardEvent) {
-  const day = format(parseISO(event.date), "EEE, MMM d yyyy");
-  if (event.allDay || !event.startAt || !event.endAt) return `${day} · All day`;
-  return `${day} · ${format(parseISO(event.startAt), "HH:mm")}–${format(
-    parseISO(event.endAt),
-    "HH:mm",
-  )}`;
+function eventWhen(event: CalendarBoardEvent, timeZone: string) {
+  const startDay = eventDateKey(event, timeZone);
+  const endDay = eventEndDateKey(event, timeZone);
+  const day =
+    startDay === endDay
+      ? formatDateOnly(startDay)
+      : `${formatDateOnly(startDay)} – ${formatDateOnly(endDay)}`;
+  const repeat = parseRecurrenceCadence(event.recurrenceCadence);
+  const repeatLabel = repeat ? ` · Repeats ${repeat}` : "";
+  if (event.allDay || !event.startAt || !event.endAt) {
+    return `${day} · All day${repeatLabel}`;
+  }
+  return `${day} · ${formatClock(event.startAt, timeZone)}–${formatClock(
+    event.endAt,
+    timeZone,
+  )}${repeatLabel}`;
+}
+
+function chipLabel(event: CalendarBoardEvent, timeZone: string) {
+  if (event.allDay || !event.startAt) return event.title;
+  return `${formatClock(event.startAt, timeZone)} ${event.title}`;
+}
+
+function shiftEventToDay(
+  event: CalendarBoardEvent,
+  toDay: string,
+  timeZone: string,
+): CalendarBoardEvent {
+  const fromDay = eventDateKey(event, timeZone);
+  const delta =
+    Math.round(
+      (Date.parse(`${toDay}T12:00:00.000Z`) - Date.parse(`${fromDay}T12:00:00.000Z`)) /
+        86_400_000,
+    ) || 0;
+  const shifted = shiftSpanByDays(event, delta, timeZone);
+  const iso = (value: Date | string) =>
+    typeof value === "string" ? value : value.toISOString();
+  return {
+    ...event,
+    date: iso(shifted.date),
+    endDate: shifted.endDate == null ? null : iso(shifted.endDate),
+    startAt: shifted.startAt == null ? null : iso(shifted.startAt),
+    endAt: shifted.endAt == null ? null : iso(shifted.endAt),
+  };
+}
+
+function expansionRange(
+  view: View,
+  month: Date,
+  focusedDate: string | null,
+  timeZone: string,
+) {
+  const today = zonedDayKey(new Date(), timeZone);
+  if (view === "day" && focusedDate) {
+    return { start: focusedDate, end: focusedDate };
+  }
+  if (view === "week") {
+    const anchor = focusedDate
+      ? new Date(`${focusedDate}T12:00:00`)
+      : new Date(`${today}T12:00:00`);
+    return {
+      start: format(startOfWeek(anchor), "yyyy-MM-dd"),
+      end: format(endOfWeek(anchor), "yyyy-MM-dd"),
+    };
+  }
+  if (view === "month") {
+    return {
+      start: format(startOfWeek(startOfMonth(month)), "yyyy-MM-dd"),
+      end: format(endOfWeek(endOfMonth(month)), "yyyy-MM-dd"),
+    };
+  }
+  return { start: addCalendarDays(today, -60), end: addCalendarDays(today, 400) };
 }
 
 function EventRow({
@@ -440,14 +681,17 @@ function EventRow({
   expanded,
   focused,
   canEditWorkspace,
+  seriesEvent,
   onToggle,
 }: {
   event: CalendarBoardEvent;
   expanded: boolean;
   focused: boolean;
   canEditWorkspace: boolean;
+  seriesEvent?: CalendarBoardEvent;
   onToggle: () => void;
 }) {
+  const timeZone = useCalendarTimeZone();
   const [editing, setEditing] = useState(false);
   const canEdit =
     event.kind === "personal" ||
@@ -485,7 +729,7 @@ function EventRow({
             {event.title}
           </span>
           <span className="block text-sm text-[#0A3D45]/60">
-            {eventWhen(event)}
+            {eventWhen(event, timeZone)}
           </span>
         </span>
         <span
@@ -505,6 +749,7 @@ function EventRow({
                   : updateWorkspaceEventAction
               }
               event={event}
+              seriesEvent={seriesEvent}
               onSaved={() => setEditing(false)}
             />
           ) : (
@@ -518,7 +763,7 @@ function EventRow({
               <div className="mt-4 flex flex-wrap items-center gap-4">
                 {event.href ? (
                   <Link href={event.href} className="tide-btn-secondary text-sm">
-                    Open task
+                    {event.kind === "payment" ? "Open billing" : "Open task"}
                   </Link>
                 ) : null}
                 {canEdit ? (
@@ -567,7 +812,7 @@ const CALENDAR_PREFS_KEY = "rowgon.calendar.prefs";
 
 type CalendarPrefs = {
   scope?: Scope;
-  view?: View;
+  view?: View | "list";
   workspaceIds?: string[];
 };
 
@@ -600,6 +845,7 @@ export function CalendarBoard({
   selectedWorkspaceIds,
   showBirthdays,
   workspaces,
+  timeZone,
 }: {
   events: CalendarBoardEvent[];
   hiddenEvents?: CalendarBoardEvent[];
@@ -609,19 +855,20 @@ export function CalendarBoard({
   selectedWorkspaceIds?: string[];
   showBirthdays: boolean;
   workspaces: CalendarWorkspace[];
+  timeZone: string;
 }) {
   const pathname = usePathname();
   const router = useRouter();
   const searchParams = useSearchParams();
-  const activeView: View =
-    searchParams.get("view") === "list"
-      ? "list"
-      : searchParams.get("view") === "month"
-        ? "month"
-        : initialView;
+  const activeView: View = parseCalendarView(
+    searchParams.get("view"),
+    initialView,
+  );
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [focusedDate, setFocusedDate] = useState<string | null>(null);
-  const [month, setMonth] = useState(() => startOfMonth(new Date()));
+  const [month, setMonth] = useState(() =>
+    startOfMonth(new Date(`${zonedDayKey(new Date(), timeZone)}T12:00:00`)),
+  );
   const [localEvents, setLocalEvents] = useState(events);
   const [dragOverDay, setDragOverDay] = useState<string | null>(null);
   const [dragError, setDragError] = useState<string | null>(null);
@@ -655,41 +902,100 @@ export function CalendarBoard({
     [localEvents, activeKinds],
   );
 
+  const range = useMemo(
+    () => expansionRange(activeView, month, focusedDate, timeZone),
+    [activeView, month, focusedDate, timeZone],
+  );
+
+  const expandedEvents = useMemo(() => {
+    const rows: CalendarBoardEvent[] = [];
+    for (const event of visibleEvents) {
+      rows.push(
+        ...expandEventOccurrences(event, timeZone, range.start, range.end),
+      );
+    }
+    return rows;
+  }, [visibleEvents, timeZone, range.start, range.end]);
+
   const eventsByDay = useMemo(() => {
     const grouped = new Map<string, CalendarBoardEvent[]>();
-    for (const event of visibleEvents) {
-      const key = eventDateKey(event);
-      grouped.set(key, [...(grouped.get(key) ?? []), event]);
+    for (const event of expandedEvents) {
+      for (const key of eventSpanDayKeys(event, timeZone)) {
+        grouped.set(key, [...(grouped.get(key) ?? []), event]);
+      }
     }
     return grouped;
-  }, [visibleEvents]);
+  }, [expandedEvents, timeZone]);
+
+  function seriesFor(event: CalendarBoardEvent) {
+    return localEvents.find(
+      (row) =>
+        row.id === (event.seriesId ?? event.recordId) ||
+        row.recordId === event.recordId,
+    );
+  }
 
   function moveEvent(eventId: string, toDay: string) {
-    const event = localEvents.find((e) => e.id === eventId);
+    const event =
+      expandedEvents.find((e) => e.id === eventId) ??
+      localEvents.find((e) => e.id === eventId);
     if (!event || !event.canMove) return;
-    if (event.kind === "birthday") return;
-    const fromDay = eventDateKey(event);
+    if (event.kind === "birthday" || event.kind === "payment") return;
+    const series = localEvents.find(
+      (row) => row.id === (event.seriesId ?? event.recordId) || row.recordId === event.recordId,
+    );
+    const fromDay = eventDateKey(event, timeZone);
     if (fromDay === toDay) return;
+    const seriesFrom = series ? eventDateKey(series, timeZone) : fromDay;
+    const seriesTo = seriesStartAfterOccurrenceDrag({
+      seriesStart: seriesFrom,
+      occurrenceStart: fromDay,
+      toDay,
+    });
+    const recurring = Boolean(
+      series && parseRecurrenceCadence(series.recurrenceCadence),
+    );
+    const confirmed = recurring
+      ? window.confirm(
+          "This moves the whole series. Move every occurrence by the same number of days?",
+        )
+      : true;
+    if (!seriesDragApplies({ recurring, confirmed })) {
+      return;
+    }
 
     const prev = localEvents;
-    const nextDate = new Date(`${toDay}T12:00:00`).toISOString();
     setDragError(null);
     setLocalEvents((list) =>
-      list.map((e) => (e.id === eventId ? { ...e, date: nextDate } : e)),
+      list.map((e) =>
+        e.recordId === event.recordId && e.kind === event.kind
+          ? shiftEventToDay(e, seriesTo, timeZone)
+          : e,
+      ),
     );
 
     startDndTransition(async () => {
-      const result = await moveCalendarItemAction(
-        event.kind as "personal" | "task" | "workspace",
-        event.recordId,
-        toDay,
-      );
-      if (!result.ok) {
+      try {
+        const result = await moveCalendarItemAction(
+          event.kind as "personal" | "task" | "workspace",
+          event.recordId,
+          seriesTo,
+        );
+        if (!result.ok) {
+          setLocalEvents(prev);
+          setDragError(result.error);
+          return;
+        }
+        try {
+          router.refresh();
+        } catch {
+          setDragError("Saved. Reload if the page does not update.");
+        }
+      } catch (error) {
+        if (isNextRedirectError(error)) throw error;
         setLocalEvents(prev);
-        setDragError(result.error);
-        return;
+        setDragError("Could not move that event. Try again.");
       }
-      router.refresh();
     });
   }
 
@@ -701,6 +1007,19 @@ export function CalendarBoard({
       }),
     [month],
   );
+
+  const todayKey = zonedDayKey(new Date(), timeZone);
+  const weekAnchorKey = focusedDate ?? todayKey;
+  const weekAnchor = new Date(`${weekAnchorKey}T12:00:00`);
+  const weekDays = useMemo(
+    () =>
+      eachDayOfInterval({
+        start: startOfWeek(new Date(`${weekAnchorKey}T12:00:00`)),
+        end: endOfWeek(new Date(`${weekAnchorKey}T12:00:00`)),
+      }),
+    [weekAnchorKey],
+  );
+  const dayKey = weekAnchorKey;
 
   const [workspaceMenuOpen, setWorkspaceMenuOpen] = useState(false);
   const initialIds =
@@ -725,7 +1044,7 @@ export function CalendarBoard({
     const next = new URLSearchParams(searchParams.toString());
     let changed = false;
     if (!hasView) {
-      next.set("view", prefs.view === "list" ? "list" : "month");
+      next.set("view", parseCalendarView(prefs.view, "month"));
       changed = true;
     }
     if (!hasScope && prefs.scope) {
@@ -811,6 +1130,9 @@ export function CalendarBoard({
   }
 
   function chooseView(view: View) {
+    if (view === "day" && !focusedDate) {
+      setFocusedDate(todayKey);
+    }
     updateUrl({ view });
   }
 
@@ -825,26 +1147,26 @@ export function CalendarBoard({
   function focusDay(dayKey: string, dayEvents: CalendarBoardEvent[]) {
     setFocusedDate(dayKey);
     setExpandedId(dayEvents[0]?.id ?? null);
-    updateUrl({ view: "list" });
   }
 
   return (
+    <CalendarTimeZone.Provider value={timeZone}>
     <main className="mx-auto max-w-6xl px-4 py-10">
       <div className="flex flex-col justify-between gap-5 lg:flex-row lg:items-end">
         <div>
           <h1 className="flex items-center gap-2 font-[family-name:var(--font-display)] text-4xl text-[#0A3D45]">
             Calendar
-            <PageInfoTip text="Keep claimed work, plans, and shared birthdays on one tide chart." />
+            <PageInfoTip text="Keep claimed work, plans, shared birthdays, and the next payment on one tide chart." />
           </h1>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <div className="flex rounded-full border border-[#0A3D45]/15 bg-white/50 p-1">
-            {(["list", "month"] as const).map((view) => (
+            {CALENDAR_VIEWS.map((view) => (
               <button
                 key={view}
                 type="button"
                 onClick={() => chooseView(view)}
-                className={`rounded-full px-4 py-2 text-sm font-semibold capitalize ${
+                className={`rounded-full px-3 py-2 text-sm font-semibold capitalize sm:px-4 ${
                   activeView === view
                     ? "bg-[#0A3D45] text-white"
                     : "text-[#0A3D45]/70"
@@ -935,6 +1257,11 @@ export function CalendarBoard({
             Workspace
           </button>
         </div>
+        <p className="text-sm text-[#0A3D45]/65">
+          {initialScope === "personal"
+            ? "Personal shows your events, task due dates, birthdays, and payments."
+            : "Workspace shows events and tasks for the workspaces you select."}
+        </p>
         {initialScope === "workspace" && workspaces.length > 0 ? (
           <div className="relative">
             <button
@@ -1011,7 +1338,7 @@ export function CalendarBoard({
                   : createWorkspaceEventAction
               }
               workspaceId={selectedWorkspaceId}
-              defaultDate={focusedDate ?? format(new Date(), "yyyy-MM-dd")}
+              defaultDate={focusedDate ?? todayKey}
             />
           </div>
         </details>
@@ -1067,6 +1394,7 @@ export function CalendarBoard({
               return (
                 <div
                   key={key}
+                  data-day={key}
                   role="button"
                   tabIndex={0}
                   onClick={() => focusDay(key, dayEvents)}
@@ -1095,7 +1423,7 @@ export function CalendarBoard({
                     isSameMonth(day, month)
                       ? "calendar-day-cell-current bg-white/25"
                       : "calendar-day-cell-muted bg-[#0A3D45]/[0.025]"
-                  }`}
+                  } ${focusedDate === key ? "ring-2 ring-[#3DBEAB]/70" : ""}`}
                 >
                   <span
                     className={`text-xs font-semibold ${
@@ -1112,6 +1440,7 @@ export function CalendarBoard({
                       return (
                         <span
                           key={event.id}
+                          data-event-id={event.id}
                           draggable={Boolean(event.canMove)}
                           onDragStart={(e) => {
                             if (!event.canMove) return;
@@ -1131,7 +1460,7 @@ export function CalendarBoard({
                             event.canMove ? " · drag to move" : ""
                           }`}
                         >
-                          {event.title}
+                          {chipLabel(event, timeZone)}
                         </span>
                       );
                     })}
@@ -1146,29 +1475,33 @@ export function CalendarBoard({
             })}
           </div>
         </section>
-      ) : (
-        <section className="mt-8">
-          <h2 className="font-[family-name:var(--font-display)] text-2xl text-[#0A3D45]">
-            {focusedDate
-              ? format(parseISO(focusedDate), "MMMM d, yyyy")
-              : initialScope === "personal"
-                ? "Your events"
-                : selectedWorkspace?.name ?? "Workspace events"}
-          </h2>
+      ) : null}
+
+      {activeView === "month" && focusedDate ? (
+        <section className="mt-6">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <h2 className="font-[family-name:var(--font-display)] text-2xl text-[#0A3D45]">
+              {formatDateOnly(focusedDate)}
+            </h2>
+            <button
+              type="button"
+              className="tide-btn-secondary text-sm"
+              onClick={() => chooseView("day")}
+            >
+              Open day
+            </button>
+          </div>
           <ul className="mt-4 space-y-3">
-            {visibleEvents.length === 0 ? (
-              <li className="text-[#0A3D45]/60">
-                {localEvents.length === 0
-                  ? "Nothing on the tide chart yet."
-                  : "Nothing in the selected kinds yet."}
-              </li>
+            {(eventsByDay.get(focusedDate) ?? []).length === 0 ? (
+              <li className="text-[#0A3D45]/60">Nothing on this day.</li>
             ) : (
-              visibleEvents.map((event) => (
+              (eventsByDay.get(focusedDate) ?? []).map((event) => (
                 <EventRow
                   key={event.id}
                   event={event}
+                  seriesEvent={seriesFor(event)}
                   expanded={expandedId === event.id}
-                  focused={focusedDate === eventDateKey(event)}
+                  focused
                   canEditWorkspace={Boolean(selectedWorkspace?.canEdit)}
                   onToggle={() =>
                     setExpandedId((current) =>
@@ -1180,7 +1513,215 @@ export function CalendarBoard({
             )}
           </ul>
         </section>
-      )}
+      ) : null}
+
+      {activeView === "week" ? (
+        <section className="tide-panel mt-8 overflow-hidden p-3 sm:p-5">
+          <div className="mb-4 flex items-center justify-between gap-3">
+            <button
+              type="button"
+              onClick={() =>
+                setFocusedDate(
+                  format(subWeeks(weekAnchor, 1), "yyyy-MM-dd"),
+                )
+              }
+              className="tide-btn-secondary text-sm"
+              aria-label="Previous week"
+            >
+              ←
+            </button>
+            <h2 className="font-[family-name:var(--font-display)] text-2xl text-[#0A3D45]">
+              {format(startOfWeek(weekAnchor), "MMM d")} –{" "}
+              {format(endOfWeek(weekAnchor), "MMM d, yyyy")}
+            </h2>
+            <button
+              type="button"
+              onClick={() =>
+                setFocusedDate(format(addWeeks(weekAnchor, 1), "yyyy-MM-dd"))
+              }
+              className="tide-btn-secondary text-sm"
+              aria-label="Next week"
+            >
+              →
+            </button>
+          </div>
+          <div className="grid gap-3 md:grid-cols-7">
+            {weekDays.map((day) => {
+              const key = format(day, "yyyy-MM-dd");
+              const dayEvents = eventsByDay.get(key) ?? [];
+              return (
+                <div
+                  key={key}
+                  data-day={key}
+                  className={`min-h-32 rounded-xl border border-[#0A3D45]/10 p-2 ${
+                    focusedDate === key ? "ring-2 ring-[#3DBEAB]/70" : "bg-white/25"
+                  }`}
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    setDragOverDay(key);
+                  }}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    setDragOverDay(null);
+                    const eventId = e.dataTransfer.getData("text/calendar-event");
+                    if (eventId) moveEvent(eventId, key);
+                  }}
+                >
+                  <button
+                    type="button"
+                    className="text-left text-xs font-semibold text-[#0A3D45]"
+                    onClick={() => {
+                      setFocusedDate(key);
+                      chooseView("day");
+                    }}
+                  >
+                    {format(day, "EEE d")}
+                  </button>
+                  <div className="mt-2 space-y-1">
+                    {dayEvents.map((event) => {
+                      const meta = KIND_META[event.kind];
+                      return (
+                        <button
+                          key={event.id}
+                          type="button"
+                          data-event-id={event.id}
+                          draggable={Boolean(event.canMove)}
+                          onDragStart={(e) => {
+                            if (!event.canMove) return;
+                            e.dataTransfer.setData("text/calendar-event", event.id);
+                            e.dataTransfer.effectAllowed = "move";
+                          }}
+                          onClick={() => {
+                            setFocusedDate(key);
+                            setExpandedId(event.id);
+                          }}
+                          className={`calendar-event-chip block w-full truncate rounded px-1.5 py-1 text-left text-[10px] font-semibold ${meta.chip}`}
+                          title={`${meta.label} · ${chipLabel(event, timeZone)}`}
+                        >
+                          {chipLabel(event, timeZone)}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+          {focusedDate ? (
+            <ul className="mt-4 space-y-3">
+              {(eventsByDay.get(focusedDate) ?? []).map((event) => (
+                <EventRow
+                  key={event.id}
+                  event={event}
+                  seriesEvent={seriesFor(event)}
+                  expanded={expandedId === event.id}
+                  focused
+                  canEditWorkspace={Boolean(selectedWorkspace?.canEdit)}
+                  onToggle={() =>
+                    setExpandedId((current) =>
+                      current === event.id ? null : event.id,
+                    )
+                  }
+                />
+              ))}
+            </ul>
+          ) : null}
+        </section>
+      ) : null}
+
+      {activeView === "day" ? (
+        <section className="mt-8">
+          <div className="mb-4 flex items-center justify-between gap-3">
+            <button
+              type="button"
+              onClick={() => setFocusedDate(addCalendarDays(dayKey, -1))}
+              className="tide-btn-secondary text-sm"
+              aria-label="Previous day"
+            >
+              ←
+            </button>
+            <h2 className="font-[family-name:var(--font-display)] text-2xl text-[#0A3D45]">
+              {formatDateOnly(dayKey)}
+            </h2>
+            <button
+              type="button"
+              onClick={() => setFocusedDate(addCalendarDays(dayKey, 1))}
+              className="tide-btn-secondary text-sm"
+              aria-label="Next day"
+            >
+              →
+            </button>
+          </div>
+          <ul className="space-y-3">
+            {(eventsByDay.get(dayKey) ?? []).length === 0 ? (
+              <li className="text-[#0A3D45]/60">Nothing on this day.</li>
+            ) : (
+              (eventsByDay.get(dayKey) ?? []).map((event) => (
+                <EventRow
+                  key={event.id}
+                  event={event}
+                  seriesEvent={seriesFor(event)}
+                  expanded={expandedId === event.id}
+                  focused
+                  canEditWorkspace={Boolean(selectedWorkspace?.canEdit)}
+                  onToggle={() =>
+                    setExpandedId((current) =>
+                      current === event.id ? null : event.id,
+                    )
+                  }
+                />
+              ))
+            )}
+          </ul>
+        </section>
+      ) : null}
+
+      {activeView === "agenda" ? (
+        <section className="mt-8">
+          <h2 className="font-[family-name:var(--font-display)] text-2xl text-[#0A3D45]">
+            {initialScope === "personal"
+              ? "Your agenda"
+              : selectedWorkspace?.name ?? "Workspace agenda"}
+          </h2>
+          {expandedEvents.length === 0 ? (
+            <p className="mt-4 text-[#0A3D45]/60">
+              {localEvents.length === 0
+                ? "Nothing on the tide chart yet."
+                : "Nothing in the selected kinds yet."}
+            </p>
+          ) : (
+            <div className="mt-4 space-y-6">
+              {[...eventsByDay.entries()]
+                .sort(([a], [b]) => a.localeCompare(b))
+                .map(([key, dayEvents]) => (
+                  <div key={key}>
+                    <h3 className="text-sm font-semibold text-[#0A3D45]/70">
+                      {formatDateOnly(key)}
+                    </h3>
+                    <ul className="mt-2 space-y-3">
+                      {dayEvents.map((event) => (
+                        <EventRow
+                          key={`${key}:${event.id}`}
+                          event={event}
+                          seriesEvent={seriesFor(event)}
+                          expanded={expandedId === event.id}
+                          focused={focusedDate === key}
+                          canEditWorkspace={Boolean(selectedWorkspace?.canEdit)}
+                          onToggle={() =>
+                            setExpandedId((current) =>
+                              current === event.id ? null : event.id,
+                            )
+                          }
+                        />
+                      ))}
+                    </ul>
+                  </div>
+                ))}
+            </div>
+          )}
+        </section>
+      ) : null}
     </main>
+    </CalendarTimeZone.Provider>
   );
 }

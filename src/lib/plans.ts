@@ -13,7 +13,10 @@ export type PlanDefinition = {
   maxSeats: number | null;
   maxCustomRoles: number | null;
   maxGroupChats: number | null;
-  /** Storage bytes; 0 = none. */
+  /**
+   * Placeholder for future file-sharing / upload storage.
+   * Third pool, not shipped. Do not enforce or publish until file sharing ships.
+   */
   storageBytes: number;
   features: {
     audit: boolean;
@@ -33,7 +36,7 @@ export const PLANS: Record<PlanId, PlanDefinition> = {
     maxSeats: 10,
     maxCustomRoles: 2,
     maxGroupChats: 1,
-    storageBytes: 0,
+    storageBytes: 0, // placeholder: file sharing not shipped
     features: {
       audit: false,
       bulkAdmin: false,
@@ -50,7 +53,7 @@ export const PLANS: Record<PlanId, PlanDefinition> = {
     maxSeats: 25,
     maxCustomRoles: 10,
     maxGroupChats: null,
-    storageBytes: 5 * 1024 * 1024 * 1024,
+    storageBytes: 5 * 1024 * 1024 * 1024, // placeholder: file sharing not shipped
     features: {
       audit: false,
       bulkAdmin: false,
@@ -67,7 +70,7 @@ export const PLANS: Record<PlanId, PlanDefinition> = {
     maxSeats: 100,
     maxCustomRoles: null,
     maxGroupChats: null,
-    storageBytes: 50 * 1024 * 1024 * 1024,
+    storageBytes: 50 * 1024 * 1024 * 1024, // placeholder: file sharing not shipped
     features: {
       audit: true,
       bulkAdmin: true,
@@ -84,7 +87,7 @@ export const PLANS: Record<PlanId, PlanDefinition> = {
     maxSeats: null,
     maxCustomRoles: null,
     maxGroupChats: null,
-    storageBytes: 0, // org-pooled later
+    storageBytes: 100 * 1024 * 1024 * 1024, // placeholder: file sharing not shipped
     features: {
       audit: true,
       bulkAdmin: true,
@@ -172,6 +175,72 @@ export function checkoutSeatError(
     return `${PLANS[plan].name} allows up to ${max} seats.`;
   }
   return null;
+}
+
+/** Quote and Checkout stay off for zero seats, a short seat count, or a plan cap. */
+export function checkoutQuoteError(
+  plan: PlanId,
+  seats: number,
+  memberCount: number,
+) {
+  if (!Number.isFinite(seats) || seats < 1) {
+    return "Enter at least 1 seat.";
+  }
+  return checkoutSeatError(plan, Math.floor(seats), memberCount);
+}
+
+export const PLAN_IDS: PlanId[] = ["FREE", "TEAM", "BUSINESS", "ENTERPRISE"];
+
+export const SEAT_PRICE_TIERS = [
+  { from: 1, to: 5, monthlyCents: 0 },
+  { from: 6, to: 25, monthlyCents: 250 },
+  { from: 26, to: 100, monthlyCents: 500 },
+  { from: 101, to: null, monthlyCents: 1000 },
+] as const;
+
+export function monthlyTotalCents(plan: PlanId, seats: number): number {
+  return totalPeriodCents(plan, seats, "MONTHLY");
+}
+
+export function formatStorageBytes(bytes: number): string {
+  if (bytes >= 1024 * 1024 * 1024) {
+    const gb = bytes / (1024 * 1024 * 1024);
+    return `${Number.isInteger(gb) ? gb : gb.toFixed(1)} GB`;
+  }
+  if (bytes >= 1024 * 1024) {
+    const mb = bytes / (1024 * 1024);
+    return `${Number.isInteger(mb) ? mb : mb.toFixed(1)} MB`;
+  }
+  if (bytes >= 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${bytes} B`;
+}
+
+export function seatCapLabel(plan: PlanId): string {
+  const max = PLANS[plan].maxSeats;
+  return max == null ? "Unlimited seats" : `Up to ${max} seats`;
+}
+
+export function customRoleLabel(plan: PlanId): string {
+  const max = PLANS[plan].maxCustomRoles;
+  return max == null ? "Unlimited custom roles" : `${max} custom roles`;
+}
+
+export function groupChatLabel(plan: PlanId): string {
+  const max = PLANS[plan].maxGroupChats;
+  return max == null ? "Unlimited group chats" : `${max} group chat`;
+}
+
+/** Task-history allowance at the included 5 seats, plus the per-seat growth. */
+export function taskHistoryLabel(plan: PlanId, seats = SEAT_FREE_INCLUDED): string {
+  return formatStorageBytes(taskHistoryAllowanceBytes(plan, seats));
+}
+
+export function chatStorageLabel(plan: PlanId): string {
+  return formatStorageBytes(chatAllowanceBytes(plan));
+}
+
+export function seatLadderSummary(): string {
+  return "Seats 1–5 are included. Seats 6–25 are $2.50 each per month, seats 26–100 are $5 each, and seats 101 and up are $10 each.";
 }
 
 export function parsePlanId(value: string | null | undefined): PlanId | null {

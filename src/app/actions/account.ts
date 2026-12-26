@@ -97,6 +97,13 @@ export async function confirmAccountDeletionAction(
     return { ok: false, error: "That code doesn’t match. Try again." };
   }
 
+  const workspaceIds = (
+    await prisma.membership.findMany({
+      where: { userId: user.id },
+      select: { workspaceId: true },
+    })
+  ).map((row) => row.workspaceId);
+
   const claimedTasks = await prisma.task.findMany({
     where: {
       assigneeId: user.id,
@@ -173,6 +180,11 @@ export async function confirmAccountDeletionAction(
       },
     });
   });
+
+  const { syncWorkspaceGroupMembers } = await import("@/lib/workspace-group-chats");
+  for (const workspaceId of workspaceIds) {
+    await syncWorkspaceGroupMembers(workspaceId);
+  }
 
   await destroySession();
   revalidatePath("/", "layout");

@@ -486,27 +486,12 @@ export async function createGroupChatAction(
   const name = String(formData.get("name") ?? "").trim();
   if (!name) return { ok: false, error: "Group needs a name." };
 
-  const memberUsernames = String(formData.get("members") ?? "")
-    .split(",")
-    .map((s) => normalizeUsername(s))
-    .filter(Boolean);
-
-  const users = await prisma.user.findMany({
-    where: { username: { in: memberUsernames } },
+  const workspaceMembers = await prisma.membership.findMany({
+    where: { workspaceId },
+    select: { userId: true },
   });
-
-  const memberIds = new Set(users.map((u) => u.id));
+  const memberIds = new Set(workspaceMembers.map((row) => row.userId));
   memberIds.add(user.id);
-
-  for (const memberId of memberIds) {
-    if (memberId === user.id) continue;
-    const m = await prisma.membership.findUnique({
-      where: { workspaceId_userId: { workspaceId, userId: memberId } },
-    });
-    if (!m) {
-      return { ok: false, error: "All members must belong to the workspace." };
-    }
-  }
 
   const created = await prisma.chatGroup.create({
     data: {
@@ -519,6 +504,9 @@ export async function createGroupChatAction(
       },
     },
   });
+
+  const { syncWorkspaceGroupMembers } = await import("@/lib/workspace-group-chats");
+  await syncWorkspaceGroupMembers(workspaceId);
 
   revalidatePath("/app/chat");
   revalidatePath(`/app/w/${workspaceId}`);
@@ -883,6 +871,13 @@ export async function leaveChatAction(
   });
   if (!member) return { ok: false, error: "You’re not in this chat." };
 
+  if (member.group.workspaceId && !member.group.isDirect && !member.group.isSideChat) {
+    return {
+      ok: false,
+      error: "Workspace groups include every current member. Leave the workspace to leave this chat.",
+    };
+  }
+
   // Closing a DM keeps history for both people but blocks further messages.
   if (member.group.isDirect) {
     if (!member.group.closedAt) {
@@ -972,6 +967,12 @@ export async function addGroupMembersAction(
   });
   if (!group || group.isDirect) {
     return { ok: false, error: "Group not found." };
+  }
+  if (group.workspaceId && !group.isSideChat) {
+    return {
+      ok: false,
+      error: "Workspace groups already include every current member.",
+    };
   }
 
   const isMember = group.members.some((m) => m.userId === user.id);
@@ -1067,6 +1068,12 @@ export async function removeGroupMemberAction(
   });
   if (!group || group.isDirect) {
     return { ok: false, error: "Group not found." };
+  }
+  if (group.workspaceId && !group.isSideChat) {
+    return {
+      ok: false,
+      error: "Workspace groups include every current member. Remove them from the workspace instead.",
+    };
   }
 
   const isMember = group.members.some((m) => m.userId === user.id);

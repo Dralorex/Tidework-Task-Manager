@@ -21,20 +21,31 @@ import {
   assignTaskAction,
   removeTaskTagAction,
   claimTaskAction,
+  completeOwnTaskAction,
   completeTaskAction,
   deleteTaskAction,
   forceUnclaimTaskAction,
   moveTaskToFolderAction,
+  reopenCompletedTaskAction,
   reviewTaskAction,
-  toggleChecklistItemForm,
+  toggleChecklistItemAction,
   updateTaskAction,
 } from "@/app/actions/tasks";
 import { personLabel } from "@/lib/utils";
-import { confirmDelete } from "@/lib/confirm";
+import { canCompleteOwnTask } from "@/lib/task-complete";
+import type { Role } from "@/generated/prisma/client";
 import { loadTaskDetailAction } from "@/app/actions/task-detail";
+import { markTaskDiscussionReadAction } from "@/app/actions/task-comments";
+import {
+  TaskDiscussion,
+  type TaskCommentView,
+} from "@/app/components/task-discussion";
 import type { FolderMoveOption } from "@/lib/folder-tree";
 import type { TaskPriority, TaskStatus } from "@/generated/prisma/client";
 import { PRIORITY_LABELS, TASK_PRIORITIES } from "@/lib/urgency";
+import { dateOnlyKey, formatDateOnly } from "@/lib/calendar-date";
+import { publishTaskLiveUpdate } from "@/lib/task-live-update";
+import { showAppToast } from "@/app/components/app-toast";
 
 type Person = {
   id: string;
@@ -77,11 +88,17 @@ export type WorkspaceTaskData = {
   activities: { id: string; message: string; createdAt: Date | string; type: string }[];
   /** False until checklist and history are loaded for an expanded row. */
   detailsLoaded?: boolean;
+  unreadDiscussion?: boolean;
+  createdById?: string;
+  canClaimFolder?: boolean;
+  canAdminFolder?: boolean;
+  canReviewFolder?: boolean;
+  canEditTask?: boolean;
 };
 
-function dueInputValue(due: Date | null) {
+function dueInputValue(due: Date | string | null) {
   if (!due) return "";
-  return format(due, "yyyy-MM-dd");
+  return dateOnlyKey(due);
 }
 
 function TaskEditorMenu({
@@ -89,17 +106,25 @@ function TaskEditorMenu({
   task,
   highlightMenu = false,
   moveOptions = [],
+  canEditTask = false,
+  canDeleteTask = false,
+  canManageTask = false,
+  canForceUnclaim = false,
 }: {
   workspaceId: string;
   task: WorkspaceTaskData;
   /** Blink the ⋮ during onboarding until the user opens it. */
   highlightMenu?: boolean;
   moveOptions?: FolderMoveOption[];
+  canEditTask?: boolean;
+  canDeleteTask?: boolean;
+  canManageTask?: boolean;
+  canForceUnclaim?: boolean;
 }) {
   const [open, setOpen] = useState(false);
-  const [panel, setPanel] = useState<"menu" | "edit" | "forceUnclaim" | "move">(
-    "menu",
-  );
+  const [panel, setPanel] = useState<
+    "menu" | "edit" | "forceUnclaim" | "move" | "confirmDelete"
+  >("menu");
   const [name, setName] = useState(task.name);
   const [description, setDescription] = useState(task.description);
   const [priority, setPriority] = useState<TaskPriority>(task.priority);
@@ -141,10 +166,18 @@ function TaskEditorMenu({
       fd.set("priority", priority);
       fd.set("dueDate", dueDate);
       const result = await updateTaskAction(null, fd);
-      if (result && !result.ok) {
-        setError(result.error);
+      if (!result || !result.ok) {
+        const message = result?.error ?? "Couldn’t update that task.";
+        setError(message);
+        showAppToast(message, "error");
         return;
       }
+      publishTaskLiveUpdate({
+        workspaceId,
+        taskId: task.id,
+        name: name.trim(),
+      });
+      showAppToast("Task updated.");
       close();
       router.refresh();
     });
@@ -160,8 +193,8 @@ function TaskEditorMenu({
       fd.set("reason", reason.trim());
       fd.set("workNote", workNote.trim());
       const result = await forceUnclaimTaskAction(null, fd);
-      if (result && !result.ok) {
-        setError(result.error);
+      if (!result || !result.ok) {
+        setError(result?.error ?? "Couldn’t save that change.");
         return;
       }
       close();
@@ -170,18 +203,27 @@ function TaskEditorMenu({
   }
 
   function removeTask() {
-    if (!confirmDelete(`task “${task.name}”`)) return;
     setError(null);
     startTransition(async () => {
       const fd = new FormData();
       fd.set("workspaceId", workspaceId);
       fd.set("taskId", task.id);
-      const result = await deleteTaskAction(null, fd);
-      if (result && !result.ok) {
-        setError(result.error);
+      try {
+        const result = await deleteTaskAction(null, fd);
+        if (!result || !result.ok) {
+          setError(result?.error ?? "Couldn’t delete that task.");
+          return;
+        }
+      } catch {
+        setError("Couldn’t delete that task.");
         return;
       }
       close();
+      window.dispatchEvent(
+        new CustomEvent("rowgon-task-deleted", {
+          detail: { taskId: task.id, workspaceId, name: task.name },
+        }),
+      );
       router.refresh();
     });
   }
@@ -195,8 +237,8 @@ function TaskEditorMenu({
       fd.set("taskId", task.id);
       fd.set("folderId", moveFolderId);
       const result = await moveTaskToFolderAction(null, fd);
-      if (result && !result.ok) {
-        setError(result.error);
+      if (!result || !result.ok) {
+        setError(result?.error ?? "Couldn’t save that change.");
         return;
       }
       close();
@@ -234,6 +276,7 @@ function TaskEditorMenu({
     >
       {panel === "menu" ? (
         <>
+          {canEditTask ? (
           <button
             type="button"
             role="menuitem"
@@ -242,7 +285,8 @@ function TaskEditorMenu({
           >
             Rename / modify
           </button>
-          {taskMoveChoices.length > 0 ? (
+          ) : null}
+          {canManageTask && taskMoveChoices.length > 0 ? (
             <button
               type="button"
               role="menuitem"
@@ -255,7 +299,7 @@ function TaskEditorMenu({
               Move…
             </button>
           ) : null}
-          {task.assigneeId && task.status !== "DONE" ? (
+          {canForceUnclaim ? (
             <button
               type="button"
               role="menuitem"
@@ -265,19 +309,57 @@ function TaskEditorMenu({
               Force unclaim
             </button>
           ) : null}
+          {canDeleteTask ? (
           <button
             type="button"
             role="menuitem"
             className={menuItemClass(true)}
             disabled={pending}
-            onClick={removeTask}
+            onClick={() => {
+              setError(null);
+              setPanel("confirmDelete");
+            }}
           >
             Delete
           </button>
+          ) : null}
           {error ? (
             <p className="px-3 py-2 text-xs text-[#9b2f22]">{error}</p>
           ) : null}
         </>
+      ) : null}
+
+      {panel === "confirmDelete" ? (
+        <div className="space-y-2 px-3 py-2">
+          <p className="text-xs font-semibold text-[#0A3D45]">
+            Delete task “{task.name}”?
+          </p>
+          <p className="text-xs text-[#0A3D45]/65">
+            It leaves every task list. You can undo this for a few seconds.
+          </p>
+          {error ? <p className="text-xs text-[#9b2f22]">{error}</p> : null}
+          <div className="flex gap-2">
+            <button
+              type="button"
+              className="tide-btn-secondary text-xs"
+              disabled={pending}
+              onClick={() => {
+                setPanel("menu");
+                setError(null);
+              }}
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              className="tide-btn-primary text-xs"
+              disabled={pending}
+              onClick={removeTask}
+            >
+              {pending ? "Deleting…" : "Delete"}
+            </button>
+          </div>
+        </div>
       ) : null}
 
       {panel === "move" ? (
@@ -499,6 +581,10 @@ export function WorkspaceTaskRow({
   task,
   userId,
   canEdit,
+  canModerateDiscussion = false,
+  mustSendApproval = true,
+  completeRole = "MEMBER",
+  memberCount = 0,
   isRoot,
   publicTagOptions = [],
   privateTagOptions = [],
@@ -514,6 +600,10 @@ export function WorkspaceTaskRow({
   task: WorkspaceTaskData;
   userId: string;
   canEdit: boolean;
+  canModerateDiscussion?: boolean;
+  mustSendApproval?: boolean;
+  completeRole?: Role;
+  memberCount?: number;
   isRoot: boolean;
   publicTagOptions?: string[];
   privateTagOptions?: string[];
@@ -529,27 +619,74 @@ export function WorkspaceTaskRow({
   const isOpenAssigned = task.status === "OPEN" && Boolean(task.assigneeId);
   const assignedToOther = isOpenAssigned && task.assigneeId !== userId;
   const canClaim =
+    task.canClaimFolder === true &&
     !assignedToOther &&
     (task.status === "OPEN" || (task.status === "CLAIMED" && !task.assigneeId));
+  const canCompleteOwn = canCompleteOwnTask({
+    role: completeRole,
+    mustSendApproval,
+    memberCount,
+    canReviewFolder: task.canReviewFolder === true,
+    assigneeId: task.assigneeId,
+    userId,
+    status: task.status,
+  });
   const canReadyForReview =
+    !canCompleteOwn &&
     task.assigneeId === userId &&
     (task.status === "CLAIMED" || task.status === "OPEN");
-  const canChecklist = task.assigneeId === userId && task.status === "CLAIMED";
+  const canEditThisTask = task.canEditTask === true;
+  const lockedTask = task.status === "IN_REVIEW" || task.status === "DONE";
+  const canChecklist =
+    canEditThisTask &&
+    (!lockedTask ||
+      task.createdById === userId ||
+      task.canReviewFolder === true ||
+      completeRole === "OWNER" ||
+      completeRole === "ADMIN");
   const canAddPrivateTag = task.assigneeId === userId;
+  const canDeleteThisTask =
+    task.canAdminFolder === true || task.createdById === userId;
+  const isAdminPlus = completeRole === "OWNER" || completeRole === "ADMIN";
+  const canForceUnclaim =
+    Boolean(task.assigneeId) &&
+    task.status !== "DONE" &&
+    (task.assigneeId === userId ||
+      task.canReviewFolder === true ||
+      isAdminPlus);
+  const canReopenDone =
+    task.status === "DONE" &&
+    (task.canReviewFolder === true || isAdminPlus);
+  const showTaskMenu = canEdit || canEditThisTask || canDeleteThisTask;
   const claimLabel =
     isOpenAssigned && task.assigneeId === userId
       ? "Claim assignment"
       : "Claim Task";
   const [expanded, setExpanded] = useState(autoOpen);
+  const [checklistError, setChecklistError] = useState<string | null>(null);
+  const [checklistPending, startChecklistTransition] = useTransition();
+  const checklistLock = useRef(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [detail, setDetail] = useState<{
     checklistItems: WorkspaceTaskData["checklistItems"];
     activities: WorkspaceTaskData["activities"];
+    comments: TaskCommentView[];
+    canDiscuss: boolean;
+    hasMoreComments: boolean;
+    olderCursor: { createdAt: string; id: string } | null;
   } | null>(
     task.detailsLoaded
-      ? { checklistItems: task.checklistItems, activities: task.activities }
+      ? {
+          checklistItems: task.checklistItems,
+          activities: task.activities,
+          comments: [],
+          canDiscuss: false,
+          hasMoreComments: false,
+          olderCursor: null,
+        }
       : null,
   );
+  const [unreadDiscussion, setUnreadDiscussion] = useState(Boolean(task.unreadDiscussion));
   const rowRef = useRef<HTMLLIElement>(null);
   const checklist = detail?.checklistItems ?? task.checklistItems ?? [];
   const activities = detail?.activities ?? task.activities ?? [];
@@ -558,7 +695,7 @@ export function WorkspaceTaskRow({
     ? `Completed ${format(task.completedAt, "MMM d, yyyy")}`
     : "Completed";
   const { blink } = useWorkspaceOnboarding();
-  const highlightTaskMenu = canEdit && blink("task-menu");
+  const highlightTaskMenu = showTaskMenu && blink("task-menu");
 
   const existingPublic = new Set(
     task.tags.filter((tt) => tt.tag.isPublic).map((tt) => tt.tag.name.toLowerCase()),
@@ -598,12 +735,116 @@ export function WorkspaceTaskRow({
       setDetail({
         checklistItems: result.checklistItems,
         activities: result.activities,
+        comments: result.comments,
+        canDiscuss: result.canDiscuss,
+        hasMoreComments: result.hasMoreComments,
+        olderCursor: result.olderCursor,
       });
+      if (result.canDiscuss) {
+        void markTaskDiscussionReadAction(task.id).then(() => {
+          if (!cancel) setUnreadDiscussion(false);
+        });
+      }
     });
     return () => {
       cancel = true;
     };
   }, [expanded, task.id, listVersion]);
+
+  function reloadChecklist() {
+    void loadTaskDetailAction(task.id).then((result) => {
+      if (!result.ok) return;
+      setDetail({
+        checklistItems: result.checklistItems,
+        activities: result.activities,
+        comments: result.comments,
+        canDiscuss: result.canDiscuss,
+        hasMoreComments: result.hasMoreComments,
+        olderCursor: result.olderCursor,
+      });
+    });
+  }
+
+  function addChecklistItem(e: React.FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    const form = e.currentTarget;
+    const label = String(new FormData(form).get("label") ?? "").trim();
+    if (!label) return;
+    if (checklistLock.current) return;
+    checklistLock.current = true;
+    setChecklistError(null);
+    startChecklistTransition(async () => {
+      try {
+      const fd = new FormData();
+      fd.set("workspaceId", workspaceId);
+      fd.set("taskId", task.id);
+      fd.set("label", label);
+      try {
+        const result = await addChecklistItemAction(null, fd);
+        if (!result || !result.ok) {
+          const message = result?.error ?? "Couldn’t add that checklist item.";
+          setChecklistError(message);
+          showAppToast(message, "error");
+          return;
+        }
+      } catch {
+        setChecklistError("Couldn’t add that checklist item.");
+        showAppToast("Couldn’t add that checklist item.", "error");
+        return;
+      }
+      form.reset();
+      setDetail((current) => ({
+        checklistItems: [
+          ...(current?.checklistItems ?? task.checklistItems ?? []),
+          { id: `pending-${label}`, label, done: false },
+        ],
+        activities: current?.activities ?? task.activities ?? [],
+        comments: current?.comments ?? [],
+        canDiscuss: current?.canDiscuss ?? false,
+        hasMoreComments: current?.hasMoreComments ?? false,
+        olderCursor: current?.olderCursor ?? null,
+      }));
+      showAppToast("Checklist item added.");
+      reloadChecklist();
+      } finally {
+        checklistLock.current = false;
+      }
+    });
+  }
+
+  function toggleChecklistItem(itemId: string) {
+    setChecklistError(null);
+    startChecklistTransition(async () => {
+      const fd = new FormData();
+      fd.set("workspaceId", workspaceId);
+      fd.set("taskId", task.id);
+      fd.set("itemId", itemId);
+      try {
+        const result = await toggleChecklistItemAction(null, fd);
+        if (!result || !result.ok) {
+          setChecklistError(result?.error ?? "Couldn’t save that checkmark.");
+          return;
+        }
+      } catch {
+        setChecklistError("Couldn’t save that checkmark.");
+        return;
+      }
+      setDetail((current) => {
+        const items = current?.checklistItems ?? task.checklistItems ?? [];
+        return {
+          checklistItems: items.map((item) =>
+            item.id === itemId ? { ...item, done: !item.done } : item,
+          ),
+          activities: current?.activities ?? task.activities ?? [],
+          comments: current?.comments ?? [],
+          canDiscuss: current?.canDiscuss ?? false,
+          hasMoreComments: current?.hasMoreComments ?? false,
+          olderCursor: current?.olderCursor ?? null,
+        };
+      });
+      reloadChecklist();
+    });
+  }
 
   function expandFromEmptySpace(e: React.MouseEvent) {
     if (expanded) return;
@@ -626,6 +867,8 @@ export function WorkspaceTaskRow({
   return (
     <li
       ref={rowRef}
+      data-task-id={task.id}
+      data-task-name={task.name}
       className={`tide-panel relative overflow-hidden p-4 pl-5 transition ${
         expanded ? "pb-20 sm:pb-4" : "cursor-pointer"
       }`}
@@ -673,6 +916,11 @@ export function WorkspaceTaskRow({
             <h3 className="min-w-0 break-words text-lg font-semibold text-[#0A3D45]">
               {task.name}
             </h3>
+            {unreadDiscussion ? (
+              <span className="rounded-full bg-[#E85D4C] px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-white">
+                New comment
+              </span>
+            ) : null}
             {isDone ? (
               <span
                 className="urgency-chip urgency-chip-neutral rounded-md px-2 py-0.5 text-[11px] font-semibold uppercase tracking-wide"
@@ -713,7 +961,7 @@ export function WorkspaceTaskRow({
                 {task.status.replace("_", " ")}
               </span>
             )}
-            {canEdit ? (
+            {showTaskMenu ? (
               <span
                 className="ml-auto inline-flex"
                 onClick={(e) => e.stopPropagation()}
@@ -724,6 +972,10 @@ export function WorkspaceTaskRow({
                   task={task}
                   highlightMenu={highlightTaskMenu}
                   moveOptions={moveOptions}
+                  canEditTask={canEditThisTask}
+                  canDeleteTask={canDeleteThisTask}
+                  canManageTask={canEditThisTask}
+                  canForceUnclaim={canForceUnclaim}
                 />
               </span>
             ) : null}
@@ -761,7 +1013,7 @@ export function WorkspaceTaskRow({
               ) : null}
               <p className="mt-2 text-xs text-[#0A3D45]/55">
                 {task.dueDate
-                  ? `Due ${format(task.dueDate, "MMM d, yyyy")}`
+                  ? `Due ${formatDateOnly(task.dueDate)}`
                   : "No due date"}
                 {isOpenAssigned && task.assignee
                   ? ` · Assigned to ${personLabel(task.assignee)}`
@@ -815,19 +1067,11 @@ export function WorkspaceTaskRow({
                         className="flex items-center gap-2 text-sm text-[#0A3D45]"
                       >
                         {canChecklist ? (
-                          <form
-                            action={toggleChecklistItemForm}
-                            className="flex min-w-0 flex-1 items-center gap-2"
-                          >
-                            <input
-                              type="hidden"
-                              name="workspaceId"
-                              value={workspaceId}
-                            />
-                            <input type="hidden" name="taskId" value={task.id} />
-                            <input type="hidden" name="itemId" value={item.id} />
+                          <div className="flex min-w-0 flex-1 items-center gap-2">
                             <button
-                              type="submit"
+                              type="button"
+                              disabled={checklistPending}
+                              onClick={() => toggleChecklistItem(item.id)}
                               className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-md border text-sm ${
                                 item.done
                                   ? "border-[#3DBEAB] bg-[#3DBEAB]/25 text-[#0A3D45]"
@@ -848,7 +1092,7 @@ export function WorkspaceTaskRow({
                             >
                               {item.label}
                             </span>
-                          </form>
+                          </div>
                         ) : (
                           <span
                             className={
@@ -865,30 +1109,57 @@ export function WorkspaceTaskRow({
                     ))}
                   </ul>
                   {canChecklist ? (
-                    <InlineActionForm
+                    <form
                       className="mt-3 flex flex-col gap-2 sm:flex-row sm:items-center"
-                      action={addChecklistItemAction}
-                      submitLabel="Add item"
+                      onSubmit={addChecklistItem}
                     >
-                      <input
-                        type="hidden"
-                        name="workspaceId"
-                        value={workspaceId}
-                      />
-                      <input type="hidden" name="taskId" value={task.id} />
                       <input
                         name="label"
                         required
                         placeholder="Checklist step"
                         className="tide-input text-sm"
                       />
-                    </InlineActionForm>
+                      <button
+                        type="submit"
+                        disabled={checklistPending}
+                        className="tide-btn-secondary text-sm disabled:opacity-60"
+                      >
+                        {checklistPending ? "Working…" : "Add item"}
+                      </button>
+                    </form>
+                  ) : null}
+                  {checklistError ? (
+                    <p className="mt-2 text-xs text-[#9b2f22]">{checklistError}</p>
                   ) : null}
                   <p className="mt-2 text-[11px] text-[#0A3D45]/45">
-                    Checkmarks stay local — no admin ping until you send for
-                    review.
+                    Checkmarks are saved on this task. No admin ping until you
+                    send for review.
                   </p>
                 </div>
+              ) : null}
+
+              {detail?.canDiscuss ? (
+                <TaskDiscussion
+                  taskId={task.id}
+                  userId={userId}
+                  canModerate={canModerateDiscussion}
+                  comments={detail.comments}
+                  hasMoreComments={detail.hasMoreComments}
+                  olderCursor={detail.olderCursor}
+                  onChanged={reloadChecklist}
+                  onCommentsChange={(next) =>
+                    setDetail((current) =>
+                      current
+                        ? {
+                            ...current,
+                            comments: next.comments,
+                            hasMoreComments: next.hasMoreComments,
+                            olderCursor: next.olderCursor,
+                          }
+                        : current,
+                    )
+                  }
+                />
               ) : null}
 
               {showTaskHistory ? (
@@ -938,6 +1209,30 @@ export function WorkspaceTaskRow({
               : "flex max-w-full shrink-0 flex-col items-end gap-2"
           }
         >
+          {!expanded && canCompleteOwn ? (
+            <div
+              className="flex flex-wrap items-center justify-end gap-2"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <InlineActionForm
+                className="flex flex-row items-center gap-2"
+                action={completeOwnTaskAction}
+                submitLabel="Complete"
+                submitVariant="primary"
+                onSuccess={() => {
+                  window.dispatchEvent(
+                    new CustomEvent("rowgon-task-completed", {
+                      detail: { taskId: task.id, workspaceId, name: task.name },
+                    }),
+                  );
+                }}
+              >
+                <input type="hidden" name="workspaceId" value={workspaceId} />
+                <input type="hidden" name="taskId" value={task.id} />
+              </InlineActionForm>
+            </div>
+          ) : null}
+
           {!expanded && canClaim ? (
             <div
               className="flex flex-wrap items-center justify-end gap-2"
@@ -982,6 +1277,36 @@ export function WorkspaceTaskRow({
                     />
                   ))}
                 </div>
+              ) : null}
+
+              {canReopenDone ? (
+                <InlineActionForm
+                  className="flex flex-col gap-2"
+                  action={reopenCompletedTaskAction}
+                  submitLabel="Reopen"
+                >
+                  <input type="hidden" name="workspaceId" value={workspaceId} />
+                  <input type="hidden" name="taskId" value={task.id} />
+                </InlineActionForm>
+              ) : null}
+
+              {canCompleteOwn ? (
+                <InlineActionForm
+                  className="flex flex-col gap-2"
+                  action={completeOwnTaskAction}
+                  submitLabel="Complete"
+                  submitVariant="primary"
+                  onSuccess={() => {
+                    window.dispatchEvent(
+                      new CustomEvent("rowgon-task-completed", {
+                        detail: { taskId: task.id, workspaceId, name: task.name },
+                      }),
+                    );
+                  }}
+                >
+                  <input type="hidden" name="workspaceId" value={workspaceId} />
+                  <input type="hidden" name="taskId" value={task.id} />
+                </InlineActionForm>
               ) : null}
 
               {canReadyForReview ? (
@@ -1052,12 +1377,19 @@ export function WorkspaceTaskRow({
                 </p>
               ) : null}
 
-              {task.status === "IN_REVIEW" && canEdit ? (
+              {task.status === "IN_REVIEW" && task.canReviewFolder ? (
                 <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:justify-end">
                   <InlineActionForm
                     className="flex w-full flex-row items-center gap-2 sm:w-auto"
                     action={reviewTaskAction}
                     submitLabel="Approve"
+                    onSuccess={() => {
+                      window.dispatchEvent(
+                        new CustomEvent("rowgon-task-completed", {
+                          detail: { taskId: task.id, workspaceId, name: task.name },
+                        }),
+                      );
+                    }}
                   >
                     <input
                       type="hidden"

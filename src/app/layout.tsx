@@ -19,9 +19,12 @@ const body = Nunito({
 
 export const metadata: Metadata = {
   metadataBase: new URL("https://www.rowgon.com"),
-  title: "Rowgon Task Manager",
+  title: {
+    default: "Rowgon",
+    template: "%s · Rowgon",
+  },
   description:
-    "Nested folders, urgency that pulls due tasks up, friends, and private chats.",
+    "Team tasks with claim, review, nested folders, and urgency sorting.",
   applicationName: "Rowgon",
   appleWebApp: {
     title: "Rowgon",

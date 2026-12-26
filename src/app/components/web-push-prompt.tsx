@@ -7,6 +7,7 @@ import {
   isIosDevice,
   isStandaloneDisplay,
   registerPushServiceWorker,
+  resubscribeIfPushKeyChanged,
   shouldAutoAskPush,
   subscribeWebPush,
   writePushPromptPref,
@@ -25,7 +26,11 @@ export function WebPushPrompt() {
   useEffect(() => {
     if (typeof window === "undefined") return;
 
-    void registerPushServiceWorker();
+    void registerPushServiceWorker().then(() => {
+      void resubscribeIfPushKeyChanged().then((result) => {
+        if (!result.ok) setError(result.error);
+      });
+    });
 
     // iPhone / iPad Safari (or other) tab — guided Home Screen / notif help.
     if (isIosDevice() && !isStandaloneDisplay()) {

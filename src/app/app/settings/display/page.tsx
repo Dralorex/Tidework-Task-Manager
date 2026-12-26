@@ -11,6 +11,11 @@ import {
   parseDisplayTheme,
 } from "@/lib/theme";
 
+export const metadata = {
+  title: "Display",
+  description: "Color modes, including the Colorblind palette.",
+};
+
 export default async function DisplaySettingsPage() {
   const user = await getCurrentUser();
   if (!user) redirect("/login");

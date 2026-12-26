@@ -1,6 +1,7 @@
 /** Client-only helpers for Web Push subscribe / iOS Home Screen gating. */
 
 const PROMPT_KEY = "rowgon_web_push_prompt_v1";
+const VAPID_KEY = "rowgon_web_push_vapid_v1";
 
 export type PushPromptPref =
   | { status: "never" }
@@ -151,7 +152,59 @@ export async function subscribeWebPush(): Promise<
     };
   }
   writePushPromptPref(null);
+  try {
+    localStorage.setItem(VAPID_KEY, vapid.publicKey);
+  } catch {
+    /* private mode */
+  }
   return { ok: true };
+}
+
+/**
+ * Existing device subscriptions are bound to the public key they were created
+ * with. After a key rotation, subscribe again with the current key.
+ */
+export async function resubscribeIfPushKeyChanged(): Promise<
+  { ok: true } | { ok: false; error: string }
+> {
+  if (!("serviceWorker" in navigator) || !("PushManager" in window)) {
+    return { ok: true };
+  }
+  if (typeof Notification === "undefined" || Notification.permission !== "granted") {
+    return { ok: true };
+  }
+  try {
+    const reg = await navigator.serviceWorker.getRegistration("/");
+    const sub = await reg?.pushManager.getSubscription();
+    if (!sub) return { ok: true };
+    const vapidRes = await fetch("/api/push/vapid-public", {
+      credentials: "same-origin",
+    });
+    const vapid = (await vapidRes.json()) as {
+      configured?: boolean;
+      publicKey?: string | null;
+    };
+    if (!vapid.configured || !vapid.publicKey) return { ok: true };
+    let previous = "";
+    try {
+      previous = localStorage.getItem(VAPID_KEY) ?? "";
+    } catch {
+      previous = "";
+    }
+    if (previous && previous === vapid.publicKey) return { ok: true };
+    const dropped = await sub.unsubscribe();
+    if (!dropped) {
+      return {
+        ok: false,
+        error: "Couldn’t drop the old push subscription after the key change.",
+      };
+    }
+    return subscribeWebPush();
+  } catch (err) {
+    const message =
+      err instanceof Error ? err.message : "Couldn’t refresh this device’s push subscription.";
+    return { ok: false, error: message };
+  }
 }
 
 export async function unsubscribeWebPush(): Promise<void> {

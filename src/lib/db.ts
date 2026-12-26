@@ -1,11 +1,11 @@
-import { PrismaNeon } from "@prisma/adapter-neon";
 import { PrismaClient } from "@/generated/prisma/client";
 import { getDatabaseUrl } from "@/lib/db-url";
+import { createPrismaAdapter } from "@/lib/prisma-adapter";
 
 const globalForPrisma = globalThis as unknown as { prisma: PrismaClient | undefined };
 
 function createPrismaClient() {
-  const adapter = new PrismaNeon({ connectionString: getDatabaseUrl() });
+  const adapter = createPrismaAdapter(getDatabaseUrl());
   return new PrismaClient({ adapter });
 }
 

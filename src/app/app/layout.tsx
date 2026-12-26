@@ -17,6 +17,13 @@ import { syncUserNotificationsThrottled } from "@/lib/notification-sync";
 import { personLabel } from "@/lib/utils";
 import { parseQuickSettings } from "@/lib/quick-settings";
 import { SettingsReturnMemory } from "@/app/components/settings-return-memory";
+import { TimezoneSync } from "@/app/components/timezone-sync";
+import { AppToastHost } from "@/app/components/app-toast";
+
+export const metadata = {
+  title: "App",
+  robots: { index: false, follow: false },
+};
 
 export default async function AppSectionLayout({
   children,
@@ -39,7 +46,7 @@ export default async function AppSectionLayout({
   const ablyEnabled = isAblyConfigured();
 
   return (
-    <div className="tide-wave-bg min-h-screen">
+    <div className="tide-wave-bg app-shell min-h-screen">
       {!ablyEnabled ? <LiveRefresh intervalMs={45_000} /> : null}
       <RealtimeProvider
         userId={user.id}
@@ -66,6 +73,8 @@ export default async function AppSectionLayout({
         <ClearChatOpenOutsideChat />
         <PushNavigateListener />
         <WebPushPrompt />
+        <TimezoneSync />
+        <AppToastHost />
       </RealtimeProvider>
     </div>
   );

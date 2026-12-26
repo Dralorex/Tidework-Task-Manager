@@ -79,6 +79,8 @@ model User {
   /** Payment-failed and task-storage-full mail. */
   emailBillingAlerts Boolean @default(true)
   weeklyDigestLastSentAt DateTime?
+  /** IANA timezone from the browser, used for local day boundaries and alert times. */
+  timeZone              String?
   /**
    * Personal Interface prefs JSON:
    * { pulse|inbox|folderStats|taskHistory|recurrenceChip|sidebarInvite|sidebarRoles|sidebarMembers|onboarding: "follow"|"show"|"hide" }
@@ -142,6 +144,8 @@ model User {
   groupsCreated         ChatGroup[]          @relation("GroupCreator")
   workspaceRoleSeens    WorkspaceRoleSeen[]
   taskActivities        TaskActivity[]       @relation("TaskActivityActor")
+  taskComments          TaskComment[]        @relation("TaskCommentAuthor")
+  taskCommentReads      TaskCommentRead[]
   messageMentions       MessageMention[]     @relation("MentionedUser")
   storedObjects         StoredObject[]
   avatarModerationEvents AvatarModerationEvent[]
@@ -281,6 +285,8 @@ model Workspace {
   folderTemplates FolderTemplate[]
   storedObjects StoredObject[]
   billing        WorkspaceBilling?
+  seatBumps      SeatBump[]
+  seatSyncOutbox SeatSyncOutbox?
   organizationId String?
   organization   Organization? @relation(fields: [organizationId], references: [id], onDelete: SetNull)
   /** This workspace is the billing and storage master for its organization. */
@@ -303,6 +309,8 @@ model Membership {
   workspaceId String
   userId      String
   role        Role
+  /** When true, this person still submits claimed work for review. Editors and members default to true. */
+  mustSendApproval Boolean @default(false)
   /** Last time this member opened the workspace. */
   lastVisitedAt DateTime?
   createdAt   DateTime @default(now())
@@ -349,9 +357,13 @@ model MembershipRole {
 
 /** Required custom roles for a folder. Empty = open to everyone (same as “All”). */
 model FolderRole {
-  id       String @id @default(cuid())
+  id       String  @id @default(cuid())
   folderId String
   roleId   String
+  canView   Boolean @default(true)
+  canClaim  Boolean @default(true)
+  canReview Boolean @default(false)
+  canAdmin  Boolean @default(false)
 
   folder Folder        @relation(fields: [folderId], references: [id], onDelete: Cascade)
   role   WorkspaceRole @relation(fields: [roleId], references: [id], onDelete: Cascade)
@@ -403,7 +415,7 @@ model Folder {
   hideFromUnauthorized Boolean @default(false)
   /** Always show in the tree regardless of role hide rules. Does not grant access. */
   alwaysVisible        Boolean @default(false)
-  /** Anyone may open this folder even when roles are set. Does not change ancestors. */
+  /** Anyone may view this folder. Claim, create, and edit still need a role. */
   alwaysAccessible     Boolean @default(false)
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
@@ -455,6 +467,11 @@ model Task {
   completionComment String?
   /** Set when status becomes DONE; cleared if sent back. */
   completedAt       DateTime?
+  /** Status immediately before this completion, used to restore on undo. */
+  completedFromStatus TaskStatus?
+  completedById     String?
+  /** Recurring instance spawned by this completion, deleted if undo succeeds. */
+  completedSpawnedTaskId String?
   claimedAt         DateTime?
   lastUnclaimReason String?
   lastUnclaimWorkNote String?
@@ -474,6 +491,7 @@ model Task {
   recurrenceSeriesId String?
   /** Soft-deleted completed tasks stay recoverable for 3 days. */
   deletedAt         DateTime?
+  deletedById       String?
   createdAt         DateTime     @default(now())
   updatedAt         DateTime     @updatedAt
 
@@ -488,6 +506,8 @@ model Task {
   rememberedPrivateTags RememberedPrivateTag[]
   activities     TaskActivity[]
   checklistItems TaskChecklistItem[]
+  comments       TaskComment[]
+  commentReads   TaskCommentRead[]
 
   @@index([workspaceId])
   @@index([folderId])
@@ -523,6 +543,33 @@ model TaskChecklistItem {
   task Task @relation(fields: [taskId], references: [id], onDelete: Cascade)
 
   @@index([taskId])
+}
+
+/** Plain-text task discussion. Never deleted by chat retention. */
+model TaskComment {
+  id        String    @id @default(cuid())
+  taskId    String
+  authorId  String
+  body      String
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+
+  task   Task @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  author User @relation("TaskCommentAuthor", fields: [authorId], references: [id], onDelete: Cascade)
+
+  @@index([taskId, createdAt])
+}
+
+model TaskCommentRead {
+  userId     String
+  taskId     String
+  lastReadAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  task Task @relation(fields: [taskId], references: [id], onDelete: Cascade)
+
+  @@id([userId, taskId])
 }
 
 model Tag {
@@ -590,9 +637,14 @@ model PersonalCalendarEvent {
   title       String
   description String    @default("")
   date        DateTime
+  /** Inclusive last calendar day for a multi-day event. Null means the start day. */
+  endDate     DateTime?
   allDay      Boolean   @default(true)
   startAt     DateTime?
   endAt       DateTime?
+  /** daily | weekly | monthly — null means one-off */
+  recurrenceCadence String?
+  recurrenceUntil   DateTime?
   hidden      Boolean   @default(false)
   createdAt   DateTime  @default(now())
   updatedAt   DateTime  @updatedAt
@@ -610,9 +662,14 @@ model WorkspaceCalendarEvent {
   title       String
   description String    @default("")
   date        DateTime
+  /** Inclusive last calendar day for a multi-day event. Null means the start day. */
+  endDate     DateTime?
   allDay      Boolean   @default(true)
   startAt     DateTime?
   endAt       DateTime?
+  /** daily | weekly | monthly — null means one-off */
+  recurrenceCadence String?
+  recurrenceUntil   DateTime?
   createdAt   DateTime  @default(now())
   updatedAt   DateTime  @updatedAt
 
@@ -882,6 +939,12 @@ model WorkspaceBilling {
   stripeSubscriptionId String?          @unique
   stripeBaseItemId     String?
   stripeSeatItemId     String?
+  /** In-flight seat sync. Reused only while this fingerprint is retrying. */
+  seatSyncOperationId  String?
+  seatSyncFingerprint  String?
+  seatSyncStartedAt    DateTime?
+  /** Increments on every seat-lease claim so a stale writer cannot commit. */
+  seatSyncFence        Int              @default(0)
   currentPeriodStart   DateTime?
   currentPeriodEnd     DateTime?
   cancelAtPeriodEnd    Boolean          @default(false)
@@ -917,6 +980,33 @@ model WorkspaceBilling {
   @@index([plan])
   @@index([status])
   @@index([stripeSubscriptionId])
+}
+
+/** One committed seat bump. Compensation decrements this row once. */
+model SeatBump {
+  id             String    @id @default(cuid())
+  workspaceId    String
+  inviteId       String?
+  amount         Int
+  compensatedAt  DateTime?
+  createdAt      DateTime  @default(now())
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId, compensatedAt])
+  @@index([inviteId])
+}
+
+/** Retry a seat reconcile that failed after the DB bump already committed. */
+model SeatSyncOutbox {
+  id          String   @id @default(cuid())
+  workspaceId String   @unique
+  attempts    Int      @default(0)
+  lastError   String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
 }
 
 /** Plan code created in the admin panel. */
@@ -1050,5 +1140,14 @@ model UndoBatch {
   workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
 
   @@index([workspaceId, undoneAt])
+  @@index([expiresAt])
+}
+
+/** One-time folder grant confirmation tokens. */
+model FolderGrantConfirmUse {
+  token     String   @id
+  expiresAt DateTime
+  usedAt    DateTime @default(now())
+
   @@index([expiresAt])
 }

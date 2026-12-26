@@ -1,5 +1,5 @@
-import { format } from "date-fns";
 import { PageInfoTip } from "@/app/components/page-info-tip";
+import { LocalTime } from "@/app/components/local-time";
 import {
   acceptInviteAction,
   declineInviteAction,
@@ -14,20 +14,35 @@ import {
 } from "@/app/actions/birthday";
 import { AppLink } from "@/app/components/app-link";
 import { InlineActionForm } from "@/app/components/forms";
+import { MarkAllReadButton } from "@/app/components/mark-all-read-button";
 import { MarkNotificationsSeen } from "@/app/components/mark-notifications-seen";
 import { RoleActivityNotices } from "@/app/components/role-activity-notices";
 import { WeeklyDigestPanel } from "@/app/components/weekly-digest-panel";
 import { requireUser } from "@/lib/auth";
 import { prisma } from "@/lib/db";
-import { getRoleActivityUnread } from "@/lib/folder-access";
+import {
+  getRoleActivityUnread,
+  loadMembershipFolderAccess,
+} from "@/lib/folder-access";
+import {
+  HIDDEN_TASK_NOTIFICATION_BODY,
+  HIDDEN_TASK_NOTIFICATION_TITLE,
+  notificationShowsTaskCopy,
+} from "@/lib/notification-task-copy";
+import { resolveUserTimeZone } from "@/lib/user-timezone";
 import { buildWeeklyDigest } from "@/lib/weekly-digest";
+
+export const metadata = {
+  title: "Notifications",
+  description: "Invites, reviews, and workspace alerts.",
+};
 
 type NotifMeta = {
   token?: string;
   inviteId?: string;
   workspaceId?: string;
   folderId?: string;
-  taskId?: string;
+  taskId?: string | null;
   friendshipId?: string;
   requestId?: string;
   groupId?: string;
@@ -68,6 +83,8 @@ function typeLabel(type: string) {
       return "Approved";
     case "TASK_REOPENED":
       return "Reopened";
+    case "TASK_MENTION":
+      return "Mention";
     case "BIRTHDAY_SHARE_PROMPT":
       return "Birthday";
     case "WORKSPACE_BIRTHDAY_REQUEST":
@@ -94,9 +111,10 @@ export default async function NotificationsPage() {
     },
   });
 
+  const timeZone = await resolveUserTimeZone(user.timeZone);
   const digestPreview = await buildWeeklyDigest(user.id);
 
-  const notifications = await prisma.notification.findMany({
+  const notificationRows = await prisma.notification.findMany({
     where: {
       userId: user.id,
       type: { notIn: ["CHAT_MESSAGE", "DM_REQUEST"] },
@@ -104,6 +122,83 @@ export default async function NotificationsPage() {
     orderBy: { createdAt: "desc" },
     take: 50,
   });
+  const notificationMetas = notificationRows.map((notification) =>
+    parseMeta(notification.meta),
+  );
+  const taskIds = [
+    ...new Set(
+      notificationMetas
+        .map((meta) => meta.taskId)
+        .filter((id): id is string => Boolean(id)),
+    ),
+  ];
+  const tasksForAlerts =
+    taskIds.length === 0
+      ? []
+      : await prisma.task.findMany({
+          where: { id: { in: taskIds } },
+          select: {
+            id: true,
+            workspaceId: true,
+            folderId: true,
+            deletedAt: true,
+          },
+        });
+  const taskById = new Map(tasksForAlerts.map((task) => [task.id, task]));
+  const workspaceIdsForAlerts = [
+    ...new Set(tasksForAlerts.map((task) => task.workspaceId)),
+  ];
+  const membershipsForAlerts =
+    workspaceIdsForAlerts.length === 0
+      ? []
+      : await prisma.membership.findMany({
+          where: {
+            userId: user.id,
+            workspaceId: { in: workspaceIdsForAlerts },
+          },
+          select: { id: true, workspaceId: true, role: true },
+        });
+  const accessibleByWorkspace = new Map<string, Set<string>>();
+  await Promise.all(
+    membershipsForAlerts.map(async (membership) => {
+      const access = await loadMembershipFolderAccess({
+        workspaceId: membership.workspaceId,
+        membershipId: membership.id,
+        membershipRole: membership.role,
+      });
+      accessibleByWorkspace.set(
+        membership.workspaceId,
+        access.accessibleFolderIds,
+      );
+    }),
+  );
+  const showTaskCopyByNotification = new Map<string, boolean>();
+  const notifications: typeof notificationRows = [];
+  for (const [index, notification] of notificationRows.entries()) {
+    const meta = notificationMetas[index] ?? {};
+    const task = meta.taskId ? (taskById.get(meta.taskId) ?? null) : null;
+    const canSeeFolder = Boolean(
+      task &&
+        accessibleByWorkspace.get(task.workspaceId)?.has(task.folderId),
+    );
+    const taskAlert =
+      notification.type === "TASK_ASSIGNED" ||
+      notification.type === "DEADLINE_SOON" ||
+      notification.type === "TASK_REVIEW" ||
+      notification.type === "TASK_APPROVED" ||
+      notification.type === "TASK_REOPENED" ||
+      notification.type === "TASK_MENTION";
+    const showCopy = taskAlert
+      ? notificationShowsTaskCopy({
+          taskId: meta.taskId,
+          task,
+          canSeeFolder,
+          taskAlert,
+        })
+      : true;
+    showTaskCopyByNotification.set(notification.id, showCopy);
+    notifications.push(notification);
+  }
 
   const hasUnread = notifications.some((n) => !n.read);
 
@@ -243,10 +338,13 @@ export default async function NotificationsPage() {
   return (
     <main className="mx-auto max-w-3xl px-4 py-10">
       <MarkNotificationsSeen hasUnread={hasUnread} />
-      <h1 className="flex items-center gap-2 font-[family-name:var(--font-display)] text-4xl text-[#0A3D45]">
-        Alerts
-        <PageInfoTip text="Invites, friends, deadlines, role task activity, and task updates. Chat messages and DM requests live under Chat. Opening this tab clears the unread badge for inbox items (role activity is cleared per role when marked seen or when you open that role’s folders)." />
-      </h1>
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <h1 className="flex items-center gap-2 font-[family-name:var(--font-display)] text-4xl text-[#0A3D45]">
+          Alerts
+          <PageInfoTip text="Invites, friends, deadlines, role task activity, and task updates. Chat messages and DM requests live under Chat. Opening this tab clears the unread badge for inbox items (role activity is cleared per role when marked seen or when you open that role’s folders)." />
+        </h1>
+        <MarkAllReadButton hasUnread={hasUnread} />
+      </div>
 
       {digestPreview ? (
         <WeeklyDigestPanel
@@ -324,16 +422,32 @@ export default async function NotificationsPage() {
                   pendingWorkspaceBirthdayRequestIds.has(meta.requestId),
               );
 
-            const deepLink =
-              n.type === "CHAT_MESSAGE" && meta.groupId
-                ? `/app/chat?group=${meta.groupId}`
-                : n.type === "DEADLINE_SOON" && meta.workspaceId
+            const showTaskCopy = showTaskCopyByNotification.get(n.id) !== false;
+            const liveTask = meta.taskId ? taskById.get(meta.taskId) : undefined;
+            const deepLink = !showTaskCopy
+              ? null
+              : n.type === "DEADLINE_SOON" && meta.workspaceId
                   ? `/app/w/${meta.workspaceId}?${[
-                      meta.folderId ? `folder=${meta.folderId}` : "",
+                      liveTask?.folderId
+                        ? `folder=${liveTask.folderId}`
+                        : meta.folderId
+                          ? `folder=${meta.folderId}`
+                          : "",
                       meta.taskId ? `task=${meta.taskId}` : "",
                     ]
                       .filter(Boolean)
                       .join("&")}`
+                  : n.type === "TASK_MENTION" && meta.workspaceId
+                    ? `/app/w/${meta.workspaceId}?${[
+                        liveTask?.folderId
+                          ? `folder=${liveTask.folderId}`
+                          : meta.folderId
+                            ? `folder=${meta.folderId}`
+                            : "",
+                        meta.taskId ? `task=${meta.taskId}` : "",
+                      ]
+                        .filter(Boolean)
+                        .join("&")}`
                   : n.type === "TASK_REVIEW" ||
                       n.type === "TASK_APPROVED" ||
                       n.type === "TASK_REOPENED"
@@ -356,10 +470,17 @@ export default async function NotificationsPage() {
                         </span>
                       ) : null}
                     </div>
-                    <p className="mt-2 font-semibold text-[#0A3D45]">{n.title}</p>
-                    <p className="mt-1 text-sm text-[#0A3D45]/75">{n.body}</p>
+                    <p className="mt-2 font-semibold text-[#0A3D45]">
+                      {showTaskCopy ? n.title : HIDDEN_TASK_NOTIFICATION_TITLE}
+                    </p>
+                    <p className="mt-1 text-sm text-[#0A3D45]/75">
+                      {showTaskCopy ? n.body : HIDDEN_TASK_NOTIFICATION_BODY}
+                    </p>
                     <p className="mt-2 text-xs text-[#0A3D45]/50">
-                      {format(n.createdAt, "MMM d · HH:mm")}
+                      <LocalTime
+                        value={n.createdAt.toISOString()}
+                        timeZone={timeZone}
+                      />
                     </p>
                     {deepLink ? (
                       <AppLink

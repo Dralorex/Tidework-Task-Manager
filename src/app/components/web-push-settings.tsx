@@ -2,6 +2,7 @@
 
 import { useEffect, useState, useTransition } from "react";
 import {
+  rotateWebPushVapidAction,
   saveWebPushVapidAction,
   sendTestWebPushAction,
 } from "@/app/actions/notifications";
@@ -9,6 +10,7 @@ import {
   canOfferWebPushPrompt,
   isIosDevice,
   isStandaloneDisplay,
+  resubscribeIfPushKeyChanged,
   subscribeWebPush,
   unsubscribeWebPush,
   writePushPromptPref,
@@ -30,12 +32,14 @@ export function WebPushSettings({
   initialConfigured = true,
   initialPublicKey = "",
   initialSource = "env" as const,
+  canRepairKeys = false,
 }: {
   initialServerSubscriptionCount?: number;
   initialPairValid?: boolean;
   initialConfigured?: boolean;
   initialPublicKey?: string;
   initialSource?: "database" | "env" | "none";
+  canRepairKeys?: boolean;
 }) {
   const [status, setStatus] = useState<Status>("loading");
   const [busy, setBusy] = useState(false);
@@ -78,6 +82,9 @@ export function WebPushSettings({
   useEffect(() => {
     void (async () => {
       void refreshServerStatus();
+      void resubscribeIfPushKeyChanged().then((result) => {
+        if (!result.ok) setError(result.error);
+      });
       if (!("Notification" in window) || !("serviceWorker" in navigator)) {
         setStatus("unsupported");
         return;
@@ -182,7 +189,32 @@ export function WebPushSettings({
     server.pairValid &&
     server.subscriptionCount === 0;
   const pairBroken = server.configured && !server.pairValid;
-  const needsRepair = !server.configured || pairBroken;
+  const needsRepair = canRepairKeys && (!server.configured || pairBroken);
+
+  function onRotateKeys() {
+    setMessage(null);
+    setError(null);
+    if (
+      !window.confirm(
+        "Rotate push keys now? Every device will need to turn notifications on again.",
+      )
+    ) {
+      return;
+    }
+    startTransition(async () => {
+      const result = await rotateWebPushVapidAction();
+      await refreshServerStatus();
+      if (!result?.ok) {
+        setError(result?.error ?? "Couldn’t rotate push keys.");
+        return;
+      }
+      if (result.publicKey) setPublicKey(result.publicKey);
+      setPrivateKey("");
+      setMessage(
+        "Fresh push keys saved. Each device needs to turn notifications on again.",
+      );
+    });
+  }
 
   return (
     <div className="space-y-3 text-sm text-[color:var(--tide-deep)]/75">
@@ -208,9 +240,9 @@ export function WebPushSettings({
 
         {pairBroken ? (
           <p className="rounded-lg bg-[#E85D4C]/12 px-3 py-2 text-[#9b2f22]">
-            Server VAPID keys don’t match — push providers reject every send
-            (phone and computer). Paste a matching public/private pair under
-            Repair push keys, then Re-save this device and Send test.
+            {canRepairKeys
+              ? "Server VAPID keys don’t match — push providers reject every send (phone and computer). Repair or rotate the keys, then Re-save this device and Send test."
+              : "Phone notifications are temporarily unavailable. Try again later."}
           </p>
         ) : null}
 
@@ -296,6 +328,7 @@ export function WebPushSettings({
           </>
         ) : null}
 
+        {canRepairKeys ? (
         <details className="rounded-lg border border-[#0A3D45]/12 p-3" open={needsRepair}>
           <summary className="cursor-pointer font-medium text-[color:var(--tide-deep)]">
             Repair push keys
@@ -342,15 +375,26 @@ export function WebPushSettings({
               name="subject"
               value="mailto:noreply@rowgon.com"
             />
-            <button
-              type="submit"
-              disabled={pending}
-              className="tide-btn-secondary disabled:opacity-60"
-            >
-              {pending ? "Saving…" : "Save matching keys"}
-            </button>
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="submit"
+                disabled={pending}
+                className="tide-btn-secondary disabled:opacity-60"
+              >
+                {pending ? "Saving…" : "Save matching keys"}
+              </button>
+              <button
+                type="button"
+                disabled={pending}
+                onClick={onRotateKeys}
+                className="tide-btn-secondary disabled:opacity-60"
+              >
+                {pending ? "Working…" : "Rotate to a fresh pair"}
+              </button>
+            </div>
           </form>
         </details>
+        ) : null}
 
         {message ? (
           <p className="rounded-lg bg-[#3DBEAB]/15 px-3 py-2 text-[color:var(--tide-deep)]">

@@ -1,7 +1,7 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useEffect, useState, useTransition } from "react";
+import { useEffect, useRef, useState, useTransition } from "react";
 import {
   applyWorkspaceBillingAction,
   lookupDeviceRegionAction,
@@ -10,8 +10,16 @@ import {
   saveBillingLocationAction,
 } from "@/app/actions/billing";
 import { PageInfoTip } from "@/app/components/page-info-tip";
-import { checkoutSeatError, formatUsdFromCents, PLANS, type PlanId } from "@/lib/plans";
+import {
+  checkoutQuoteError,
+  formatUsdFromCents,
+  PLANS,
+  seatCapLabel,
+  seatLadderSummary,
+  type PlanId,
+} from "@/lib/plans";
 import { taxLabel, type TaxUse } from "@/lib/tax-place";
+import { isNextRedirectError } from "@/lib/next-redirect";
 
 const PAID_CHOICES: PlanId[] = ["TEAM", "BUSINESS", "ENTERPRISE"];
 
@@ -74,6 +82,9 @@ export function WorkspaceBillingEditor({
   const [quoteError, setQuoteError] = useState<string | null>(null);
   const [pending, startTransition] = useTransition();
   const router = useRouter();
+  const locationSaveSeq = useRef(0);
+  const quoteSeq = useRef(0);
+  const billingLock = useRef(false);
 
   useEffect(() => {
     function clearCode() {
@@ -119,30 +130,38 @@ export function WorkspaceBillingEditor({
     const country = locCountry.trim().toUpperCase();
     if (!/^[A-Z]{2}$/.test(country)) return;
     const timer = window.setTimeout(() => {
+      const seq = ++locationSaveSeq.current;
       const fd = new FormData();
       fd.set("workspaceId", workspaceId);
       fd.set("country", country);
       fd.set("region", locRegion.trim());
-      void saveBillingLocationAction(null, fd);
+      void saveBillingLocationAction(null, fd).then((result) => {
+        if (seq !== locationSaveSeq.current) return;
+        if (result && !result.ok) {
+          setNote(null);
+          setCodeError(null);
+          setError(result.error);
+        } else {
+          setCodeError(null);
+        }
+      }).catch(() => {
+        if (seq !== locationSaveSeq.current) return;
+        setNote(null);
+        setError("Could not save the billing location. Try again.");
+      });
     }, 600);
     return () => window.clearTimeout(timer);
   }, [workspaceId, locCountry, locRegion]);
 
+  const seatError = checkoutQuoteError(plan, seats, memberCount);
+  const checkoutBlocked = Boolean(seatError);
+
   useEffect(() => {
-    if (!Number.isFinite(seats) || seats < 5) {
-      setQuoting(false);
-      return;
-    }
-    const seatError = checkoutSeatError(plan, seats, memberCount);
-    if (seatError) {
-      setQuote(null);
-      setQuoting(false);
-      setQuoteError(seatError);
-      return;
-    }
+    if (seatError) return;
     let cancel = false;
-    setQuoting(true);
     const timer = window.setTimeout(() => {
+      const seq = ++quoteSeq.current;
+      setQuoting(true);
       void previewBillingChangeAction({
         workspaceId,
         plan,
@@ -151,7 +170,7 @@ export function WorkspaceBillingEditor({
         region: locRegion,
         taxUse,
       }).then((result) => {
-        if (cancel) return;
+        if (cancel || seq !== quoteSeq.current) return;
         setQuoting(false);
         if (!result.ok) {
           setQuote(null);
@@ -160,60 +179,100 @@ export function WorkspaceBillingEditor({
         }
         setQuoteError(null);
         setQuote(result);
+      }).catch(() => {
+        if (cancel || seq !== quoteSeq.current) return;
+        setQuoting(false);
+        setQuote(null);
+        setQuoteError("Could not update the billing total. Try again.");
       });
     }, 300);
     return () => {
       cancel = true;
       window.clearTimeout(timer);
     };
-  }, [workspaceId, plan, seats, memberCount, locCountry, locRegion, taxUse]);
+  }, [workspaceId, plan, seats, memberCount, locCountry, locRegion, taxUse, seatError]);
 
   function apply() {
+    if (billingLock.current) return;
+    billingLock.current = true;
     setError(null);
+    setNote(null);
+    setCodeError(null);
+    setCodeJustApplied(false);
     startTransition(async () => {
-      const fd = new FormData();
-      fd.set("workspaceId", workspaceId);
-      fd.set("plan", plan);
-      fd.set("seats", String(seats));
-      fd.set("country", locCountry);
-      fd.set("taxUse", taxUse);
-      if (autoClose) fd.set("autoClose", "on");
-      let result;
+      let navigating = false;
       try {
-        result = await applyWorkspaceBillingAction(null, fd);
-      } catch {
-        setError("The payment page could not be opened. Try Checkout again.");
-        return;
+        const fd = new FormData();
+        fd.set("workspaceId", workspaceId);
+        fd.set("plan", plan);
+        fd.set("seats", String(seats));
+        fd.set("country", locCountry);
+        fd.set("taxUse", taxUse);
+        if (autoClose) fd.set("autoClose", "on");
+        let result;
+        try {
+          result = await applyWorkspaceBillingAction(null, fd);
+        } catch (error) {
+          if (isNextRedirectError(error)) throw error;
+          const message = "The payment page could not be opened. Try Checkout again.";
+          setError(message);
+          return;
+        }
+        if (!result.ok) {
+          setError(result.error);
+          return;
+        }
+        if (result.url) {
+          navigating = true;
+          window.location.href = result.url;
+          return;
+        }
+        const message = result.message ?? "Updated.";
+        setNote(message);
+        try {
+          router.refresh();
+        } catch {
+          setNote("Saved. Reload if the page does not update.");
+        }
+      } finally {
+        if (!navigating) billingLock.current = false;
       }
-      if (!result.ok) {
-        setError(result.error);
-        return;
-      }
-      if (result.url) {
-        window.location.href = result.url;
-        return;
-      }
-      setNote(result.message ?? "Updated.");
-      router.refresh();
     });
   }
 
   const max = PLANS[plan].maxSeats;
 
   function redeem() {
+    if (billingLock.current) return;
+    billingLock.current = true;
     setCodeError(null);
+    setCodeJustApplied(false);
+    setError(null);
+    setNote(null);
     startTransition(async () => {
       const fd = new FormData();
       fd.set("workspaceId", workspaceId);
       fd.set("code", code);
-      const result = await redeemPlanCodeAction(null, fd);
-      if (!result.ok) {
-        setCodeError(result.error);
-        return;
+      try {
+        const result = await redeemPlanCodeAction(null, fd);
+        if (!result.ok) {
+          setCodeError(result.error);
+          return;
+        }
+        setCode("");
+        setCodeJustApplied(true);
+        setQuoteError(null);
+        setCodeError(null);
+        try {
+          router.refresh();
+        } catch {
+          setNote("Saved. Reload if the page does not update.");
+        }
+      } catch {
+        setCodeError("Could not redeem that code. Try again.");
+      } finally {
+        billingLock.current = false;
       }
-      setCode("");
-      setCodeJustApplied(true);
-      router.refresh();
     });
   }
 
@@ -242,7 +301,10 @@ export function WorkspaceBillingEditor({
         <div className="flex flex-wrap gap-2">
           <input
             value={code}
-            onChange={(event) => setCode(event.target.value)}
+            onChange={(event) => {
+              setCode(event.target.value);
+              setCodeError(null);
+            }}
             placeholder="Enter a code"
             autoCapitalize="off"
             autoComplete="off"
@@ -265,7 +327,7 @@ export function WorkspaceBillingEditor({
             {codeError}
           </p>
         ) : null}
-        {codeApplied || codeJustApplied ? (
+        {(codeApplied || codeJustApplied) && !codeError ? (
           <p className="text-sm font-semibold text-[#1F7A4D]">Code Applied</p>
         ) : null}
       </section>
@@ -304,10 +366,11 @@ export function WorkspaceBillingEditor({
           Plan and seats
         </h2>
         <p className="text-sm text-[#0A3D45]/70">
-          People 1–5 are included. A plan can be taken with no extra seats.
-          You currently have {memberCount} {memberCount === 1 ? "member" : "members"}.
-          {currentPlan === "FREE"
-            ? " On Free, seats 6–10 are $2.50 each. An 11th person needs Team."
+          {seatLadderSummary()} {seatCapLabel(plan)}. A plan can be taken with
+          no extra seats. You currently have {memberCount}{" "}
+          {memberCount === 1 ? "member" : "members"}.
+          {plan === "FREE"
+            ? " On Free, seats 6–10 are $2.50 each, so 10 people on Free is $12.50/mo. An 11th person needs Team."
             : ""}
         </p>
         <div className="flex flex-wrap gap-2">
@@ -383,14 +446,19 @@ export function WorkspaceBillingEditor({
           </label>
         </fieldset>
         <div className="flex flex-wrap gap-2">
-          <button type="button" className="tide-btn-primary text-sm" onClick={apply} disabled={pending}>
+          <button
+            type="button"
+            className="tide-btn-primary text-sm"
+            onClick={apply}
+            disabled={pending || checkoutBlocked || quoting}
+          >
             {plan === "FREE" && seats <= 5 ? "Save" : "Checkout"}
           </button>
-          {quoting ? (
+          {quoting && !checkoutBlocked ? (
             <span className="self-center text-xs text-[#0A3D45]/60">Updating total…</span>
           ) : null}
         </div>
-        {quote ? (
+        {quote && !checkoutBlocked ? (
           <dl className="space-y-1 text-sm text-[#0A3D45]">
             <div className="flex justify-between gap-3">
               <dt>Due today</dt>
@@ -408,12 +476,12 @@ export function WorkspaceBillingEditor({
             </div>
           </dl>
         ) : null}
-        {quote?.deferredNote ? (
+        {quote?.deferredNote && !checkoutBlocked ? (
           <p className="text-sm text-[#0A3D45]/80">{quote.deferredNote}</p>
         ) : null}
-        {quoteError ? (
+        {seatError || quoteError ? (
           <p className="text-sm text-[#E85D4C]" role="alert">
-            {quoteError}
+            {seatError ?? quoteError}
           </p>
         ) : null}
       </section>

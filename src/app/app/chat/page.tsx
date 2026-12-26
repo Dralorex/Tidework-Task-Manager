@@ -16,8 +16,19 @@ import { requireUser } from "@/lib/auth";
 import { prisma } from "@/lib/db";
 import { canManagePeople } from "@/lib/permissions";
 import { parseTaskLinkIds, toTaskOption } from "@/lib/task-links";
+import {
+  filterTasksByFolderView,
+  loadMembershipFolderAccess,
+} from "@/lib/folder-access";
 import { syncSideChatMembers, userCanSeeSideChat } from "@/lib/side-chats";
+import { syncWorkspaceGroupsForUser } from "@/lib/workspace-group-chats";
+import { getWorkspaceEntitlements } from "@/lib/entitlements";
 import { personLabel, type UserLabel } from "@/lib/utils";
+
+export const metadata = {
+  title: "Chat",
+  description: "Direct messages and group chats.",
+};
 
 type Tab = "hub" | "dms" | "groups" | "workspace-groups";
 
@@ -47,6 +58,8 @@ export default async function ChatPage({
   const user = await requireUser();
   const sp = await searchParams;
   const userId = user.id;
+
+  await syncWorkspaceGroupsForUser(userId);
 
   if (sp.group) {
     await syncSideChatMembers(sp.group);
@@ -241,26 +254,53 @@ export default async function ChatPage({
     ...new Set(threadMessages.flatMap((m) => parseTaskLinkIds(m.body))),
   ];
 
-  const tasksForPicker =
-    workspaceIdsForTasks.length > 0
+  const pickerWorkspaceIds = [...new Set(workspaceIdsForTasks)];
+  const pickerMemberships =
+    pickerWorkspaceIds.length === 0
+      ? []
+      : await prisma.membership.findMany({
+          where: { userId, workspaceId: { in: pickerWorkspaceIds } },
+          select: { id: true, workspaceId: true, role: true },
+        });
+  const pickerFolderIds = new Set<string>();
+  await Promise.all(
+    pickerMemberships.map(async (membership) => {
+      const access = await loadMembershipFolderAccess({
+        workspaceId: membership.workspaceId,
+        membershipId: membership.id,
+        membershipRole: membership.role,
+      });
+      for (const folderId of access.accessibleFolderIds) {
+        pickerFolderIds.add(folderId);
+      }
+    }),
+  );
+
+  const tasksForPicker = await filterTasksByFolderView(
+    userId,
+    pickerFolderIds.size > 0
       ? await prisma.task.findMany({
           where: {
-            workspaceId: { in: [...new Set(workspaceIdsForTasks)] },
+            workspaceId: { in: pickerWorkspaceIds },
+            folderId: { in: [...pickerFolderIds] },
             deletedAt: null,
           },
           include: { workspace: { select: { name: true } }, folder: true },
           orderBy: { updatedAt: "desc" },
           take: 80,
         })
-      : [];
+      : [],
+  );
 
-  const linkedTasks =
+  const linkedTasks = await filterTasksByFolderView(
+    userId,
     linkedTaskIds.length > 0
       ? await prisma.task.findMany({
-          where: { id: { in: linkedTaskIds } },
+          where: { id: { in: linkedTaskIds }, deletedAt: null },
           include: { workspace: { select: { name: true } }, folder: true },
         })
-      : [];
+      : [],
+  );
 
   const taskOptions = tasksForPicker.map(toTaskOption);
   const taskMap = Object.fromEntries(
@@ -327,6 +367,14 @@ export default async function ChatPage({
   }
 
   const adminWorkspaceIds = new Set(adminWorkspaces.map((m) => m.workspaceId));
+  const adminEntitlements = new Map(
+    await Promise.all(
+      [...adminWorkspaceIds].map(async (workspaceId) => {
+        const ent = await getWorkspaceEntitlements(workspaceId);
+        return [workspaceId, ent] as const;
+      }),
+    ),
+  );
 
   const allWorkspaceIds = allWorkspaces.map((m) => m.workspaceId);
   const allWorkspaceMemberships =
@@ -355,15 +403,6 @@ export default async function ChatPage({
     membersByWorkspace[wsId].sort((a, b) =>
       a.label.localeCompare(b.label, undefined, { sensitivity: "base" }),
     );
-  }
-
-  // Workspace-group create still uses only Admin+ workspaces' member lists.
-  const adminMembersByWorkspace: Record<
-    string,
-    { id: string; username: string; label: string }[]
-  > = {};
-  for (const wsId of adminWorkspaceIds) {
-    adminMembersByWorkspace[wsId] = membersByWorkspace[wsId] ?? [];
   }
 
   const friendOptions = acceptedFriendships.map((row) => {
@@ -522,11 +561,15 @@ export default async function ChatPage({
           <CreateFriendGroupForm friends={friendOptions} />
 
           <CreateWorkspaceGroupForm
-            workspaces={adminWorkspaces.map((m) => ({
-              id: m.workspaceId,
-              name: m.workspace.name,
-            }))}
-            membersByWorkspace={adminMembersByWorkspace}
+            workspaces={adminWorkspaces.map((m) => {
+              const ent = adminEntitlements.get(m.workspaceId);
+              return {
+                id: m.workspaceId,
+                name: m.workspace.name,
+                groupChatCount: ent?.groupChatCount ?? 0,
+                maxGroupChats: ent?.caps.maxGroupChats ?? null,
+              };
+            })}
           />
         </div>
       </aside>
@@ -673,6 +716,7 @@ export default async function ChatPage({
                           groupId={g.id}
                           isDirect={g.isDirect}
                           canDelete={canDeleteGroup(g)}
+                          canLeave={!(g.workspaceId && !g.isDirect && !g.isSideChat)}
                           isClosed={Boolean(g.closedAt)}
                           listTab={tab}
                         />
@@ -735,7 +779,12 @@ export default async function ChatPage({
                 groupId={active.id}
                 isDirect={active.isDirect}
                 canDelete={canDeleteGroup(active)}
-                canEditMembers={!active.isDirect && canDeleteGroup(active)}
+                canEditMembers={
+                  !active.isDirect &&
+                  canDeleteGroup(active) &&
+                  !(active.workspaceId && !active.isSideChat)
+                }
+                canLeave={!(active.workspaceId && !active.isDirect && !active.isSideChat)}
                 isClosed={Boolean(active.closedAt)}
                 listTab={listKindForGroup(active)}
                 currentMembers={active.members.map((m) => ({

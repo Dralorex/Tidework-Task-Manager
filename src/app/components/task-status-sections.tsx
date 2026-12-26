@@ -142,6 +142,10 @@ export function TaskStatusSections({
   workspaceId,
   userId,
   canEdit,
+  canModerateDiscussion = false,
+  mustSendApproval = true,
+  completeRole = "MEMBER",
+  memberCount = 0,
   isRoot = false,
   folderId = null,
   tasks,
@@ -159,6 +163,10 @@ export function TaskStatusSections({
   workspaceId: string;
   userId: string;
   canEdit: boolean;
+  canModerateDiscussion?: boolean;
+  mustSendApproval?: boolean;
+  completeRole?: import("@/generated/prisma/client").Role;
+  memberCount?: number;
   /** When true (All Tasks), rows show the task’s folder path. */
   isRoot?: boolean;
   /** Limits the Completed menu to this folder and its children. */
@@ -222,6 +230,10 @@ export function TaskStatusSections({
                   workspaceId={workspaceId}
                   userId={userId}
                   canEdit={canEdit}
+                  canModerateDiscussion={canModerateDiscussion}
+                  mustSendApproval={mustSendApproval}
+                  completeRole={completeRole}
+                  memberCount={memberCount}
                   isRoot={isRoot}
                   task={task}
                   publicTagOptions={publicTagOptions}

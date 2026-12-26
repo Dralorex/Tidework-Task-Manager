@@ -88,8 +88,8 @@ export function FolderActions({
       setRenaming(false);
       setOpen(false);
       router.refresh();
-    } else if (result && !result.ok) {
-      alert(result.error);
+    } else {
+      alert(result?.error ?? "Could not rename that folder.");
     }
   }
 
@@ -105,7 +105,7 @@ export function FolderActions({
     if (result?.ok) {
       if (result.resetUrl) router.push(result.resetUrl);
       else router.refresh();
-    } else if (result && !result.ok) alert(result.error);
+    } else alert(result?.error ?? "Could not delete that folder.");
   }
 
   function saveAccess() {
@@ -121,9 +121,18 @@ export function FolderActions({
       fd.set("hideFromUnauthorized", hideUnauthorized ? "1" : "0");
       fd.set("alwaysVisible", alwaysShow ? "1" : "0");
       fd.set("alwaysAccessible", alwaysAccess ? "1" : "0");
-      const result = await setFolderRolesAction(null, fd);
-      if (result && !result.ok) {
-        setError(result.error);
+      let result = await setFolderRolesAction(null, fd);
+      if (!result) {
+        setError("Could not save folder access. Try again.");
+        return;
+      }
+      if (!result.ok && result.needsConfirm) {
+        if (!window.confirm(result.error)) return;
+        fd.set("confirmRestrict", result.confirmKey ?? "");
+        result = await setFolderRolesAction(null, fd);
+      }
+      if (!result || !result.ok) {
+        setError(result?.error ?? "Could not save folder access. Try again.");
         return;
       }
       setOpen(false);
@@ -152,8 +161,8 @@ export function FolderActions({
       fd.set("folderId", folderId);
       fd.set("parentId", moveParentId);
       const result = await moveFolderAction(null, fd);
-      if (result && !result.ok) {
-        setError(result.error);
+      if (!result || !result.ok) {
+        setError(result?.error ?? "Could not move that folder.");
         return;
       }
       close();
@@ -403,9 +412,9 @@ export function FolderActions({
                     onChange={(e) => setAlwaysAccess(e.target.checked)}
                   />
                   <span>
-                    Always accessible
+                    Always viewable
                     <span className="mt-0.5 block text-[11px] font-normal text-[color:var(--tide-deep)]/55">
-                      Anyone can open this folder even when roles are set.
+                      Anyone can view this folder. Create, edit, and claim still need a role.
                     </span>
                   </span>
                 </label>

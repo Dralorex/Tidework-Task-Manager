@@ -3,6 +3,8 @@
 import { useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { reviewTaskAction } from "@/app/actions/tasks";
+import { showAppToast } from "@/app/components/app-toast";
+import { publishTaskLiveUpdate } from "@/lib/task-live-update";
 
 export function SendBackTaskControl({
   workspaceId,
@@ -26,13 +28,25 @@ export function SendBackTaskControl({
       fd.set("taskId", taskId);
       fd.set("decision", "reopen");
       fd.set("reason", reason.trim());
-      const result = await reviewTaskAction(null, fd);
-      if (result && !result.ok) {
-        setError(result.error);
+      try {
+        const result = await reviewTaskAction(null, fd);
+        if (!result || !result.ok) {
+          setError(result?.error ?? "Could not send this task back. Try again.");
+          return;
+        }
+      } catch {
+        setError("Could not send this task back. Try again.");
         return;
       }
       setOpen(false);
       setReason("");
+      publishTaskLiveUpdate({
+        workspaceId,
+        taskId,
+        status: "CLAIMED",
+        lastSendBackReason: reason.trim(),
+      });
+      showAppToast("Sent back.");
       router.refresh();
     });
   }

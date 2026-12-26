@@ -21,7 +21,7 @@ import {
 } from "@/lib/enterprise-workspaces";
 import { requireUser } from "@/lib/auth";
 import { prisma } from "@/lib/db";
-import { canEditContent, canManagePeople, requireMembership } from "@/lib/permissions";
+import { canManagePeople, requireMembership } from "@/lib/permissions";
 import { createSideChat } from "@/lib/side-chats";
 
 export type RemainderResult =
@@ -30,11 +30,16 @@ export type RemainderResult =
 
 async function editor(workspaceId: string) {
   const user = await requireUser();
-  const membership = await requireMembership(workspaceId, user.id);
-  if (!canEditContent(membership.role)) {
-    return { user, membership, error: "Only editors and above can do that." as const };
+  try {
+    const membership = await requireMembership(workspaceId, user.id);
+    return { user, membership, error: null };
+  } catch {
+    return {
+      user,
+      membership: null,
+      error: "Task not found.",
+    };
   }
-  return { user, membership, error: null };
 }
 
 export async function deleteCompletedHistoryAction(
@@ -44,10 +49,12 @@ export async function deleteCompletedHistoryAction(
   const workspaceId = String(formData.get("workspaceId") ?? "");
   const folderId = String(formData.get("folderId") ?? "").trim() || null;
   const gate = await editor(workspaceId);
-  if (gate.error) return { ok: false, error: gate.error };
+  if (gate.error || !gate.membership) return { ok: false, error: gate.error ?? "Task not found." };
   const result = await deleteCompletedHistory({
     workspaceId,
     actorId: gate.user.id,
+    membershipId: gate.membership.id,
+    role: gate.membership.role,
     folderId,
   });
   revalidatePath(`/app/w/${workspaceId}`);
@@ -61,10 +68,12 @@ export async function deleteCompletedTasksAction(
   const workspaceId = String(formData.get("workspaceId") ?? "");
   const folderId = String(formData.get("folderId") ?? "").trim() || null;
   const gate = await editor(workspaceId);
-  if (gate.error) return { ok: false, error: gate.error };
+  if (gate.error || !gate.membership) return { ok: false, error: gate.error ?? "Task not found." };
   const result = await deleteCompletedTasks({
     workspaceId,
     actorId: gate.user.id,
+    membershipId: gate.membership.id,
+    role: gate.membership.role,
     folderId,
   });
   revalidatePath(`/app/w/${workspaceId}`);
@@ -82,25 +91,67 @@ export async function undoBatchAction(
   if (!batch || batch.undoneAt || batch.expiresAt.getTime() <= Date.now()) {
     return { ok: false, error: "That undo is no longer available." };
   }
-  const membership = await requireMembership(batch.workspaceId, user.id);
-  if (!canEditContent(membership.role)) {
-    return { ok: false, error: "Only editors and above can undo this." };
+  let membership;
+  try {
+    membership = await requireMembership(batch.workspaceId, user.id);
+  } catch {
+    return { ok: false, error: "That undo is no longer available." };
   }
-  if (batch.kind === "completed_history") await undoCompletedHistory(batch.payload);
-  else if (batch.kind === "completed_tasks") await undoCompletedTasks(batch.payload);
-  else if (batch.kind === "workspace_nest") await undoWorkspaceNest(batch.payload);
-  else if (batch.kind === "workspace_delete") {
-    if (!canManagePeople(membership.role)) {
-      return { ok: false, error: "Only an owner or admin can undo a workspace delete." };
+  if (
+    !canManagePeople(membership.role) &&
+    batch.actorId !== user.id
+  ) {
+    return { ok: false, error: "That undo is no longer available." };
+  }
+  if (batch.kind === "completed_history" || batch.kind === "completed_tasks") {
+    const { canUndoCompletedBatch } = await import("@/lib/completed-delete");
+    const allowed = await canUndoCompletedBatch({
+      workspaceId: batch.workspaceId,
+      payload: batch.payload,
+      kind: batch.kind,
+      actor: {
+        userId: user.id,
+        membershipId: membership.id,
+        role: membership.role,
+      },
+    });
+    if (!allowed) {
+      return { ok: false, error: "That undo is no longer available." };
     }
-    await undoWorkspaceDelete(batch.payload);
-  } else {
-    return { ok: false, error: "That undo isn’t supported." };
   }
-  await prisma.undoBatch.update({
-    where: { id: batch.id },
+  const claimed = await prisma.undoBatch.updateMany({
+    where: { id: batch.id, undoneAt: null, expiresAt: { gt: new Date() } },
     data: { undoneAt: new Date() },
   });
+  if (claimed.count !== 1) {
+    return { ok: false, error: "That undo is no longer available." };
+  }
+  const freshMembership = await prisma.membership.findUnique({
+    where: { id: membership.id },
+    select: { role: true, userId: true, workspaceId: true },
+  });
+  if (
+    !freshMembership ||
+    freshMembership.userId !== user.id ||
+    freshMembership.workspaceId !== batch.workspaceId
+  ) {
+    return { ok: false, error: "That undo is no longer available." };
+  }
+  try {
+    if (batch.kind === "completed_history") await undoCompletedHistory(batch.payload);
+    else if (batch.kind === "completed_tasks") await undoCompletedTasks(batch.payload);
+    else if (batch.kind === "workspace_nest") await undoWorkspaceNest(batch.payload);
+    else if (batch.kind === "workspace_delete") {
+      if (!canManagePeople(freshMembership.role)) {
+        return { ok: false, error: "That undo is no longer available." };
+      }
+      await undoWorkspaceDelete(batch.payload);
+    } else {
+      return { ok: false, error: "That undo is no longer available." };
+    }
+  } catch {
+    return { ok: false, error: "That undo is no longer available." };
+  }
   revalidatePath(`/app/w/${batch.workspaceId}`);
   revalidatePath("/app");
   return { ok: true, message: `Undid “${batch.label}”.` };

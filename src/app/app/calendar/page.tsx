@@ -5,8 +5,24 @@ import {
 } from "@/app/components/calendar-board";
 import { getCurrentUser } from "@/lib/auth";
 import { prisma } from "@/lib/db";
+import {
+  nextPaymentCalendarDate,
+  paymentCalendarBillingWorkspaceIds,
+} from "@/lib/calendar-payment";
+import {
+  calendarTaskHref,
+  calendarTaskSourceLabel,
+} from "@/lib/calendar-task-display";
+import { loadCalendarTasks } from "@/lib/calendar-tasks";
 import { canEditContent } from "@/lib/permissions";
+import { PLANS, type PlanId } from "@/lib/plans";
+import { resolveUserTimeZone } from "@/lib/user-timezone";
 import { personLabel } from "@/lib/utils";
+
+export const metadata = {
+  title: "Calendar",
+  description: "Due dates, events, and birthdays.",
+};
 
 function birthdayDate(birthday: Date) {
   const now = new Date();
@@ -27,10 +43,19 @@ export default async function CalendarPage({
 }) {
   const user = await getCurrentUser();
   if (!user) redirect("/login");
+  const timeZone = await resolveUserTimeZone(user.timeZone);
 
   const sp = await searchParams;
   const requestedScope = sp.scope === "workspace" ? "workspace" : "personal";
-  const view = sp.view === "list" ? "list" : "month";
+  const view =
+    sp.view === "week" ||
+    sp.view === "day" ||
+    sp.view === "agenda" ||
+    sp.view === "list"
+      ? sp.view === "list"
+        ? "agenda"
+        : sp.view
+      : "month";
 
   const [memberships, filters] = await Promise.all([
     prisma.membership.findMany({
@@ -74,23 +99,18 @@ export default async function CalendarPage({
       ? selectedWorkspaceIds
       : enabledWorkspaceIds;
 
-  const taskEventQuery =
-    scope === "personal" && enabledWorkspaceIds.length > 0
-      ? {
-          userId: user.id,
-          task: { workspaceId: { in: enabledWorkspaceIds } },
-        }
-      : scope === "workspace" && selectedWorkspaceIds.length > 0
-        ? {
-            task: { workspaceId: { in: selectedWorkspaceIds } },
-          }
-        : null;
+  const taskWorkspaceIds =
+    scope === "personal"
+      ? enabledWorkspaceIds
+      : scope === "workspace"
+        ? selectedWorkspaceIds
+        : [];
 
   const [
     personalEvents,
     hiddenPersonalEvents,
     workspaceEvents,
-    taskEvents,
+    calendarTasks,
     birthdayShares,
     birthdays,
   ] = await Promise.all([
@@ -113,21 +133,12 @@ export default async function CalendarPage({
           orderBy: { date: "asc" },
         })
       : [],
-    taskEventQuery
-      ? prisma.calendarEvent.findMany({
-          where: taskEventQuery,
-          include: {
-            task: {
-              include: {
-                workspace: true,
-                folder: true,
-                assignee: true,
-              },
-            },
-          },
-          orderBy: { dueDate: "asc" },
-        })
-      : [],
+    loadCalendarTasks({
+      userId: user.id,
+      memberships,
+      workspaceIds: taskWorkspaceIds,
+      scope,
+    }),
     scope === "personal" && user.showBirthdaysOnCalendar
       ? prisma.birthdayShare.findMany({
           where: { viewerId: user.id, status: "ACTIVE" },
@@ -156,9 +167,12 @@ export default async function CalendarPage({
       title: event.title,
       description: event.description,
       date: event.date.toISOString(),
+      endDate: event.endDate?.toISOString() ?? null,
       allDay: event.allDay,
       startAt: event.startAt?.toISOString() ?? null,
       endAt: event.endAt?.toISOString() ?? null,
+      recurrenceCadence: event.recurrenceCadence,
+      recurrenceUntil: event.recurrenceUntil?.toISOString() ?? null,
       sourceLabel: "Personal event",
       canMove: true,
     };
@@ -178,34 +192,33 @@ export default async function CalendarPage({
         title: event.title,
         description: event.description,
         date: event.date.toISOString(),
+        endDate: event.endDate?.toISOString() ?? null,
         allDay: event.allDay,
         startAt: event.startAt?.toISOString() ?? null,
         endAt: event.endAt?.toISOString() ?? null,
+        recurrenceCadence: event.recurrenceCadence,
+        recurrenceUntil: event.recurrenceUntil?.toISOString() ?? null,
         sourceLabel: `${event.workspace?.name ?? "Workspace"} · added by ${personLabel(event.createdBy)}`,
         canMove: canEditWs,
       };
     }),
-    ...taskEvents.map((event) => {
+    ...calendarTasks.map((task) => {
       const membership = memberships.find(
-        (m) => m.workspaceId === event.task.workspaceId,
+        (m) => m.workspaceId === task.workspaceId,
       );
-      const canEditWs = membership ? canEditContent(membership.role) : false;
-      const isAssignee = event.task.assigneeId === user.id;
       return {
-        id: `task:${event.id}`,
-        recordId: event.id,
+        id: `task:${task.id}`,
+        recordId: task.id,
         kind: "task" as const,
-        title: event.title,
-        description: event.task.description,
-        date: event.dueDate.toISOString(),
+        title: task.name,
+        description: task.description,
+        date: task.dueDate.toISOString(),
         allDay: true,
         startAt: null,
         endAt: null,
-        sourceLabel: event.task.assignee
-          ? `${event.task.workspace.name} · ${event.task.folder.name} · ${personLabel(event.task.assignee)}`
-          : `${event.task.workspace.name} · ${event.task.folder.name}`,
-        href: `/app/w/${event.task.workspaceId}?folder=${event.task.folderId}`,
-        canMove: isAssignee || canEditWs,
+        sourceLabel: calendarTaskSourceLabel(task),
+        href: calendarTaskHref(task),
+        canMove: task.canMove,
       };
     }),
   ];
@@ -245,6 +258,62 @@ export default async function CalendarPage({
     });
   }
   events.push(...birthdayEvents.values());
+
+  const paymentScopeIds =
+    scope === "workspace" && selectedWorkspaceIds.length > 0
+      ? selectedWorkspaceIds
+      : enabledWorkspaceIds;
+  const organizationIds = [
+    ...new Set(
+      memberships
+        .map((membership) => membership.workspace.organizationId)
+        .filter((id): id is string => Boolean(id)),
+    ),
+  ];
+  const organizations =
+    organizationIds.length > 0
+      ? await prisma.organization.findMany({
+          where: { id: { in: organizationIds } },
+          select: { id: true, masterWorkspaceId: true },
+        })
+      : [];
+  const masterByOrg = new Map(
+    organizations.map((organization) => [
+      organization.id,
+      organization.masterWorkspaceId,
+    ]),
+  );
+  const billingWorkspaceIds = paymentCalendarBillingWorkspaceIds({
+    memberships,
+    paymentScopeIds,
+    masterByOrg,
+  });
+  if (billingWorkspaceIds.length > 0) {
+    const billings = await prisma.workspaceBilling.findMany({
+      where: { workspaceId: { in: billingWorkspaceIds } },
+      include: { workspace: { select: { id: true, name: true } } },
+    });
+    for (const billing of billings) {
+      const date = nextPaymentCalendarDate(billing, timeZone);
+      if (!date) continue;
+      const planName = PLANS[billing.plan as PlanId]?.name ?? billing.plan;
+      events.push({
+        id: `payment:${billing.workspaceId}`,
+        recordId: billing.workspaceId,
+        kind: "payment",
+        title: `Next payment · ${billing.workspace.name}`,
+        description: `${planName} renews on this day.`,
+        date: date.toISOString(),
+        allDay: true,
+        startAt: null,
+        endAt: null,
+        sourceLabel: "Workspace billing",
+        href: `/app/w/${billing.workspaceId}/billing`,
+        canMove: false,
+      });
+    }
+  }
+
   events.sort((a, b) => a.date.localeCompare(b.date));
 
   return (
@@ -257,6 +326,7 @@ export default async function CalendarPage({
       selectedWorkspaceId={workspaceId}
       selectedWorkspaceIds={selectedWorkspaceIds}
       showBirthdays={user.showBirthdaysOnCalendar}
+      timeZone={timeZone}
       workspaces={memberships.map((membership) => ({
         id: membership.workspaceId,
         name: membership.workspace.name,

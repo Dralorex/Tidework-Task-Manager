@@ -7,6 +7,11 @@ import { getWorkspaceEntitlements } from "@/lib/entitlements";
 import { topLevelFolderPreview } from "@/lib/enterprise-workspaces";
 import { isOwnerOnlyAction, requireMembership } from "@/lib/permissions";
 
+export const metadata = {
+  title: "Enterprise folders",
+  description: "Split top-level folders into workspaces.",
+};
+
 export default async function EnterpriseSplitPage({
   params,
 }: {

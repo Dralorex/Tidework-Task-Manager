@@ -37,12 +37,16 @@ export function WorkspaceMembersPanel({
   members,
   viewerRole,
   workspaceRoles = [],
+  seatUsage,
+  seatWarning,
 }: {
   workspaceId: string;
   members: WorkspaceMemberRow[];
   /** Current user's role — Admin+ get per-member edit menus. */
   viewerRole: string;
   workspaceRoles?: { id: string; name: string }[];
+  seatUsage?: string;
+  seatWarning?: string | null;
 }) {
   const [open, setOpen] = useState(false);
   const [pendingId, setPendingId] = useState<string | null>(null);
@@ -100,6 +104,14 @@ export function WorkspaceMembersPanel({
           {open ? "▾" : "▸"}
         </span>
       </button>
+      {seatUsage ? (
+        <p className="mt-2 text-xs text-[#0A3D45]/70">{seatUsage}</p>
+      ) : null}
+      {seatWarning ? (
+        <p className="mt-2 rounded-lg bg-[#E85D4C]/12 px-3 py-2 text-xs text-[#9b2f22]">
+          {seatWarning}
+        </p>
+      ) : null}
       {open ? (
         <div className="mt-3 max-h-72 space-y-4 overflow-y-auto">
           {grouped.map((group) => (

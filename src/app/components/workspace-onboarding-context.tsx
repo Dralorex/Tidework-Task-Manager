@@ -19,6 +19,7 @@ import {
   skipToNextSection,
   writeOnboardingPreference,
   writeStoredOnboardingStep,
+  type OnboardingAudience,
   type OnboardingPreference,
   type OnboardingTrack,
   type WorkspaceOnboardingStep,
@@ -38,6 +39,7 @@ type Ctx = {
   blink: (target: string) => boolean;
   canManageRoles: boolean;
   hasRole: boolean;
+  audience: OnboardingAudience;
 };
 
 const OnboardingContext = createContext<Ctx | null>(null);
@@ -51,6 +53,7 @@ export function WorkspaceOnboardingProvider({
   hasRole,
   canManageRoles,
   canEdit,
+  audience = "solo",
   enabled = true,
   children,
 }: {
@@ -62,6 +65,7 @@ export function WorkspaceOnboardingProvider({
   hasRole: boolean;
   canManageRoles: boolean;
   canEdit: boolean;
+  audience?: OnboardingAudience;
   /** Interface pref — when false, no chooser / blinks / prompts. */
   enabled?: boolean;
   children: React.ReactNode;
@@ -175,6 +179,14 @@ export function WorkspaceOnboardingProvider({
 
   const chooseTrack = useCallback(
     (track: OnboardingTrack) => {
+      if (audience === "member") {
+        const next: OnboardingPreference = { status: "completed", track };
+        writeOnboardingPreference(next);
+        setPref(next);
+        dismissSetup(workspaceId);
+        setStep("done");
+        return;
+      }
       const next: OnboardingPreference = { status: track, track };
       writeOnboardingPreference(next);
       setPref(next);
@@ -188,7 +200,7 @@ export function WorkspaceOnboardingProvider({
       }
       setStep("create-folder");
     },
-    [hasFolder, inFolder, canManageRoles, setStep],
+    [audience, hasFolder, inFolder, canManageRoles, setStep, workspaceId],
   );
 
   const decline = useCallback(
@@ -253,10 +265,9 @@ export function WorkspaceOnboardingProvider({
   const needsChooser =
     enabled &&
     ready &&
-    canEdit &&
     pref.status === "unset" &&
-    !hasTask &&
-    (forceShow || !hasFolder || !hasTask);
+    (audience === "member" ||
+      (canEdit && !hasTask && (forceShow || !hasFolder || !hasTask)));
 
   /** Tips that still show after the first task exists (blink off). */
   const postTaskStep = step === "task-menu-info";
@@ -348,6 +359,7 @@ export function WorkspaceOnboardingProvider({
       blink,
       canManageRoles,
       hasRole,
+      audience,
     }),
     [
       active,
@@ -362,6 +374,7 @@ export function WorkspaceOnboardingProvider({
       blink,
       canManageRoles,
       hasRole,
+      audience,
     ],
   );
 
@@ -388,6 +401,7 @@ export function useWorkspaceOnboarding() {
       blink: (_: string) => false,
       canManageRoles: false,
       hasRole: false,
+      audience: "solo" as OnboardingAudience,
     };
   }
   return ctx;

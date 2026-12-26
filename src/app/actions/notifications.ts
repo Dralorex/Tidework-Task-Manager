@@ -4,9 +4,11 @@ import { revalidatePath } from "next/cache";
 import { requireUser } from "@/lib/auth";
 import { pushAlertInboxForUsers } from "@/lib/ably-server";
 import { prisma } from "@/lib/db";
+import { canManageWebPushKeys } from "@/lib/web-push-admin";
 import {
   getWebPushVapidStatus,
   isWebPushConfigured,
+  rotateWebPushVapidConfig,
   saveWebPushVapidConfig,
   sendWebPushToUsers,
 } from "@/lib/web-push-server";
@@ -64,8 +66,9 @@ export async function sendTestWebPushAction(): Promise<TestWebPushResult> {
   if (!vapid.pairValid) {
     return {
       ok: false,
-      error:
-        "VAPID public and private keys don’t match on the server. Every push is rejected (usually HTTP 403). Paste a matching pair under “Repair push keys” below, or fix WEB_PUSH_VAPID_* on Vercel.",
+      error: canManageWebPushKeys(user)
+        ? "VAPID public and private keys don’t match on the server. Every push is rejected (usually HTTP 403). Repair or rotate the keys below."
+        : "Phone notifications are temporarily unavailable. Try again later.",
       subscriptionCount: 0,
     };
   }
@@ -103,7 +106,9 @@ export async function sendTestWebPushAction(): Promise<TestWebPushResult> {
       subscriptionCount: count,
       error:
         result.failed > 0
-          ? `Push provider rejected the send (${result.attempted} device(s)${result.lastError ? `: ${result.lastError}` : ""}). If you see 403, the VAPID keys don’t match — use Repair push keys below.`
+          ? canManageWebPushKeys(user)
+            ? `Push provider rejected the send (${result.attempted} device(s)${result.lastError ? `: ${result.lastError}` : ""}). If you see 403, the VAPID keys don’t match — repair or rotate them below.`
+            : "Phone notifications could not be delivered. Try again later."
           : result.stale > 0
             ? "Saved subscriptions were stale and removed. Tap Re-save on this device, then Send test again."
             : "No active subscriptions to send to. Tap Enable notifications again.",
@@ -124,6 +129,9 @@ export async function saveWebPushVapidAction(
   formData: FormData,
 ): Promise<ActionResult> {
   const user = await requireUser();
+  if (!canManageWebPushKeys(user)) {
+    return { ok: false, error: "Only a site admin can change push keys." };
+  }
   const publicKey = String(formData.get("publicKey") ?? "");
   const privateKey = String(formData.get("privateKey") ?? "");
   const subject = String(formData.get("subject") ?? "").trim();
@@ -137,5 +145,21 @@ export async function saveWebPushVapidAction(
   if (!result.ok) return { ok: false, error: result.error };
 
   revalidatePath("/app/settings");
+  revalidatePath("/app/settings/phone");
   return { ok: true };
+}
+
+/** Generate a fresh VAPID pair. Existing devices must subscribe again. */
+export async function rotateWebPushVapidAction(): Promise<
+  ActionResult & { publicKey?: string }
+> {
+  const user = await requireUser();
+  if (!canManageWebPushKeys(user)) {
+    return { ok: false, error: "Only a site admin can change push keys." };
+  }
+  const result = await rotateWebPushVapidConfig(user.id);
+  if (!result.ok) return { ok: false, error: result.error };
+  revalidatePath("/app/settings");
+  revalidatePath("/app/settings/phone");
+  return { ok: true, publicKey: result.publicKey };
 }

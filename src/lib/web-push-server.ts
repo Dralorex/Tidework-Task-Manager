@@ -312,22 +312,56 @@ export async function saveWebPushVapidConfig(input: {
     };
   }
 
-  await prisma.webPushVapidConfig.upsert({
-    where: { id: "default" },
-    create: {
-      id: "default",
-      publicKey,
-      privateKey,
-      subject,
-      updatedById: input.updatedById ?? null,
-    },
-    update: {
-      publicKey,
-      privateKey,
-      subject,
-      updatedById: input.updatedById ?? null,
-    },
+  const previous = await resolveVapidCreds();
+  const keyChanged = !previous || previous.publicKey !== publicKey;
+  await prisma.$transaction(async (tx) => {
+    await tx.webPushVapidConfig.upsert({
+      where: { id: "default" },
+      create: {
+        id: "default",
+        publicKey,
+        privateKey,
+        subject,
+        updatedById: input.updatedById ?? null,
+      },
+      update: {
+        publicKey,
+        privateKey,
+        subject,
+        updatedById: input.updatedById ?? null,
+      },
+    });
+    // Browser subscriptions are bound to the public key they were created with.
+    if (keyChanged) {
+      await tx.webPushSubscription.deleteMany({});
+    }
   });
   resetWebPushVapidCache();
   return { ok: true };
+}
+
+/**
+ * Replace the current pair with a fresh one and drop saved device
+ * subscriptions so each device re-subscribes with the new public key.
+ * The private key stays on the server.
+ */
+export async function rotateWebPushVapidConfig(updatedById: string): Promise<
+  | { ok: true; publicKey: string; subscriptionsCleared: number }
+  | { ok: false; error: string }
+> {
+  const generated = webpush.generateVAPIDKeys();
+  const current = await resolveVapidCreds();
+  const subscriptionsCleared = await prisma.webPushSubscription.count();
+  const saved = await saveWebPushVapidConfig({
+    publicKey: generated.publicKey,
+    privateKey: generated.privateKey,
+    subject: current?.subject,
+    updatedById,
+  });
+  if (!saved.ok) return saved;
+  return {
+    ok: true,
+    publicKey: generated.publicKey,
+    subscriptionsCleared,
+  };
 }

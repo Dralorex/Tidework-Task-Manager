@@ -1,9 +1,26 @@
-import { addDays, endOfDay, format, startOfDay } from "date-fns";
 import { prisma } from "@/lib/db";
 import { contactFooter, emailPreferencesUrl } from "@/lib/email-templates";
 import { getAppBaseUrl } from "@/lib/mail";
-import { canEditContent } from "@/lib/permissions";
+import {
+  filterTasksByFolderPermission,
+  filterTasksByFolderView,
+  loadMembershipFolderAccess,
+} from "@/lib/folder-access";
+import {
+  capDigestBucket,
+  DIGEST_BUCKET_CAP,
+  DIGEST_MAX_PAGES,
+  DIGEST_PAGE_SIZE,
+  digestBucketsFilled,
+} from "@/lib/digest-bounds";
 import { isArchived } from "@/lib/archive";
+import {
+  addCalendarDays,
+  formatDateOnly,
+  zonedDayKey,
+} from "@/lib/calendar-date";
+import { digestDueBucket } from "@/lib/digest-days";
+import { resolveUserTimeZone } from "@/lib/user-timezone";
 
 export type DigestTaskLine = {
   id: string;
@@ -22,6 +39,12 @@ export type WeeklyDigestPayload = {
   dueSoon: DigestTaskLine[];
   inReview: DigestTaskLine[];
   claimedOpen: DigestTaskLine[];
+  truncated: {
+    overdue: boolean;
+    dueSoon: boolean;
+    inReview: boolean;
+    claimedOpen: boolean;
+  };
 };
 
 function escapeHtml(s: string) {
@@ -46,7 +69,7 @@ function toLine(task: {
     workspaceName: task.workspace.name,
     workspaceId: task.workspace.id,
     folderId: task.folderId,
-    dueLabel: task.dueDate ? format(task.dueDate, "MMM d") : null,
+    dueLabel: task.dueDate ? formatDateOnly(task.dueDate, "short") : null,
     status: task.status,
   };
 }
@@ -58,7 +81,9 @@ export async function buildWeeklyDigest(
   if (!user) return null;
 
   const now = new Date();
-  const weekEnd = endOfDay(addDays(startOfDay(now), 7));
+  const timeZone = await resolveUserTimeZone(user.timeZone);
+  const todayKey = zonedDayKey(now, timeZone);
+  const weekEndKey = addCalendarDays(todayKey, 7);
 
   const memberships = await prisma.membership.findMany({
     where: {
@@ -70,79 +95,128 @@ export async function buildWeeklyDigest(
   if (memberships.length === 0) {
     return {
       username: user.username,
-      weekLabel: `${format(now, "MMM d")} – ${format(weekEnd, "MMM d")}`,
+      weekLabel: `${formatDateOnly(todayKey, "short")} – ${formatDateOnly(weekEndKey, "short")}`,
       overdue: [],
       dueSoon: [],
       inReview: [],
       claimedOpen: [],
+      truncated: {
+        overdue: false,
+        dueSoon: false,
+        inReview: false,
+        claimedOpen: false,
+      },
     };
   }
 
   const workspaceIds = memberships.map((m) => m.workspaceId);
-  const canReviewIds = new Set(
-    memberships.filter((m) => canEditContent(m.role)).map((m) => m.workspaceId),
+  const accessibleFolderIds = new Set<string>();
+  await Promise.all(
+    memberships.map(async (membership) => {
+      const access = await loadMembershipFolderAccess({
+        workspaceId: membership.workspaceId,
+        membershipId: membership.id,
+        membershipRole: membership.role,
+      });
+      for (const folderId of access.accessibleFolderIds) {
+        accessibleFolderIds.add(folderId);
+      }
+    }),
   );
-
-  const myTasks = await prisma.task.findMany({
-    where: {
-      workspaceId: { in: workspaceIds },
-      assigneeId: userId,
-      status: { in: ["OPEN", "CLAIMED", "IN_REVIEW"] },
-      deletedAt: null,
-      folder: { archivedAt: null },
-      workspace: { archivedAt: null },
-    },
-    include: { workspace: true },
-    orderBy: [{ dueDate: "asc" }, { name: "asc" }],
-  });
-
-  const reviewTasks =
-    canReviewIds.size > 0
-      ? await prisma.task.findMany({
-          where: {
-            workspaceId: { in: [...canReviewIds] },
-            status: "IN_REVIEW",
-            deletedAt: null,
-            folder: { archivedAt: null },
-            workspace: { archivedAt: null },
-          },
-          include: { workspace: true },
-          orderBy: [{ dueDate: "asc" }, { name: "asc" }],
-          take: 20,
-        })
-      : [];
 
   const overdue: DigestTaskLine[] = [];
   const dueSoon: DigestTaskLine[] = [];
   const claimedOpen: DigestTaskLine[] = [];
+  const inReview: DigestTaskLine[] = [];
+  const reviewIds = new Set<string>();
+  let skip = 0;
+  let pages = 0;
+  let exhausted = accessibleFolderIds.size === 0;
 
-  for (const task of myTasks) {
-    if (isArchived(task.workspace)) continue;
-    const line = toLine(task);
-    if (task.dueDate && task.dueDate < startOfDay(now)) {
-      overdue.push(line);
-    } else if (task.dueDate && task.dueDate <= weekEnd) {
-      dueSoon.push(line);
-    } else if (task.status === "CLAIMED" || task.status === "OPEN") {
-      claimedOpen.push(line);
+  while (
+    !exhausted &&
+    pages < DIGEST_MAX_PAGES &&
+    !digestBucketsFilled({ overdue, dueSoon, inReview, claimedOpen })
+  ) {
+    const rawPage = await prisma.task.findMany({
+      where: {
+        workspaceId: { in: workspaceIds },
+        folderId: { in: [...accessibleFolderIds] },
+        status: { not: "DONE" },
+        deletedAt: null,
+        folder: { archivedAt: null },
+        workspace: { archivedAt: null },
+      },
+      include: { workspace: true },
+      orderBy: [{ dueDate: "asc" }, { name: "asc" }, { id: "asc" }],
+      skip,
+      take: DIGEST_PAGE_SIZE,
+    });
+    const page = await filterTasksByFolderView(userId, rawPage);
+    pages += 1;
+    skip += DIGEST_PAGE_SIZE;
+    if (rawPage.length < DIGEST_PAGE_SIZE) exhausted = true;
+
+    const reviewTasks = await filterTasksByFolderPermission(
+      userId,
+      page.filter((task) => task.status === "IN_REVIEW"),
+      "review",
+    );
+    for (const task of reviewTasks) {
+      if (reviewIds.has(task.id)) continue;
+      inReview.push(toLine(task));
+      reviewIds.add(task.id);
+    }
+
+    for (const task of page) {
+      if (isArchived(task.workspace)) continue;
+      const line = toLine(task);
+      const mine = task.assigneeId === userId;
+      const bucket = digestDueBucket(
+        task.dueDate,
+        task.status,
+        todayKey,
+        weekEndKey,
+      );
+      if (bucket === "overdue") overdue.push(line);
+      else if (bucket === "dueSoon") dueSoon.push(line);
+      if (mine && (task.status === "CLAIMED" || task.status === "OPEN")) {
+        claimedOpen.push(line);
+      }
+      if (mine && task.status === "IN_REVIEW" && !reviewIds.has(task.id)) {
+        inReview.push(line);
+        reviewIds.add(task.id);
+      }
     }
   }
 
+  const overdueCap = capDigestBucket(overdue, DIGEST_BUCKET_CAP);
+  const dueSoonCap = capDigestBucket(dueSoon, DIGEST_BUCKET_CAP);
+  const inReviewCap = capDigestBucket(inReview, DIGEST_BUCKET_CAP);
+  const claimedCap = capDigestBucket(claimedOpen, DIGEST_BUCKET_CAP);
+  const scanCapped = !exhausted && pages >= DIGEST_MAX_PAGES;
+
   return {
     username: user.username,
-    weekLabel: `${format(now, "MMM d")} – ${format(weekEnd, "MMM d")}`,
-    overdue,
-    dueSoon,
-    inReview: reviewTasks.map(toLine),
-    claimedOpen: claimedOpen.slice(0, 15),
+    weekLabel: `${formatDateOnly(todayKey, "short")} – ${formatDateOnly(weekEndKey, "short")}`,
+    overdue: overdueCap.items,
+    dueSoon: dueSoonCap.items,
+    inReview: inReviewCap.items,
+    claimedOpen: claimedCap.items,
+    truncated: {
+      overdue: overdueCap.truncated || scanCapped,
+      dueSoon: dueSoonCap.truncated || scanCapped,
+      inReview: inReviewCap.truncated || scanCapped,
+      claimedOpen: claimedCap.truncated || scanCapped,
+    },
   };
 }
 
 const DIGEST_BARS = [
   { key: "overdue", label: "Overdue", color: "#E85D4C" },
   { key: "dueSoon", label: "Due soon", color: "#C4A35A" },
-  { key: "inReview", label: "Review", color: "#0A3D45" },
-  { key: "claimedOpen", label: "On your plate", color: "#1F7A8C" },
+  { key: "inReview", label: "Needs review", color: "#0A3D45" },
+  { key: "claimedOpen", label: "Claimed", color: "#1F7A8C" },
 ] as const;
 
 export function digestBarCounts(payload: WeeklyDigestPayload) {
@@ -166,7 +240,12 @@ export function digestBarsHtml(payload: WeeklyDigestPayload) {
     .join("");
 }
 
-function listHtml(title: string, items: DigestTaskLine[], base: string) {
+function listHtml(
+  title: string,
+  items: DigestTaskLine[],
+  base: string,
+  truncated = false,
+) {
   if (items.length === 0) return "";
   const rows = items
     .map((t) => {
@@ -178,10 +257,18 @@ function listHtml(title: string, items: DigestTaskLine[], base: string) {
       </li>`;
     })
     .join("");
-  return `<h2 style="margin:20px 0 8px;font-size:16px;color:#0A3D45;">${title}</h2><ul style="margin:0;padding-left:18px;">${rows}</ul>`;
+  const notice = truncated
+    ? `<p style="margin:0 0 8px;font-size:13px;color:rgba(10,61,69,0.7);">Showing first ${items.length}.</p>`
+    : "";
+  return `<h2 style="margin:20px 0 8px;font-size:16px;color:#0A3D45;">${title}</h2>${notice}<ul style="margin:0;padding-left:18px;">${rows}</ul>`;
 }
 
-function listText(title: string, items: DigestTaskLine[], base: string) {
+function listText(
+  title: string,
+  items: DigestTaskLine[],
+  base: string,
+  truncated = false,
+) {
   if (items.length === 0) return "";
   const rows = items
     .map((t) => {
@@ -190,7 +277,8 @@ function listText(title: string, items: DigestTaskLine[], base: string) {
       return `- ${t.name} · ${t.workspaceName}${due}\n  ${href}`;
     })
     .join("\n");
-  return `\n${title}\n${rows}\n`;
+  const notice = truncated ? `Showing first ${items.length}.\n` : "";
+  return `\n${title}\n${notice}${rows}\n`;
 }
 
 export function weeklyDigestEmail(payload: WeeklyDigestPayload) {
@@ -211,10 +299,10 @@ export function weeklyDigestEmail(payload: WeeklyDigestPayload) {
         (<strong>${escapeHtml(payload.weekLabel)}</strong>):
       </p>
       ${digestBarsHtml(payload)}
-      ${listHtml("Overdue", payload.overdue, base)}
-      ${listHtml("Due in the next 7 days", payload.dueSoon, base)}
-      ${listHtml("Needs review", payload.inReview, base)}
-      ${listHtml("Still on your plate", payload.claimedOpen, base)}
+      ${listHtml("Overdue", payload.overdue, base, payload.truncated.overdue)}
+      ${listHtml("Due in the next 7 days", payload.dueSoon, base, payload.truncated.dueSoon)}
+      ${listHtml("Needs review", payload.inReview, base, payload.truncated.inReview)}
+      ${listHtml("Still on your plate", payload.claimedOpen, base, payload.truncated.claimedOpen)}
       <p style="margin:20px 0 0;">
         <a href="${base}/app" style="display:inline-block;background:#0A3D45;color:#E8F7F6;text-decoration:none;padding:10px 16px;border-radius:999px;font-size:14px;font-weight:600;">
           Open Rowgon
@@ -224,10 +312,10 @@ export function weeklyDigestEmail(payload: WeeklyDigestPayload) {
   const bodyText = empty
     ? `Hi @${payload.username} — nothing urgent for ${payload.weekLabel}.\n${base}/app\n`
     : `Hi @${payload.username} — Rowgon week (${payload.weekLabel})\n` +
-      listText("Overdue", payload.overdue, base) +
-      listText("Due in the next 7 days", payload.dueSoon, base) +
-      listText("Needs review", payload.inReview, base) +
-      listText("Still on your plate", payload.claimedOpen, base) +
+      listText("Overdue", payload.overdue, base, payload.truncated.overdue) +
+      listText("Due in the next 7 days", payload.dueSoon, base, payload.truncated.dueSoon) +
+      listText("Needs review", payload.inReview, base, payload.truncated.inReview) +
+      listText("Still on your plate", payload.claimedOpen, base, payload.truncated.claimedOpen) +
       `\nOpen: ${base}/app\n`;
 
   const footer = contactFooter(emailPreferencesUrl());
