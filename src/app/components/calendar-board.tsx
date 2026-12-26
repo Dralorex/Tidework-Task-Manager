@@ -844,7 +844,9 @@ export function CalendarBoard({
   );
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [focusedDate, setFocusedDate] = useState<string | null>(null);
-  const [month, setMonth] = useState(() => startOfMonth(new Date()));
+  const [month, setMonth] = useState(() =>
+    startOfMonth(new Date(`${zonedDayKey(new Date(), timeZone)}T12:00:00`)),
+  );
   const [localEvents, setLocalEvents] = useState(events);
   const [dragOverDay, setDragOverDay] = useState<string | null>(null);
   const [dragError, setDragError] = useState<string | null>(null);

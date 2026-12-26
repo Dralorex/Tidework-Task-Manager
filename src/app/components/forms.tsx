@@ -104,6 +104,7 @@ export function InlineActionForm({
     const form = event.currentTarget;
     const formData = new FormData(form);
     setPending(true);
+    let redirecting = false;
     try {
       let result = await action(null, formData);
       if (result && !result.ok && result.needsConfirm) {
@@ -122,11 +123,14 @@ export function InlineActionForm({
       onSuccess?.();
       router.refresh();
     } catch (error) {
-      if (isNextRedirectError(error)) throw error;
+      if (isNextRedirectError(error)) {
+        redirecting = true;
+        throw error;
+      }
       const message = "Something went wrong. Try again.";
       setState({ ok: false, error: message });
     } finally {
-      setPending(false);
+      if (!redirecting) setPending(false);
     }
   }
 

@@ -28,9 +28,14 @@ export function SendBackTaskControl({
       fd.set("taskId", taskId);
       fd.set("decision", "reopen");
       fd.set("reason", reason.trim());
-      const result = await reviewTaskAction(null, fd);
-      if (result && !result.ok) {
-        setError(result.error);
+      try {
+        const result = await reviewTaskAction(null, fd);
+        if (result && !result.ok) {
+          setError(result.error);
+          return;
+        }
+      } catch {
+        setError("Could not send this task back. Try again.");
         return;
       }
       setOpen(false);

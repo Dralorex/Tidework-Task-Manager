@@ -9,7 +9,6 @@ import {
   redeemPlanCodeAction,
   saveBillingLocationAction,
 } from "@/app/actions/billing";
-import { showAppToast } from "@/app/components/app-toast";
 import { PageInfoTip } from "@/app/components/page-info-tip";
 import {
   checkoutQuoteError,
@@ -132,7 +131,11 @@ export function WorkspaceBillingEditor({
       fd.set("workspaceId", workspaceId);
       fd.set("country", country);
       fd.set("region", locRegion.trim());
-      void saveBillingLocationAction(null, fd);
+      void saveBillingLocationAction(null, fd).then((result) => {
+        if (result && !result.ok) setError(result.error);
+      }).catch(() => {
+        setError("Could not save the billing location. Try again.");
+      });
     }, 600);
     return () => window.clearTimeout(timer);
   }, [workspaceId, locCountry, locRegion]);
@@ -172,6 +175,9 @@ export function WorkspaceBillingEditor({
 
   function apply() {
     setError(null);
+    setNote(null);
+    setCodeError(null);
+    setCodeJustApplied(false);
     startTransition(async () => {
       const fd = new FormData();
       fd.set("workspaceId", workspaceId);
@@ -199,7 +205,6 @@ export function WorkspaceBillingEditor({
       }
       const message = result.message ?? "Updated.";
       setNote(message);
-      showAppToast(message);
       router.refresh();
     });
   }
@@ -208,20 +213,25 @@ export function WorkspaceBillingEditor({
 
   function redeem() {
     setCodeError(null);
+    setCodeJustApplied(false);
+    setError(null);
+    setNote(null);
     startTransition(async () => {
       const fd = new FormData();
       fd.set("workspaceId", workspaceId);
       fd.set("code", code);
-      const result = await redeemPlanCodeAction(null, fd);
-      if (!result.ok) {
-        setCodeError(result.error);
-        showAppToast(result.error, "error");
-        return;
+      try {
+        const result = await redeemPlanCodeAction(null, fd);
+        if (!result.ok) {
+          setCodeError(result.error);
+          return;
+        }
+        setCode("");
+        setCodeJustApplied(true);
+        router.refresh();
+      } catch {
+        setCodeError("Could not redeem that code. Try again.");
       }
-      setCode("");
-      setCodeJustApplied(true);
-      showAppToast("Code applied.");
-      router.refresh();
     });
   }
 
