@@ -68,8 +68,7 @@ test.describe("approval dirty set", () => {
       await boxB.check();
       await pageB.getByRole("button", { name: "Save approval rules" }).click();
       await expect(pageB.getByText("Saved.")).toBeVisible();
-      await pageA.getByRole("button", { name: "Save approval rules" }).click();
-      await expect(pageA.getByText("Saved.")).toBeVisible();
+      await expect(pageA.getByRole("button", { name: "Save approval rules" })).toBeDisabled();
 
       const afterToggleBack = runTsx("e2e/fixtures/read-approval-flag.ts", [
         fixture.workspaceId,
@@ -143,8 +142,6 @@ test.describe("approval dirty set", () => {
         fixture.memberBId,
         "rejoin",
       ]);
-      await pageA.reload();
-      await openApproval(pageA, fixture.workspaceId);
       await pageA.getByRole("button", { name: "Save approval rules" }).click();
       await expect(pageA.getByText("Saved.")).toBeVisible();
       expect(

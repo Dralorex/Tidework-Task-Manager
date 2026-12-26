@@ -1011,6 +1011,9 @@ describe(
           alwaysAccessible: "1",
           hideFromUnauthorized: "1",
           roles: role.name,
+          grantClaim: "1",
+          grantReview: "1",
+          grantAdmin: "1",
         }),
       );
       assert.equal(created.ok, true, created.ok ? "" : created.error);
@@ -1022,6 +1025,8 @@ describe(
       assert.equal(folder.requiredRoles[0]?.roleId, outsiderRoleId);
       assert.equal(folder.requiredRoles[0]?.canView, true);
       assert.equal(folder.requiredRoles[0]?.canClaim, true);
+      assert.equal(folder.requiredRoles[0]?.canReview, true);
+      assert.equal(folder.requiredRoles[0]?.canAdmin, true);
     });
   },
 );

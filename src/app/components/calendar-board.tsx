@@ -215,6 +215,7 @@ function EventForm({
     event?.recurrenceUntil ? dateOnlyKey(event.recurrenceUntil) : "",
   );
   const [pending, setPending] = useState(false);
+  const submitLock = useRef(false);
   const [state, setState] = useState<ActionResult | null>(null);
   const overnight =
     !allDay &&
@@ -223,7 +224,8 @@ function EventForm({
 
   async function onSubmit(formEvent: React.FormEvent<HTMLFormElement>) {
     formEvent.preventDefault();
-    if (pending) return;
+    if (submitLock.current || pending) return;
+    submitLock.current = true;
     const formData = new FormData(formEvent.currentTarget);
     if (editsWholeSeries) {
       if (
@@ -231,6 +233,7 @@ function EventForm({
           "This edits the whole series. Save changes to every occurrence?",
         )
       ) {
+        submitLock.current = false;
         return;
       }
     }
@@ -256,6 +259,7 @@ function EventForm({
       if (isNextRedirectError(error)) throw error;
       setState({ ok: false, error: "Something went wrong. Try again." });
     } finally {
+      submitLock.current = false;
       setPending(false);
     }
   }

@@ -664,6 +664,7 @@ export function WorkspaceTaskRow({
   const [expanded, setExpanded] = useState(autoOpen);
   const [checklistError, setChecklistError] = useState<string | null>(null);
   const [checklistPending, startChecklistTransition] = useTransition();
+  const checklistLock = useRef(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [detail, setDetail] = useState<{
     checklistItems: WorkspaceTaskData["checklistItems"];
@@ -768,8 +769,11 @@ export function WorkspaceTaskRow({
     const form = e.currentTarget;
     const label = String(new FormData(form).get("label") ?? "").trim();
     if (!label) return;
+    if (checklistLock.current) return;
+    checklistLock.current = true;
     setChecklistError(null);
     startChecklistTransition(async () => {
+      try {
       const fd = new FormData();
       fd.set("workspaceId", workspaceId);
       fd.set("taskId", task.id);
@@ -800,6 +804,9 @@ export function WorkspaceTaskRow({
       }));
       showAppToast("Checklist item added.");
       reloadChecklist();
+      } finally {
+        checklistLock.current = false;
+      }
     });
   }
 

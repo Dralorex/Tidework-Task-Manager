@@ -13,6 +13,10 @@ type Fixture = {
   workspaceId: string;
   hiddenFolderId: string;
   hiddenFolderName: string;
+  hiddenRoleId: string;
+  hiddenRoleName: string;
+  legacyTitle: string;
+  legacyBody: string;
   openFolderId: string;
 };
 
@@ -77,6 +81,8 @@ test.describe("hidden folder payload", () => {
       const memberHtml = (await memberResponse?.text()) ?? "";
       expect(memberHtml).not.toContain(fixture.hiddenFolderName);
       expect(memberHtml).not.toContain(fixture.hiddenFolderId);
+      expect(memberHtml).not.toContain(fixture.hiddenRoleName);
+      expect(memberHtml).not.toContain(fixture.hiddenRoleId);
       await expect(memberPage.getByText(fixture.hiddenFolderName)).toHaveCount(0);
 
       await memberPage.goto(`/app/w/${fixture.workspaceId}/completed/delete`);
@@ -90,12 +96,50 @@ test.describe("hidden folder payload", () => {
       await expect(ownerPage.getByText(fixture.hiddenFolderName)).toBeVisible();
 
       await ownerPage.goto(`/app/w/${fixture.workspaceId}/completed/delete`);
-      await expect(ownerPage.getByText(/2 completed tasks/)).toBeVisible();
+      await expect(ownerPage.getByRole("main").getByText(/2 completed tasks/).first()).toBeVisible();
 
       const editorPage = await editorContext.newPage();
+      const editorHome = await editorPage.goto(`/app/w/${fixture.workspaceId}`);
+      const editorHtml = (await editorHome?.text()) ?? "";
+      expect(editorHtml).not.toContain(fixture.hiddenFolderName);
+      expect(editorHtml).not.toContain(fixture.hiddenFolderId);
+      expect(editorHtml).not.toContain(fixture.hiddenRoleName);
+      expect(editorHtml).not.toContain(fixture.hiddenRoleId);
       await editorPage.goto(`/app/w/${fixture.workspaceId}/completed/delete`);
-      await expect(editorPage.getByText(/1 completed tasks/)).toBeVisible();
+      await expect(editorPage.getByRole("main").getByText(/1 completed tasks/).first()).toBeVisible();
       await expect(editorPage.getByText(fixture.hiddenFolderName)).toHaveCount(0);
+      const hiddenVisit = await editorPage.goto(
+        `/app/w/${fixture.workspaceId}?folder=${fixture.hiddenFolderId}`,
+      );
+      const hiddenUrl = editorPage.url();
+      const hiddenBody = (await hiddenVisit?.text()) ?? "";
+      const missingVisit = await editorPage.goto(
+        `/app/w/${fixture.workspaceId}?folder=missing-folder-id`,
+      );
+      const missingUrl = editorPage.url();
+      const missingBody = (await missingVisit?.text()) ?? "";
+      expect(hiddenVisit?.status()).toBe(missingVisit?.status());
+      expect(hiddenUrl.replace(fixture.hiddenFolderId, "FOLDER")).toBe(
+        missingUrl.replace("missing-folder-id", "FOLDER"),
+      );
+      expect(hiddenBody).not.toContain(fixture.hiddenFolderName);
+      expect(hiddenBody).not.toContain(fixture.hiddenRoleName);
+      expect(hiddenBody).not.toContain(fixture.hiddenRoleId);
+      expect(missingBody).not.toContain(fixture.hiddenFolderName);
+      expect(missingBody).not.toContain(fixture.hiddenRoleName);
+      expect(hiddenBody.includes("not found") || hiddenBody.includes("Not Found")).toBe(
+        missingBody.includes("not found") || missingBody.includes("Not Found"),
+      );
+      await editorPage.goto("/app/notifications");
+      await expect(editorPage.getByText("Task update").first()).toBeVisible();
+      await expect(
+        editorPage.getByText("This task is no longer available.").first(),
+      ).toBeVisible();
+      const notesHtml = await editorPage.content();
+      expect(notesHtml).not.toContain(fixture.legacyTitle);
+      expect(notesHtml).not.toContain(fixture.legacyBody);
+      await expect(editorPage.getByText(fixture.legacyTitle)).toHaveCount(0);
+      await expect(editorPage.getByText(fixture.legacyBody)).toHaveCount(0);
     } finally {
       await memberContext.close();
       await ownerContext.close();

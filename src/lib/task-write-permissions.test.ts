@@ -1334,7 +1334,28 @@ describe("task create/edit permission matrix", { skip: skipDb ? "Needs a local o
       membershipId: owner.membershipId,
       role: owner.role,
     });
-    assert.equal(editorCount < ownerCount, true);
+    const editorHiddenCount = await countCompletedInScope(
+      workspaceId,
+      hiddenFolderId,
+      {
+        userId: editorClaim.userId,
+        membershipId: editorClaim.membershipId,
+        role: editorClaim.role,
+      },
+    );
+    const editorOpenCount = await countCompletedInScope(
+      workspaceId,
+      openFolderId,
+      {
+        userId: editorClaim.userId,
+        membershipId: editorClaim.membershipId,
+        role: editorClaim.role,
+      },
+    );
+    assert.equal(editorHiddenCount, 0);
+    assert.equal(editorOpenCount, 1);
+    assert.equal(editorCount, editorOpenCount);
+    assert.equal(ownerCount >= editorCount + 1, true);
     const editorDelete = await deleteCompletedTasks({
       workspaceId,
       actorId: editorClaim.userId,
@@ -1353,5 +1374,164 @@ describe("task create/edit permission matrix", { skip: skipDb ? "Needs a local o
       role: owner.role,
     });
     assert.equal(ownerDelete.ok, true, ownerDelete.ok ? "" : ownerDelete.error);
+
+    const adminRole = await prisma.workspaceRole.findFirstOrThrow({
+      where: { workspaceId, name: `${stamp}-admin` },
+    });
+    const viewRole = await prisma.workspaceRole.findFirstOrThrow({
+      where: { workspaceId, name: `${stamp}-view` },
+    });
+    const memberAdmin = await makeMember(
+      (await makeUser("member-admin-del")).id,
+      "MEMBER",
+      adminRole.id,
+    );
+    const editorView = await makeMember(
+      (await makeUser("editor-view-del")).id,
+      "EDITOR",
+      viewRole.id,
+    );
+    const scoped = await prisma.folder.create({
+      data: {
+        workspaceId,
+        name: `${stamp}-delete-scope`,
+        hideFromUnauthorized: true,
+        requiredRoles: {
+          create: [
+            {
+              roleId: adminRole.id,
+              canView: true,
+              canClaim: true,
+              canReview: false,
+              canAdmin: true,
+            },
+            {
+              roleId: viewRole.id,
+              canView: true,
+              canClaim: false,
+              canReview: false,
+              canAdmin: false,
+            },
+          ],
+        },
+      },
+    });
+    await prisma.task.create({
+      data: {
+        workspaceId,
+        folderId: scoped.id,
+        name: `${stamp}-scoped-done`,
+        createdById: owner.userId,
+        status: "DONE",
+        completedAt: new Date(),
+      },
+    });
+    const memberAdminCount = await countCompletedInScope(workspaceId, scoped.id, {
+      userId: memberAdmin.userId,
+      membershipId: memberAdmin.membershipId,
+      role: memberAdmin.role,
+    });
+    const editorViewCount = await countCompletedInScope(workspaceId, scoped.id, {
+      userId: editorView.userId,
+      membershipId: editorView.membershipId,
+      role: editorView.role,
+    });
+    assert.equal(memberAdminCount, 1);
+    assert.equal(editorViewCount, 0);
+    const memberAdminDelete = await deleteCompletedTasks({
+      workspaceId,
+      folderId: scoped.id,
+      actorId: memberAdmin.userId,
+      membershipId: memberAdmin.membershipId,
+      role: memberAdmin.role,
+    });
+    assert.equal(
+      memberAdminDelete.ok,
+      true,
+      memberAdminDelete.ok ? "" : memberAdminDelete.error,
+    );
+    const scopedGone = await prisma.task.findFirst({
+      where: { workspaceId, name: `${stamp}-scoped-done`, deletedAt: null },
+    });
+    assert.equal(scopedGone, null);
+  });
+
+  it("alwaysAccessible hide-off with no grants rejects non-holders and lets grant holders act", async () => {
+    const folder = await prisma.folder.create({
+      data: {
+        workspaceId,
+        name: `${stamp}-always-open-nogrant`,
+        hideFromUnauthorized: false,
+        alwaysAccessible: true,
+      },
+    });
+    const task = await prisma.task.create({
+      data: {
+        workspaceId,
+        folderId: folder.id,
+        name: `${stamp}-always-open-task`,
+        createdById: owner.userId,
+      },
+    });
+    asActor(alwaysAccessMember);
+    const created = await createTaskAction(
+      null,
+      form({
+        workspaceId,
+        folderId: folder.id,
+        name: `${stamp}-always-open-create`,
+      }),
+    );
+    assert.equal(created.ok, false);
+    const edited = await updateTaskAction(
+      null,
+      form({
+        workspaceId,
+        taskId: task.id,
+        name: "no-grant-edit",
+        description: "",
+        priority: "MEDIUM",
+      }),
+    );
+    assert.equal(edited.ok, false);
+    const claimed = await claimTaskAction(
+      null,
+      form({ workspaceId, taskId: task.id }),
+    );
+    assert.equal(claimed.ok, false);
+    const posted = await postTaskCommentAction(
+      null,
+      form({ taskId: task.id, body: "no grant comment" }),
+    );
+    assert.equal(posted.ok, false);
+
+    const claimRole = await prisma.workspaceRole.findFirstOrThrow({
+      where: { workspaceId, name: `${stamp}-claim` },
+    });
+    await prisma.folderRole.create({
+      data: {
+        folderId: folder.id,
+        roleId: claimRole.id,
+        canView: true,
+        canClaim: true,
+        canReview: true,
+        canAdmin: true,
+      },
+    });
+    asActor(memberClaim);
+    const grantedCreate = await createTaskAction(
+      null,
+      form({
+        workspaceId,
+        folderId: folder.id,
+        name: `${stamp}-always-open-granted`,
+      }),
+    );
+    assert.equal(grantedCreate.ok, true, grantedCreate.ok ? "" : grantedCreate.error);
+    const grantedClaim = await claimTaskAction(
+      null,
+      form({ workspaceId, taskId: task.id }),
+    );
+    assert.equal(grantedClaim.ok, true, grantedClaim.ok ? "" : grantedClaim.error);
   });
 });

@@ -433,8 +433,10 @@ export async function moveCalendarItemAction(
   // task — recordId is the task id
   const task = await prisma.task.findFirst({
     where: { id: recordId, deletedAt: null },
+    include: { folder: { select: { updatedAt: true } } },
   });
   if (!task) return { ok: false, error: "Task event not found." };
+  const folderStamp = task.folder;
 
   const membership = await prisma.membership.findUnique({
     where: {
@@ -492,10 +494,20 @@ export async function moveCalendarItemAction(
   });
   if (claimedMove) return { ok: false, error: claimedMove };
 
-  await prisma.task.update({
-    where: { id: task.id },
+  const moved = await prisma.task.updateMany({
+    where: {
+      id: task.id,
+      status: task.status,
+      assigneeId: task.assigneeId,
+      folderId: task.folderId,
+      deletedAt: null,
+      ...(folderStamp ? { folder: { updatedAt: folderStamp.updatedAt } } : {}),
+    },
     data: { dueDate: date },
   });
+  if (moved.count !== 1) {
+    return { ok: false, error: "This task changed. Reload and try again." };
+  }
   revalidatePath("/app/calendar");
   revalidatePath(`/app/w/${task.workspaceId}`);
   return { ok: true };

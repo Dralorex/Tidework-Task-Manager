@@ -610,31 +610,68 @@ async function writeFolderGrantPlan(opts: {
     alwaysVisible?: boolean;
     alwaysAccessible?: boolean;
   };
+  mergeRole?: { roleId: string; next: FolderGrantFlags; roleIds: string[] };
 }) {
-  const plan = planFolderGrantWrite({
-    grants: opts.grants,
-    allOpen: opts.allOpen,
-  });
-  await prisma.$transaction([
-    prisma.folderRole.deleteMany({ where: { folderId: opts.folderId } }),
-    ...(plan.grants.length > 0
-      ? [
-          prisma.folderRole.createMany({
-            data: plan.grants.map((grant) => ({
-              folderId: opts.folderId,
-              ...grant,
-            })),
-          }),
-        ]
-      : []),
-    prisma.folder.update({
+  await prisma.$transaction(async (tx) => {
+    await tx.$executeRaw`SELECT id FROM "Folder" WHERE id = ${opts.folderId} FOR UPDATE`;
+    let grants = opts.grants;
+    let allOpen = opts.allOpen;
+    if (opts.mergeRole) {
+      const current = await tx.folderRole.findMany({
+        where: { folderId: opts.folderId },
+      });
+      const existingGrants = new Map(
+        current.map((row) => [
+          row.roleId,
+          {
+            canView: row.canView,
+            canClaim: row.canClaim,
+            canReview: row.canReview,
+            canAdmin: row.canAdmin,
+          },
+        ]),
+      );
+      const folder = await tx.folder.findUniqueOrThrow({
+        where: { id: opts.folderId },
+      });
+      const folderOpen =
+        !folder.alwaysAccessible &&
+        folderIsOpen({
+          grants: current,
+          requiredRoleIds: current.filter((row) => row.canView).map((row) => row.roleId),
+          hideFromUnauthorized: folder.hideFromUnauthorized,
+        });
+      const planned = planMatrixGrantChange({
+        roleIds: opts.mergeRole.roleIds,
+        existingGrants,
+        folderOpen,
+        roleId: opts.mergeRole.roleId,
+        next: opts.mergeRole.next,
+      });
+      grants = planned.grants;
+      allOpen = planned.allOpen;
+    }
+    const plan = planFolderGrantWrite({
+      grants,
+      allOpen,
+    });
+    await tx.folderRole.deleteMany({ where: { folderId: opts.folderId } });
+    if (plan.grants.length > 0) {
+      await tx.folderRole.createMany({
+        data: plan.grants.map((grant) => ({
+          folderId: opts.folderId,
+          ...grant,
+        })),
+      });
+    }
+    await tx.folder.update({
       where: { id: opts.folderId },
       data: {
         hideFromUnauthorized: plan.hideFromUnauthorized,
         ...opts.extraFolderData,
       },
-    }),
-  ]);
+    });
+  });
   const { cascadeFolderRestrictions } = await import("@/lib/folder-access");
   await cascadeFolderRestrictions(opts.workspaceId, opts.folderId);
   const { syncWorkspaceSideChats } = await import("@/lib/side-chats");
@@ -779,6 +816,11 @@ export async function setFolderRolePermissionsAction(
     grants: planned.grants,
     allOpen: planned.allOpen,
     extraFolderData: undefined,
+    mergeRole: {
+      roleId,
+      next,
+      roleIds: roles.map((workspaceRole) => workspaceRole.id),
+    },
   });
   return { ok: true };
 }

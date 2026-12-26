@@ -3,9 +3,15 @@
 import { useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { updateApprovalRequiredAction } from "@/app/actions/workspaces";
+import {
+  absorbServerMembers,
+  dirtyAgainst as dirtyAgainstMembers,
+  selectedFromMembers,
+} from "@/lib/approval-dirty";
 
 type ApprovalMember = {
   userId: string;
+  membershipId: string;
   label: string;
   role: string;
   mustSendApproval: boolean;
@@ -18,12 +24,6 @@ const ROLE_LABEL: Record<string, string> = {
   MEMBER: "Member",
 };
 
-function selectedFromMembers(members: ApprovalMember[]) {
-  return new Set(
-    members.filter((member) => member.mustSendApproval).map((member) => member.userId),
-  );
-}
-
 export function ApprovalRequiredSettings({
   workspaceId,
   members,
@@ -33,40 +33,40 @@ export function ApprovalRequiredSettings({
 }) {
   const router = useRouter();
   const membersKey = members
-    .map((member) => `${member.userId}:${member.mustSendApproval ? "1" : "0"}`)
+    .map(
+      (member) =>
+        `${member.userId}:${member.membershipId}:${member.mustSendApproval ? "1" : "0"}`,
+    )
     .join("|");
   const [selected, setSelected] = useState(() => selectedFromMembers(members));
   const [serverSelected, setServerSelected] = useState(() =>
     selectedFromMembers(members),
   );
   const [syncedKey, setSyncedKey] = useState(membersKey);
+  const [syncedMembers, setSyncedMembers] = useState(members);
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
   const [pending, startTransition] = useTransition();
 
   function dirtyAgainst(current: Set<string>, baseline: Set<string>) {
-    const next = new Set<string>();
-    const ids = new Set([...current, ...baseline, ...members.map((member) => member.userId)]);
-    for (const userId of ids) {
-      if (current.has(userId) !== baseline.has(userId)) next.add(userId);
-    }
-    return next;
+    return dirtyAgainstMembers(
+      current,
+      baseline,
+      members.map((member) => member.userId),
+    );
   }
 
   if (membersKey !== syncedKey) {
-    const nextServer = selectedFromMembers(members);
-    setSyncedKey(membersKey);
-    setServerSelected(nextServer);
-    setSelected((current) => {
-      const next = new Set(nextServer);
-      const previousDirty = dirtyAgainst(current, serverSelected);
-      for (const userId of previousDirty) {
-        if (!members.some((member) => member.userId === userId)) continue;
-        if (current.has(userId)) next.add(userId);
-        else next.delete(userId);
-      }
-      return next;
+    const absorbed = absorbServerMembers({
+      current: selected,
+      previousBaseline: serverSelected,
+      members,
+      previousMembers: syncedMembers,
     });
+    setSyncedKey(membersKey);
+    setSyncedMembers(members);
+    setServerSelected(absorbed.nextServer);
+    setSelected(absorbed.nextSelected);
   }
 
   const dirty = dirtyAgainst(selected, serverSelected);
@@ -86,9 +86,17 @@ export function ApprovalRequiredSettings({
     setSaved(false);
     startTransition(async () => {
       const changed = dirtyAgainst(selected, serverSelected);
+      if (changed.size === 0) {
+        setSaved(true);
+        return;
+      }
       const fd = new FormData();
       fd.set("workspaceId", workspaceId);
-      for (const userId of changed) fd.append("memberId", userId);
+      for (const userId of changed) {
+        fd.append("memberId", userId);
+        const member = members.find((row) => row.userId === userId);
+        if (member) fd.append("membershipId", member.membershipId);
+      }
       for (const userId of changed) {
         if (selected.has(userId)) fd.append("mustSendApproval", userId);
       }
@@ -145,7 +153,7 @@ export function ApprovalRequiredSettings({
       <button
         type="button"
         className="tide-btn-primary text-sm"
-        disabled={pending}
+        disabled={pending || dirty.size === 0}
         onClick={save}
       >
         {pending ? "Saving…" : "Save approval rules"}

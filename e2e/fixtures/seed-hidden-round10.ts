@@ -67,11 +67,24 @@ async function main() {
       },
     });
     const hiddenName = `SecretVault${nanoid(4)}`;
+    const hiddenRoleName = `SecretRole${nanoid(4)}`;
+    const hiddenRole = await prisma.workspaceRole.create({
+      data: { workspaceId: workspace.id, name: hiddenRoleName },
+    });
     const hidden = await prisma.folder.create({
       data: {
         workspaceId: workspace.id,
         name: hiddenName,
         hideFromUnauthorized: true,
+        requiredRoles: {
+          create: {
+            roleId: hiddenRole.id,
+            canView: true,
+            canClaim: true,
+            canReview: false,
+            canAdmin: false,
+          },
+        },
       },
     });
     const open = await prisma.folder.create({
@@ -95,6 +108,20 @@ async function main() {
         createdById: editor.id,
         status: "DONE",
         completedAt: new Date(),
+      },
+    });
+    const legacyTitle = `LegacySecretTitle${nanoid(4)}`;
+    const legacyBody = `LegacySecretBody${nanoid(4)}`;
+    await prisma.notification.create({
+      data: {
+        userId: editor.id,
+        type: "TASK_ASSIGNED",
+        title: legacyTitle,
+        body: legacyBody,
+        meta: JSON.stringify({
+          workspaceId: workspace.id,
+          folderId: hidden.id,
+        }),
       },
     });
 
@@ -132,6 +159,10 @@ async function main() {
         workspaceId: workspace.id,
         hiddenFolderId: hidden.id,
         hiddenFolderName: hiddenName,
+        hiddenRoleId: hiddenRole.id,
+        hiddenRoleName,
+        legacyTitle,
+        legacyBody,
         openFolderId: open.id,
       }),
     );

@@ -181,8 +181,15 @@ export default async function NotificationsPage() {
       task &&
         accessibleByWorkspace.get(task.workspaceId)?.has(task.folderId),
     );
+    const taskAlert =
+      notification.type === "TASK_ASSIGNED" ||
+      notification.type === "DEADLINE_SOON" ||
+      notification.type === "TASK_REVIEW" ||
+      notification.type === "TASK_APPROVED" ||
+      notification.type === "TASK_REOPENED" ||
+      notification.type === "TASK_MENTION";
     const showCopy = notificationShowsTaskCopy({
-      taskId: meta.taskId,
+      taskId: taskAlert && meta.taskId == null ? null : meta.taskId,
       task,
       canSeeFolder,
     });

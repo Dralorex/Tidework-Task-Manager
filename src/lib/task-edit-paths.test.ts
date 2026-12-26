@@ -42,6 +42,7 @@ type MoveTaskToFolderAction =
   typeof import("../app/actions/tasks").moveTaskToFolderAction;
 type MoveCalendarItemAction =
   typeof import("../app/actions/calendar").moveCalendarItemAction;
+type UpdateTaskAction = typeof import("../app/actions/tasks").updateTaskAction;
 
 let addChecklistItemAction: AddChecklistItemAction;
 let toggleChecklistItemAction: ToggleChecklistItemAction;
@@ -49,6 +50,7 @@ let addPublicTagAction: AddPublicTagAction;
 let assignTaskAction: AssignTaskAction;
 let moveTaskToFolderAction: MoveTaskToFolderAction;
 let moveCalendarItemAction: MoveCalendarItemAction;
+let updateTaskAction: UpdateTaskAction;
 
 const stamp = `r5p1-${Date.now()}`;
 
@@ -253,6 +255,7 @@ describe("secondary task edit paths", { skip: skipDb ? "Needs a local or test-na
       addPublicTagAction,
       assignTaskAction,
       moveTaskToFolderAction,
+      updateTaskAction,
     } = await import("../app/actions/tasks"));
     ({ moveCalendarItemAction } = await import("../app/actions/calendar"));
 
@@ -567,5 +570,139 @@ describe("secondary task edit paths", { skip: skipDb ? "Needs a local or test-na
     asActor(claimMember);
     const claimedPeer = await moveCalendarItemAction("task", claimed.id, "2026-12-25");
     assert.equal(claimedPeer.ok, false);
+  });
+
+  it("claimed peer cannot edit, drag, checklist, or tag", async () => {
+    const claimed = await makeTask({
+      folderId: viewFolderId,
+      createdById: viewOnlyCreator.userId,
+      assigneeId: viewOnlyCreator.userId,
+      status: "CLAIMED",
+    });
+    asActor(claimMember);
+    const edited = await updateTaskAction(
+      null,
+      form({
+        workspaceId,
+        taskId: claimed.id,
+        name: "peer-edit",
+        description: "",
+        priority: "MEDIUM",
+      }),
+    );
+    assert.equal(edited.ok, false);
+    const checklist = await addChecklistItemAction(
+      null,
+      form({ workspaceId, taskId: claimed.id, label: "peer-step" }),
+    );
+    assert.equal(checklist.ok, false);
+    const tagged = await addPublicTagAction(
+      null,
+      form({ workspaceId, taskId: claimed.id, name: `${stamp}-peer-tag` }),
+    );
+    assert.equal(tagged.ok, false);
+    const moved = await moveTaskToFolderAction(
+      null,
+      form({
+        workspaceId,
+        taskId: claimed.id,
+        folderId: destFolderId,
+      }),
+    );
+    assert.equal(moved.ok, false);
+    const dragged = await moveCalendarItemAction("task", claimed.id, "2026-12-26");
+    assert.equal(dragged.ok, false);
+    const stored = await prisma.task.findUniqueOrThrow({ where: { id: claimed.id } });
+    assert.equal(stored.name, claimed.name);
+    assert.equal(stored.folderId, viewFolderId);
+    assert.equal(await prisma.taskChecklistItem.count({ where: { taskId: claimed.id } }), 0);
+  });
+
+  it("status flip between check and write does not land the mutation", async () => {
+    const task = await makeTask({
+      folderId: openFolderId,
+      createdById: claimMember.userId,
+    });
+    asActor(claimMember);
+    const original = prisma.task.updateMany.bind(prisma.task);
+    prisma.task.updateMany = (async (args: Parameters<typeof original>[0]) => {
+      await prisma.task.update({
+        where: { id: task.id },
+        data: { status: "DONE", completedAt: new Date() },
+      });
+      return original(args);
+    }) as unknown as typeof prisma.task.updateMany;
+    try {
+      const edited = await updateTaskAction(
+        null,
+        form({
+          workspaceId,
+          taskId: task.id,
+          name: "raced-name",
+          description: "",
+          priority: "MEDIUM",
+        }),
+      );
+      assert.equal(edited.ok, false);
+    } finally {
+      prisma.task.updateMany = original;
+    }
+    const stored = await prisma.task.findUniqueOrThrow({ where: { id: task.id } });
+    assert.equal(stored.name, task.name);
+    assert.equal(stored.status, "DONE");
+  });
+
+  it("grant revoke between check and write does not land the mutation", async () => {
+    const folder = await prisma.folder.create({
+      data: {
+        workspaceId,
+        name: `${stamp}-revoke-race`,
+        hideFromUnauthorized: true,
+        requiredRoles: {
+          create: {
+            roleId: (
+              await prisma.workspaceRole.findFirstOrThrow({
+                where: { workspaceId, name: `${stamp}-claim` },
+              })
+            ).id,
+            canView: true,
+            canClaim: true,
+            canReview: false,
+            canAdmin: false,
+          },
+        },
+      },
+    });
+    const task = await makeTask({
+      folderId: folder.id,
+      createdById: claimMember.userId,
+    });
+    asActor(claimMember);
+    const original = prisma.task.updateMany.bind(prisma.task);
+    prisma.task.updateMany = (async (args: Parameters<typeof original>[0]) => {
+      await prisma.folderRole.deleteMany({ where: { folderId: folder.id } });
+      await prisma.folder.update({
+        where: { id: folder.id },
+        data: { hideFromUnauthorized: true },
+      });
+      return original(args);
+    }) as unknown as typeof prisma.task.updateMany;
+    try {
+      const edited = await updateTaskAction(
+        null,
+        form({
+          workspaceId,
+          taskId: task.id,
+          name: "revoked-name",
+          description: "",
+          priority: "MEDIUM",
+        }),
+      );
+      assert.equal(edited.ok, false);
+    } finally {
+      prisma.task.updateMany = original;
+    }
+    const stored = await prisma.task.findUniqueOrThrow({ where: { id: task.id } });
+    assert.equal(stored.name, task.name);
   });
 });

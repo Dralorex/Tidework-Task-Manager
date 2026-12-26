@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useTransition } from "react";
+import { useRef, useState, useTransition } from "react";
 import { loadOlderTaskCommentsAction } from "@/app/actions/task-detail";
 import {
   deleteTaskCommentAction,
@@ -47,6 +47,7 @@ export function TaskDiscussion({
   const [editBody, setEditBody] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [pending, startTransition] = useTransition();
+  const submitLock = useRef(false);
 
   function loadOlder() {
     if (!olderCursor) return;
@@ -66,48 +67,66 @@ export function TaskDiscussion({
   }
 
   function post() {
+    if (submitLock.current) return;
+    submitLock.current = true;
     setError(null);
     startTransition(async () => {
-      const fd = new FormData();
-      fd.set("taskId", taskId);
-      fd.set("body", body);
-      const result = await postTaskCommentAction(null, fd);
-      if (result && !result.ok) {
-        setError(result.error);
-        return;
+      try {
+        const fd = new FormData();
+        fd.set("taskId", taskId);
+        fd.set("body", body);
+        const result = await postTaskCommentAction(null, fd);
+        if (result && !result.ok) {
+          setError(result.error);
+          return;
+        }
+        setBody("");
+        onChanged();
+      } finally {
+        submitLock.current = false;
       }
-      setBody("");
-      onChanged();
     });
   }
 
   function saveEdit(commentId: string) {
+    if (submitLock.current) return;
+    submitLock.current = true;
     setError(null);
     startTransition(async () => {
-      const fd = new FormData();
-      fd.set("commentId", commentId);
-      fd.set("body", editBody);
-      const result = await editTaskCommentAction(null, fd);
-      if (result && !result.ok) {
-        setError(result.error);
-        return;
+      try {
+        const fd = new FormData();
+        fd.set("commentId", commentId);
+        fd.set("body", editBody);
+        const result = await editTaskCommentAction(null, fd);
+        if (result && !result.ok) {
+          setError(result.error);
+          return;
+        }
+        setEditingId(null);
+        onChanged();
+      } finally {
+        submitLock.current = false;
       }
-      setEditingId(null);
-      onChanged();
     });
   }
 
   function remove(commentId: string) {
+    if (submitLock.current) return;
+    submitLock.current = true;
     setError(null);
     startTransition(async () => {
-      const fd = new FormData();
-      fd.set("commentId", commentId);
-      const result = await deleteTaskCommentAction(null, fd);
-      if (result && !result.ok) {
-        setError(result.error);
-        return;
+      try {
+        const fd = new FormData();
+        fd.set("commentId", commentId);
+        const result = await deleteTaskCommentAction(null, fd);
+        if (result && !result.ok) {
+          setError(result.error);
+          return;
+        }
+        onChanged();
+      } finally {
+        submitLock.current = false;
       }
-      onChanged();
     });
   }
 

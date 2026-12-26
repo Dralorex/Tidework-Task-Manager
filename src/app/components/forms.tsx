@@ -113,7 +113,7 @@ export function InlineActionForm({
       let result = await action(null, formData);
       if (result && !result.ok && result.needsConfirm) {
         if (!window.confirm(result.error)) {
-          setState(result);
+          setState(null);
           return;
         }
         formData.set("confirmRestrict", result.confirmKey ?? "");
@@ -123,19 +123,32 @@ export function InlineActionForm({
       if (result && !result.ok) {
         return;
       }
-      hold = true;
-      setLocked(true);
       if (successMessage) showAppToast(successMessage);
-      onSuccess?.();
-      router.refresh();
+      try {
+        onSuccess?.();
+        router.refresh();
+      } catch (refreshError) {
+        hold = true;
+        setLocked(true);
+        setState({
+          ok: false,
+          error: "Saved. Reload if the page does not update.",
+        });
+        throw refreshError;
+      }
+      submitLock.current = false;
+      setPending(false);
+      setLocked(false);
     } catch (error) {
       if (isNextRedirectError(error)) {
         hold = true;
         setLocked(true);
         throw error;
       }
-      const message = "Something went wrong. Try again.";
-      setState({ ok: false, error: message });
+      if (!hold) {
+        const message = "Something went wrong. Try again.";
+        setState({ ok: false, error: message });
+      }
     } finally {
       if (!hold) {
         submitLock.current = false;

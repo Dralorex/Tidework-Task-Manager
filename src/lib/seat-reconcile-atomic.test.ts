@@ -1502,5 +1502,41 @@ describe(
       });
       await prisma.organization.delete({ where: { id: organization.id } });
     });
+
+    it("a lease older than 60s is stale and the waiter finishes exact", async () => {
+      const owner = await prisma.workspace.findUniqueOrThrow({
+        where: { id: capWorkspaceId },
+      });
+      const workspace = await prisma.workspace.create({
+        data: { name: `${stamp}-lease`, ownerId: owner.ownerId },
+      });
+      await prisma.workspaceBilling.create({
+        data: {
+          workspaceId: workspace.id,
+          plan: "TEAM",
+          status: "ACTIVE",
+          interval: "MONTHLY",
+          seatQuantity: 5,
+          stripeSubscriptionId: `${stamp}-lease-sub`,
+          seatSyncStartedAt: new Date(Date.now() - 61_000),
+          seatSyncFence: 1,
+          compAllPlans: false,
+        },
+      });
+      stripeState.subscriptions.set(`${stamp}-lease-sub`, {
+        id: `${stamp}-lease-sub`,
+        metadata: { seats: "5" },
+      });
+      await bumpSubscriptionSeats(workspace.id, 6);
+      const billing = await prisma.workspaceBilling.findUniqueOrThrow({
+        where: { workspaceId: workspace.id },
+      });
+      assert.equal(billing.seatQuantity, 6);
+      assert.equal(stripeSeats(`${stamp}-lease-sub`), 6);
+      const item = seatItemsFor(`${stamp}-lease-sub`)[0];
+      assert.equal(item?.quantity, 1);
+      assert.equal(stripeState.prices.get(item!.price)?.unit_amount, 250);
+      await prisma.workspace.delete({ where: { id: workspace.id } });
+    });
   },
 );

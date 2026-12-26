@@ -20,10 +20,11 @@ async function main() {
     adapter: createPrismaAdapter(assertSafeE2eDatabase()),
   });
   let userId: string | undefined;
+  let inviteeId: string | undefined;
   let seeded = false;
   try {
     const passwordHash = await bcrypt.hash(randomFixturePassword(), 10);
-    const username = `e2e_fm_${nanoid(6)}`;
+    const username = `e2e_fm_${nanoid(6).replace(/[^a-zA-Z0-9_]/g, "x")}`;
     const user = await prisma.user.create({
       data: {
         username,
@@ -53,9 +54,19 @@ async function main() {
       cookieName: SESSION_COOKIE,
       cookieValue: token,
     });
+    const invitee = await prisma.user.create({
+      data: {
+        username: `e2e_fi_${nanoid(6).replace(/[^a-zA-Z0-9_]/g, "x")}`,
+        passwordHash,
+        email: `e2e_fi_${nanoid(6).replace(/[^a-zA-Z0-9_]/g, "x")}@rowgon.test`,
+      },
+    });
+    inviteeId = invitee.id;
     process.stdout.write(
       JSON.stringify({
         userId: user.id,
+        inviteeId: invitee.id,
+        inviteeUsername: invitee.username,
         workspaceId: workspace.id,
         folderId: folder.id,
       }),
@@ -66,6 +77,9 @@ async function main() {
       await prisma.workspace.deleteMany({ where: { ownerId: userId } });
       await prisma.user.deleteMany({ where: { id: userId } });
       clearFixtureAuth("forms-round10");
+    }
+    if (!seeded && inviteeId) {
+      await prisma.user.deleteMany({ where: { id: inviteeId } });
     }
     await prisma.$disconnect();
   }

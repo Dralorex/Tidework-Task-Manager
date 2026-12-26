@@ -84,6 +84,7 @@ export function WorkspaceBillingEditor({
   const router = useRouter();
   const locationSaveSeq = useRef(0);
   const quoteSeq = useRef(0);
+  const billingLock = useRef(false);
 
   useEffect(() => {
     function clearCode() {
@@ -138,7 +139,10 @@ export function WorkspaceBillingEditor({
         if (seq !== locationSaveSeq.current) return;
         if (result && !result.ok) {
           setNote(null);
+          setCodeError(null);
           setError(result.error);
+        } else {
+          setCodeError(null);
         }
       }).catch(() => {
         if (seq !== locationSaveSeq.current) return;
@@ -189,44 +193,52 @@ export function WorkspaceBillingEditor({
   }, [workspaceId, plan, seats, memberCount, locCountry, locRegion, taxUse, seatError]);
 
   function apply() {
+    if (billingLock.current) return;
+    billingLock.current = true;
     setError(null);
     setNote(null);
     setCodeError(null);
     setCodeJustApplied(false);
     startTransition(async () => {
-      const fd = new FormData();
-      fd.set("workspaceId", workspaceId);
-      fd.set("plan", plan);
-      fd.set("seats", String(seats));
-      fd.set("country", locCountry);
-      fd.set("taxUse", taxUse);
-      if (autoClose) fd.set("autoClose", "on");
-      let result;
       try {
-        result = await applyWorkspaceBillingAction(null, fd);
-      } catch (error) {
-        if (isNextRedirectError(error)) throw error;
-        const message = "The payment page could not be opened. Try Checkout again.";
-        setError(message);
-        return;
+        const fd = new FormData();
+        fd.set("workspaceId", workspaceId);
+        fd.set("plan", plan);
+        fd.set("seats", String(seats));
+        fd.set("country", locCountry);
+        fd.set("taxUse", taxUse);
+        if (autoClose) fd.set("autoClose", "on");
+        let result;
+        try {
+          result = await applyWorkspaceBillingAction(null, fd);
+        } catch (error) {
+          if (isNextRedirectError(error)) throw error;
+          const message = "The payment page could not be opened. Try Checkout again.";
+          setError(message);
+          return;
+        }
+        if (!result.ok) {
+          setError(result.error);
+          return;
+        }
+        if (result.url) {
+          window.location.href = result.url;
+          return;
+        }
+        const message = result.message ?? "Updated.";
+        setNote(message);
+        router.refresh();
+      } finally {
+        billingLock.current = false;
       }
-      if (!result.ok) {
-        setError(result.error);
-        return;
-      }
-      if (result.url) {
-        window.location.href = result.url;
-        return;
-      }
-      const message = result.message ?? "Updated.";
-      setNote(message);
-      router.refresh();
     });
   }
 
   const max = PLANS[plan].maxSeats;
 
   function redeem() {
+    if (billingLock.current) return;
+    billingLock.current = true;
     setCodeError(null);
     setCodeJustApplied(false);
     setError(null);
@@ -247,6 +259,8 @@ export function WorkspaceBillingEditor({
         router.refresh();
       } catch {
         setCodeError("Could not redeem that code. Try again.");
+      } finally {
+        billingLock.current = false;
       }
     });
   }

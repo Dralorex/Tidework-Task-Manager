@@ -21,7 +21,7 @@ import {
 } from "@/lib/enterprise-workspaces";
 import { requireUser } from "@/lib/auth";
 import { prisma } from "@/lib/db";
-import { canEditContent, canManagePeople, requireMembership } from "@/lib/permissions";
+import { canManagePeople, requireMembership } from "@/lib/permissions";
 import { createSideChat } from "@/lib/side-chats";
 
 export type RemainderResult =
@@ -31,9 +31,6 @@ export type RemainderResult =
 async function editor(workspaceId: string) {
   const user = await requireUser();
   const membership = await requireMembership(workspaceId, user.id);
-  if (!canEditContent(membership.role)) {
-    return { user, membership, error: "Only editors and above can do that." as const };
-  }
   return { user, membership, error: null };
 }
 
@@ -87,8 +84,11 @@ export async function undoBatchAction(
     return { ok: false, error: "That undo is no longer available." };
   }
   const membership = await requireMembership(batch.workspaceId, user.id);
-  if (!canEditContent(membership.role)) {
-    return { ok: false, error: "Only editors and above can undo this." };
+  if (
+    !canManagePeople(membership.role) &&
+    batch.actorId !== user.id
+  ) {
+    return { ok: false, error: "You can’t undo this." };
   }
   if (batch.kind === "completed_history") await undoCompletedHistory(batch.payload);
   else if (batch.kind === "completed_tasks") await undoCompletedTasks(batch.payload);

@@ -637,4 +637,143 @@ describe("roles matrix open-folder grants", { skip: skipDb ? "Needs a local or t
     assert.equal(stored.requiredRoles[0]?.canClaim, true);
     assert.equal(stored.requiredRoles[0]?.canReview, true);
   });
+
+  it("matrix save under a restricted parent keeps the local child grant", async () => {
+    sessionToken = ownerToken;
+    const parent = await prisma.folder.create({
+      data: {
+        workspaceId,
+        name: `${stamp}-parent-cap`,
+        hideFromUnauthorized: true,
+        requiredRoles: {
+          create: {
+            roleId: roleA,
+            canView: true,
+            canClaim: false,
+            canReview: false,
+            canAdmin: false,
+          },
+        },
+      },
+    });
+    const child = await prisma.folder.create({
+      data: {
+        workspaceId,
+        parentId: parent.id,
+        name: `${stamp}-child-local`,
+        hideFromUnauthorized: true,
+        requiredRoles: {
+          create: {
+            roleId: roleA,
+            canView: true,
+            canClaim: true,
+            canReview: false,
+            canAdmin: false,
+          },
+        },
+      },
+    });
+    const saved = await setFolderRolePermissionsAction(
+      null,
+      form({
+        workspaceId,
+        folderId: child.id,
+        roleId: roleA,
+        canView: "1",
+        canClaim: "1",
+        canReview: "1",
+        canAdmin: "0",
+      }),
+    );
+    if (!saved.ok && saved.needsConfirm) {
+      const confirm = form({
+        workspaceId,
+        folderId: child.id,
+        roleId: roleA,
+        canView: "1",
+        canClaim: "1",
+        canReview: "1",
+        canAdmin: "0",
+      });
+      confirm.set("confirmRestrict", saved.confirmKey ?? "");
+      const confirmed = await setFolderRolePermissionsAction(null, confirm);
+      assert.equal(confirmed.ok, true, confirmed.ok ? "" : confirmed.error);
+    } else {
+      assert.equal(saved.ok, true, saved.ok ? "" : saved.error);
+    }
+    const stored = await folderState(child.id);
+    assert.equal(stored.requiredRoles[0]?.canClaim, true);
+    assert.equal(stored.requiredRoles[0]?.canReview, true);
+  });
+
+  it("concurrent matrix saves keep both role grants", async () => {
+    sessionToken = ownerToken;
+    const folder = await prisma.folder.create({
+      data: {
+        workspaceId,
+        name: `${stamp}-concurrent-matrix`,
+        hideFromUnauthorized: true,
+        requiredRoles: {
+          create: [
+            {
+              roleId: roleA,
+              canView: true,
+              canClaim: true,
+              canReview: false,
+              canAdmin: false,
+            },
+            {
+              roleId: roleB,
+              canView: true,
+              canClaim: false,
+              canReview: false,
+              canAdmin: false,
+            },
+          ],
+        },
+      },
+    });
+    async function saveRole(
+      roleId: string,
+      flags: Record<string, string>,
+    ) {
+      const fd = form({
+        workspaceId,
+        folderId: folder.id,
+        roleId,
+        ...flags,
+      });
+      let result = await setFolderRolePermissionsAction(null, fd);
+      if (!result.ok && result.needsConfirm) {
+        fd.set("confirmRestrict", result.confirmKey ?? "");
+        result = await setFolderRolePermissionsAction(null, fd);
+      }
+      return result;
+    }
+    const [first, second] = await Promise.all([
+      saveRole(roleA, {
+        canView: "1",
+        canClaim: "1",
+        canReview: "1",
+        canAdmin: "0",
+      }),
+      saveRole(roleB, {
+        canView: "1",
+        canClaim: "1",
+        canReview: "0",
+        canAdmin: "0",
+      }),
+    ]);
+    assert.equal(first.ok, true, first.ok ? "" : first.error);
+    assert.equal(second.ok, true, second.ok ? "" : second.error);
+    const stored = await folderState(folder.id);
+    assert.equal(
+      stored.requiredRoles.find((row) => row.roleId === roleA)?.canReview,
+      true,
+    );
+    assert.equal(
+      stored.requiredRoles.find((row) => row.roleId === roleB)?.canClaim,
+      true,
+    );
+  });
 });

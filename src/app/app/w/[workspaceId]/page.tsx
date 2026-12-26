@@ -275,7 +275,9 @@ export default async function WorkspacePage({
     ? folderRecords
     : folderRecords.filter((folder) => visibleFolderIds.has(folder.id));
   const activeFolders = folders.filter((f) => !isArchived(f));
-  const roleOptions = workspaceRoles.map((r) => ({ id: r.id, name: r.name }));
+  const roleOptions = canManagePeople(folderViewer.role)
+    ? workspaceRoles.map((r) => ({ id: r.id, name: r.name }))
+    : [];
 
   const countableFolderIds = [...accessibleFolderIds];
   const [taskCountRows, doneCountRows, totalCountRows] = await Promise.all([
@@ -785,8 +787,10 @@ export default async function WorkspacePage({
     username: m.user.username,
     label: personLabel(m.user),
     role: m.role,
-    customRoleIds: m.customRoles.map((cr) => cr.roleId),
-    customRoleNames: m.customRoles.map((cr) => cr.role.name),
+    customRoleIds: canManageRoles ? m.customRoles.map((cr) => cr.roleId) : [],
+    customRoleNames: canManageRoles
+      ? m.customRoles.map((cr) => cr.role.name)
+      : [],
     isSelf: m.userId === user.id,
     isFriend: friendIds.has(m.userId),
     requestPending: pendingFriendIds.has(m.userId),
@@ -837,11 +841,15 @@ export default async function WorkspacePage({
       folderId,
       folderName,
       canManageRoles,
-      workspaceRoles: roleOptions,
-      requiredRoleIds: row?.requiredRoleIds ?? [],
-      hideFromUnauthorized: row?.hideFromUnauthorized ?? false,
-      alwaysVisible: row?.alwaysVisible ?? false,
-      alwaysAccessible: row?.alwaysAccessible ?? false,
+      workspaceRoles: canManageRoles ? roleOptions : [],
+      requiredRoleIds: canManageRoles ? (row?.requiredRoleIds ?? []) : [],
+      hideFromUnauthorized: canManageRoles
+        ? (row?.hideFromUnauthorized ?? false)
+        : false,
+      alwaysVisible: canManageRoles ? (row?.alwaysVisible ?? false) : false,
+      alwaysAccessible: canManageRoles
+        ? (row?.alwaysAccessible ?? false)
+        : false,
       currentParentId: row?.parentId ?? null,
       moveOptions: buildNestedFolderOptions(moveableFolders, {
         excludeIds: exclude,
@@ -1161,6 +1169,7 @@ export default async function WorkspacePage({
                 workspaceId={workspaceId}
                 members={workspaceMembers.map((member) => ({
                   userId: member.userId,
+                  membershipId: member.id,
                   label: personLabel(member.user),
                   role: member.role,
                   mustSendApproval: member.mustSendApproval,

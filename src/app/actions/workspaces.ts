@@ -203,7 +203,11 @@ export async function inviteMemberAction(
       let seatsAfterBump = seatsBeforeBump;
       const billing = await tx.workspaceBilling.findUnique({
         where: { workspaceId: billingWorkspaceId },
-        select: { seatQuantity: true, compAllPlans: true },
+        select: {
+          seatQuantity: true,
+          compAllPlans: true,
+          stripeSubscriptionId: true,
+        },
       });
       if (
         billing &&
@@ -234,7 +238,9 @@ export async function inviteMemberAction(
         bumpedBy,
         seatsAfterBump,
         entitlements: seatGate.ent,
-        needsStripeSync: Boolean(billing && !billing.compAllPlans),
+        needsStripeSync: Boolean(
+          billing && !billing.compAllPlans && billing.stripeSubscriptionId,
+        ),
       };
     });
     invite = created.row;
@@ -348,17 +354,27 @@ export async function acceptInviteAction(
     }
     const { billingWorkspaceId: retryBillingId } =
       await resolveBillingWorkspaceId(invite.workspaceId);
-    try {
-      const { reconcileSubscriptionSeatsToDb, retryPendingSeatSyncs } =
-        await import("@/lib/billing-sync");
-      await reconcileSubscriptionSeatsToDb(retryBillingId);
-      await retryPendingSeatSyncs();
-    } catch (err) {
-      const { enqueueSeatSyncRetry } = await import("@/lib/billing-sync");
-      await enqueueSeatSyncRetry(retryBillingId, err);
-      const message =
-        err instanceof Error ? err.message : "Could not accept that invite.";
-      return { ok: false, error: message };
+    const retryBilling = await prisma.workspaceBilling.findUnique({
+      where: { workspaceId: retryBillingId },
+      select: { compAllPlans: true, stripeSubscriptionId: true },
+    });
+    if (
+      retryBilling &&
+      !retryBilling.compAllPlans &&
+      retryBilling.stripeSubscriptionId
+    ) {
+      try {
+        const { reconcileSubscriptionSeatsToDb, retryPendingSeatSyncs } =
+          await import("@/lib/billing-sync");
+        await reconcileSubscriptionSeatsToDb(retryBillingId);
+        await retryPendingSeatSyncs();
+      } catch (err) {
+        const { enqueueSeatSyncRetry } = await import("@/lib/billing-sync");
+        await enqueueSeatSyncRetry(retryBillingId, err);
+        const message =
+          err instanceof Error ? err.message : "Could not accept that invite.";
+        return { ok: false, error: message };
+      }
     }
     redirect(`/app/w/${invite.workspaceId}`);
   }
@@ -723,22 +739,30 @@ export async function updateApprovalRequiredAction(
       .map((value) => String(value).trim())
       .filter(Boolean),
   );
-  const listedIds = [
-    ...new Set(
-      formData
-        .getAll("memberId")
-        .map((value) => String(value).trim())
-        .filter(Boolean),
-    ),
-  ];
+  const listedIds = formData
+    .getAll("memberId")
+    .map((value) => String(value).trim())
+    .filter(Boolean);
+  const listedMembershipIds = formData
+    .getAll("membershipId")
+    .map((value) => String(value).trim());
+  const expectedMembership = new Map<string, string>();
+  listedIds.forEach((userId, index) => {
+    const membershipId = listedMembershipIds[index];
+    if (membershipId) expectedMembership.set(userId, membershipId);
+  });
 
   const members = await prisma.membership.findMany({
-    where: { workspaceId, userId: { in: listedIds } },
+    where: { workspaceId, userId: { in: [...new Set(listedIds)] } },
     select: { id: true, userId: true, role: true },
+  });
+  const writable = members.filter((member) => {
+    const expected = expectedMembership.get(member.userId);
+    return !expected || expected === member.id;
   });
 
   await prisma.$transaction(
-    members.map((member) =>
+    writable.map((member) =>
       prisma.membership.update({
         where: { id: member.id },
         data: {

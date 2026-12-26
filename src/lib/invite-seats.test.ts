@@ -56,10 +56,13 @@ describe("invite seat warning", () => {
   it("keeps the accept-time upsell and counts pending invites when inviting", () => {
     const workspaces = read("src/app/actions/workspaces.ts");
     assert.match(workspaces, /status: "PENDING"/);
-    assert.match(workspaces, /assertCanAddMember\(workspaceId, reservedCount\)/);
     assert.match(
       workspaces,
-      /assertCanAddMember\(invite\.workspaceId\)/,
+      /assertCanAddMember\(workspaceId, reservedCount, tx\)/,
+    );
+    assert.match(
+      workspaces,
+      /assertCanAddMember\(invite\.workspaceId, undefined, tx\)/,
     );
 
     const entitlements = read("src/lib/entitlements.ts");

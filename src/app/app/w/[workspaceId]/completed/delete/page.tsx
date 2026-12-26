@@ -4,7 +4,7 @@ import { CompletedDeletePanel } from "@/app/components/completed-delete-panel";
 import { getCurrentUser } from "@/lib/auth";
 import { prisma } from "@/lib/db";
 import { countCompletedInScope } from "@/lib/completed-delete";
-import { canEditContent, requireMembership } from "@/lib/permissions";
+import { canManagePeople, requireMembership } from "@/lib/permissions";
 import { assertCanAccessFolder } from "@/lib/folder-access";
 import { openUndoBatches } from "@/lib/undo";
 
@@ -26,7 +26,19 @@ export default async function CompletedDeletePage({
   if (!user) redirect("/login");
   const membership = await requireMembership(workspaceId, user.id).catch(() => null);
   if (!membership) notFound();
-  if (!canEditContent(membership.role)) redirect(`/app/w/${workspaceId}`);
+  const actor = {
+    userId: user.id,
+    membershipId: membership.id,
+    role: membership.role,
+  };
+  const previewCount = await countCompletedInScope(
+    workspaceId,
+    folderId,
+    actor,
+  );
+  if (!canManagePeople(membership.role) && previewCount === 0) {
+    redirect(`/app/w/${workspaceId}`);
+  }
 
   if (folderId) {
     const access = await assertCanAccessFolder({
@@ -46,11 +58,7 @@ export default async function CompletedDeletePage({
     : null;
   const [workspace, completedCount, undos] = await Promise.all([
     prisma.workspace.findUnique({ where: { id: workspaceId }, select: { name: true } }),
-    countCompletedInScope(workspaceId, folder ? folderId : null, {
-      userId: user.id,
-      membershipId: membership.id,
-      role: membership.role,
-    }),
+    countCompletedInScope(workspaceId, folder ? folderId : null, actor),
     openUndoBatches(workspaceId),
   ]);
   if (!workspace) notFound();
@@ -74,7 +82,12 @@ export default async function CompletedDeletePage({
           scopeLabel={scopeLabel}
           completedCount={completedCount}
           undos={undos
-            .filter((batch) => batch.kind === "completed_history" || batch.kind === "completed_tasks")
+            .filter(
+              (batch) =>
+                (batch.kind === "completed_history" ||
+                  batch.kind === "completed_tasks") &&
+                (canManagePeople(membership.role) || batch.actorId === user.id),
+            )
             .map((batch) => ({
               id: batch.id,
               label: batch.label,
