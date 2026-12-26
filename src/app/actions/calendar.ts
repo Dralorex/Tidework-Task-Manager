@@ -5,6 +5,10 @@ import { requireUser } from "@/lib/auth";
 import { prisma } from "@/lib/db";
 import { loadMembershipFolderAccess } from "@/lib/folder-access";
 import { canAccessFolder, canEditTask } from "@/lib/folder-permissions";
+import {
+  claimedPeerMoveDenied,
+  lockedTaskMutationDenied,
+} from "@/lib/locked-task-mutation";
 import { canEditContent, requireMembership } from "@/lib/permissions";
 import type { ActionResult } from "@/app/actions/auth";
 import {
@@ -455,7 +459,9 @@ export async function moveCalendarItemAction(
   ) {
     return { ok: false, error: "Task not found." };
   }
+  const lockedStatus = task.status === "IN_REVIEW" || task.status === "DONE";
   if (
+    !lockedStatus &&
     !canEditTask(task.folderId, access.byId, access.userRoleIds, {
       membershipRole: access.membershipRole,
       userId: user.id,
@@ -464,6 +470,27 @@ export async function moveCalendarItemAction(
   ) {
     return { ok: false, error: "You can’t edit this task." };
   }
+  const locked = await lockedTaskMutationDenied({
+    workspaceId: task.workspaceId,
+    membershipId: membership.id,
+    membershipRole: membership.role,
+    folderId: task.folderId,
+    userId: user.id,
+    createdById: task.createdById,
+    status: task.status,
+  });
+  if (locked) return { ok: false, error: locked };
+  const claimedMove = await claimedPeerMoveDenied({
+    workspaceId: task.workspaceId,
+    membershipId: membership.id,
+    membershipRole: membership.role,
+    folderId: task.folderId,
+    userId: user.id,
+    createdById: task.createdById,
+    assigneeId: task.assigneeId,
+    status: task.status,
+  });
+  if (claimedMove) return { ok: false, error: claimedMove };
 
   await prisma.task.update({
     where: { id: task.id },

@@ -1,7 +1,7 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useEffect, useState, useTransition } from "react";
+import { useEffect, useRef, useState, useTransition } from "react";
 import {
   applyWorkspaceBillingAction,
   lookupDeviceRegionAction,
@@ -82,6 +82,8 @@ export function WorkspaceBillingEditor({
   const [quoteError, setQuoteError] = useState<string | null>(null);
   const [pending, startTransition] = useTransition();
   const router = useRouter();
+  const locationSaveSeq = useRef(0);
+  const quoteSeq = useRef(0);
 
   useEffect(() => {
     function clearCode() {
@@ -127,13 +129,20 @@ export function WorkspaceBillingEditor({
     const country = locCountry.trim().toUpperCase();
     if (!/^[A-Z]{2}$/.test(country)) return;
     const timer = window.setTimeout(() => {
+      const seq = ++locationSaveSeq.current;
       const fd = new FormData();
       fd.set("workspaceId", workspaceId);
       fd.set("country", country);
       fd.set("region", locRegion.trim());
       void saveBillingLocationAction(null, fd).then((result) => {
-        if (result && !result.ok) setError(result.error);
+        if (seq !== locationSaveSeq.current) return;
+        if (result && !result.ok) {
+          setNote(null);
+          setError(result.error);
+        }
       }).catch(() => {
+        if (seq !== locationSaveSeq.current) return;
+        setNote(null);
         setError("Could not save the billing location. Try again.");
       });
     }, 600);
@@ -147,6 +156,7 @@ export function WorkspaceBillingEditor({
     if (seatError) return;
     let cancel = false;
     const timer = window.setTimeout(() => {
+      const seq = ++quoteSeq.current;
       setQuoting(true);
       void previewBillingChangeAction({
         workspaceId,
@@ -156,7 +166,7 @@ export function WorkspaceBillingEditor({
         region: locRegion,
         taxUse,
       }).then((result) => {
-        if (cancel) return;
+        if (cancel || seq !== quoteSeq.current) return;
         setQuoting(false);
         if (!result.ok) {
           setQuote(null);
@@ -165,6 +175,11 @@ export function WorkspaceBillingEditor({
         }
         setQuoteError(null);
         setQuote(result);
+      }).catch(() => {
+        if (cancel || seq !== quoteSeq.current) return;
+        setQuoting(false);
+        setQuote(null);
+        setQuoteError("Could not update the billing total. Try again.");
       });
     }, 300);
     return () => {
@@ -228,6 +243,7 @@ export function WorkspaceBillingEditor({
         }
         setCode("");
         setCodeJustApplied(true);
+        setQuoteError(null);
         router.refresh();
       } catch {
         setCodeError("Could not redeem that code. Try again.");
@@ -283,7 +299,7 @@ export function WorkspaceBillingEditor({
             {codeError}
           </p>
         ) : null}
-        {codeApplied || codeJustApplied ? (
+        {(codeApplied || codeJustApplied) && !codeError ? (
           <p className="text-sm font-semibold text-[#1F7A4D]">Code Applied</p>
         ) : null}
       </section>

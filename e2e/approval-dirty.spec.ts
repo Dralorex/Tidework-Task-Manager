@@ -96,13 +96,48 @@ test.describe("approval dirty set", () => {
         ]),
       ).toBe("1");
 
+      await contextA.route("**/*", async (route) => {
+        if (route.request().method() === "POST") {
+          await new Promise((resolve) => setTimeout(resolve, 1500));
+        }
+        await route.continue();
+      });
+      const memberBOnAMid = pageA.getByRole("checkbox", {
+        name: new RegExp(fixture.memberBUsername),
+      });
+      await memberBOnAMid.uncheck();
+      const saveA = pageA.getByRole("button", { name: "Save approval rules" }).click();
+      const boxBMemberA = pageB.getByRole("checkbox", {
+        name: new RegExp(fixture.memberAUsername),
+      });
+      await boxBMemberA.uncheck();
+      await pageB.getByRole("button", { name: "Save approval rules" }).click();
+      await expect(pageB.getByText("Saved.")).toBeVisible();
+      await saveA;
+      await expect(pageA.getByText("Saved.")).toBeVisible();
+      await contextA.unroute("**/*");
+      expect(
+        runTsx("e2e/fixtures/read-approval-flag.ts", [
+          fixture.workspaceId,
+          fixture.memberAId,
+        ]),
+      ).toBe("0");
+      expect(
+        runTsx("e2e/fixtures/read-approval-flag.ts", [
+          fixture.workspaceId,
+          fixture.memberBId,
+        ]),
+      ).toBe("0");
+
+      const memberBMidEdit = pageA.getByRole("checkbox", {
+        name: new RegExp(fixture.memberBUsername),
+      });
+      await memberBMidEdit.check();
       runTsx("e2e/fixtures/approval-member-cycle.ts", [
         fixture.workspaceId,
         fixture.memberBId,
         "remove",
       ]);
-      await pageA.reload();
-      await openApproval(pageA, fixture.workspaceId);
       runTsx("e2e/fixtures/approval-member-cycle.ts", [
         fixture.workspaceId,
         fixture.memberBId,

@@ -4,7 +4,8 @@ import {
   taskInPersonalCalendarScope,
   taskVisibleOnCalendar,
 } from "@/lib/calendar-task-display";
-import { canEditTask } from "@/lib/folder-permissions";
+import { canEditTask, canFolderPermission } from "@/lib/folder-permissions";
+import { canManagePeople } from "@/lib/permissions";
 import { prisma } from "@/lib/db";
 import { loadMembershipFolderAccess } from "@/lib/folder-access";
 import { personLabel } from "@/lib/utils";
@@ -135,11 +136,36 @@ export async function loadCalendarTasks(opts: {
           const access = accessByWorkspace.get(task.workspaceId);
           const membership = membershipByWorkspace.get(task.workspaceId);
           if (!access || !membership) return false;
-          return canEditTask(task.folderId, access.byId, access.userRoleIds, {
-            membershipRole: membership.role,
-            userId: opts.userId,
-            createdById: task.createdById,
-          });
+          const privileged =
+            canManagePeople(membership.role) || task.createdById === opts.userId;
+          const canReview = canFolderPermission(
+            task.folderId,
+            access.byId,
+            access.userRoleIds,
+            "review",
+            { membershipRole: membership.role },
+          );
+          if (task.status === "IN_REVIEW" || task.status === "DONE") {
+            return privileged || canReview;
+          }
+          if (
+            !canEditTask(task.folderId, access.byId, access.userRoleIds, {
+              membershipRole: membership.role,
+              userId: opts.userId,
+              createdById: task.createdById,
+            })
+          ) {
+            return false;
+          }
+          if (
+            task.status === "CLAIMED" &&
+            task.assigneeId !== opts.userId &&
+            !privileged &&
+            !canReview
+          ) {
+            return false;
+          }
+          return true;
         })(),
         workspaceName: task.workspace.name,
         folderName: task.folder.name,

@@ -33,6 +33,10 @@ import {
 } from "@/lib/folder-permissions";
 import { canCompleteOwnTask } from "@/lib/task-complete";
 import {
+  claimedPeerMoveDenied,
+  lockedTaskMutationDenied,
+} from "@/lib/locked-task-mutation";
+import {
   canUndoCompleteTask,
   canUndoDeleteTask,
   CLEARED_COMPLETION_STATE,
@@ -193,18 +197,8 @@ async function requireLockedTaskMutation(opts: {
   createdById: string;
   status: string;
 }): Promise<ActionResult | null> {
-  if (opts.status !== "IN_REVIEW" && opts.status !== "DONE") return null;
-  if (opts.membershipRole && canManagePeople(opts.membershipRole)) return null;
-  if (opts.createdById === opts.userId) return null;
-  const review = await assertFolderPermission({
-    workspaceId: opts.workspaceId,
-    folderId: opts.folderId,
-    membershipId: opts.membershipId,
-    membershipRole: opts.membershipRole,
-    permission: "review",
-  });
-  if (review.ok) return null;
-  return { ok: false, error: "You can’t edit this task while it is in review or done." };
+  const error = await lockedTaskMutationDenied(opts);
+  return error ? { ok: false, error } : null;
 }
 
 async function requireAssigneeWriteAccess(opts: {
@@ -708,26 +702,17 @@ export async function moveTaskToFolderAction(
     status: task.status,
   });
   if (lockedMove) return lockedMove;
-  if (
-    task.status === "CLAIMED" &&
-    task.assigneeId !== user.id &&
-    task.createdById !== user.id &&
-    !canManagePeople(membership.role)
-  ) {
-    const sourceReview = await assertFolderPermission({
-      workspaceId,
-      folderId: task.folderId,
-      membershipId: membership.id,
-      membershipRole: membership.role,
-      permission: "review",
-    });
-    if (!sourceReview.ok) {
-      return {
-        ok: false,
-        error: "You can’t move a claimed task you could not unclaim in this folder.",
-      };
-    }
-  }
+  const claimedMove = await claimedPeerMoveDenied({
+    workspaceId,
+    membershipId: membership.id,
+    membershipRole: membership.role,
+    folderId: task.folderId,
+    userId: user.id,
+    createdById: task.createdById,
+    assigneeId: task.assigneeId,
+    status: task.status,
+  });
+  if (claimedMove) return { ok: false, error: claimedMove };
 
   const dest = await prisma.folder.findFirst({
     where: { id: folderId, workspaceId },

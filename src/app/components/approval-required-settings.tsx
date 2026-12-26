@@ -98,7 +98,6 @@ export function ApprovalRequiredSettings({
           setError(result.error);
           return;
         }
-        setServerSelected(new Set(selected));
         setSaved(true);
         router.refresh();
       } catch {

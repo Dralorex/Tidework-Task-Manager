@@ -663,6 +663,16 @@ describe(
           compAllPlans: false,
         },
       });
+      await prisma.workspaceBilling.create({
+        data: {
+          workspaceId: childA.id,
+          plan: "FREE",
+          status: "ACTIVE",
+          interval: "MONTHLY",
+          seatQuantity: 5,
+          compAllPlans: false,
+        },
+      });
       stripeState.subscriptions.set(`${stamp}-org-sub`, {
         id: `${stamp}-org-sub`,
         metadata: { seats: "6" },
@@ -689,7 +699,10 @@ describe(
       const childBillingAfter = await prisma.workspaceBilling.findUnique({
         where: { workspaceId: childA.id },
       });
-      assert.equal(childBillingAfter?.seatQuantity ?? null, childBillingBefore?.seatQuantity ?? null);
+      assert.ok(childBillingBefore);
+      assert.ok(childBillingAfter);
+      assert.equal(childBillingAfter.seatQuantity, childBillingBefore.seatQuantity);
+      assert.equal(childBillingAfter.stripeSubscriptionId, childBillingBefore.stripeSubscriptionId);
 
       await prisma.workspaceBilling.update({
         where: { workspaceId: master.id },
@@ -739,6 +752,9 @@ describe(
         });
         assert.equal(billing.seatQuantity, seats);
         assert.equal(stripeSeats(sub), seats);
+        const pricesAfter = stripeState.createdPriceCount;
+        await reconcileSubscriptionSeatsToDb(cycleId);
+        assert.equal(stripeState.createdPriceCount, pricesAfter);
         if (seats > 5) {
           assert.equal(seatItemsFor(sub).length, 1);
           assert.equal(billing.stripeSeatItemId, seatItemsFor(sub)[0]?.id);
@@ -815,6 +831,8 @@ describe(
         seatItemsFor(`${stamp}-fail-sub`).some((item) => item.id === billing.stripeSeatItemId),
         true,
       );
+      assert.equal(billing.seatQuantity, 8);
+      assert.equal(stripeSeats(`${stamp}-fail-sub`), 8);
     });
 
     it("Stripe failure after item update or metadata surfaces and retry converges", async () => {
@@ -854,6 +872,34 @@ describe(
       assert.equal(billing.seatQuantity, 9);
       assert.equal(stripeSeats(`${stamp}-dup-sub`), 9);
       assert.equal(seatItemsFor(`${stamp}-dup-sub`).length, 1);
+    });
+
+    it("Stripe failure after item create surfaces and retry keeps one item", async () => {
+      await prisma.workspaceBilling.update({
+        where: { workspaceId: dupWorkspaceId },
+        data: {
+          seatQuantity: 8,
+          stripeSeatItemId: null,
+          stripeBaseItemId: null,
+          compAllPlans: false,
+        },
+      });
+      for (const item of seatItemsFor(`${stamp}-dup-sub`)) {
+        stripeState.items.delete(item.id);
+      }
+      failAfter = "create";
+      await assert.rejects(
+        () => reconcileSubscriptionSeatsToDb(dupWorkspaceId),
+        /forced Stripe failure after item create/,
+      );
+      await reconcileSubscriptionSeatsToDb(dupWorkspaceId);
+      const billing = await prisma.workspaceBilling.findUniqueOrThrow({
+        where: { workspaceId: dupWorkspaceId },
+      });
+      assert.equal(billing.seatQuantity, 8);
+      assert.equal(stripeSeats(`${stamp}-dup-sub`), 8);
+      assert.equal(seatItemsFor(`${stamp}-dup-sub`).length, 1);
+      assert.ok(billing.stripeSeatItemId);
     });
 
     it("concurrent accepts at cap never exceed seats", async () => {
@@ -939,8 +985,8 @@ describe(
       const members = await prisma.membership.count({
         where: { workspaceId: workspace.id },
       });
-      assert.equal(members <= 10, true);
-      assert.equal(results.filter((row) => row.ok).length <= 1, true);
+      assert.equal(members, 10);
+      assert.equal(results.filter((row) => row.ok).length, 1);
       const billing = await prisma.workspaceBilling.findUniqueOrThrow({
         where: { workspaceId: workspace.id },
       });
@@ -1053,8 +1099,12 @@ describe(
         where: { workspaceId: failWorkspaceId },
       });
       assert.equal(stripeSeats(`${stamp}-fail-sub`), billing.seatQuantity);
-      assert.equal(seatItemsFor(`${stamp}-fail-sub`).length, billing.seatQuantity > 5 ? 1 : 0);
-      assert.equal(billing.seatQuantity >= 6, true);
+      assert.equal(seatItemsFor(`${stamp}-fail-sub`).length, 1);
+      assert.equal(billing.pendingSeatQuantity, null);
+      assert.equal(
+        billing.seatQuantity === 6 || billing.seatQuantity === 9,
+        true,
+      );
     });
 
     it("webhook lowers DB seats to Stripe truth", async () => {

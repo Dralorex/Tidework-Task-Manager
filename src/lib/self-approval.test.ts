@@ -39,12 +39,15 @@ type CompleteOwnTaskAction =
   typeof import("../app/actions/tasks").completeOwnTaskAction;
 type ReviewTaskAction = typeof import("../app/actions/tasks").reviewTaskAction;
 type CreateTaskAction = typeof import("../app/actions/tasks").createTaskAction;
+type MoveTaskToFolderAction =
+  typeof import("../app/actions/tasks").moveTaskToFolderAction;
 
 let claimTaskAction: ClaimTaskAction;
 let completeTaskAction: CompleteTaskAction;
 let completeOwnTaskAction: CompleteOwnTaskAction;
 let reviewTaskAction: ReviewTaskAction;
 let createTaskAction: CreateTaskAction;
+let moveTaskToFolderAction: MoveTaskToFolderAction;
 
 type Actor = { userId: string; token: string };
 
@@ -131,6 +134,7 @@ describe(
         completeOwnTaskAction,
         reviewTaskAction,
         createTaskAction,
+        moveTaskToFolderAction,
       } = await import("../app/actions/tasks"));
 
       const ownerUser = await makeUser("owner");
@@ -346,6 +350,33 @@ describe(
       assert.equal(completed.ok, true, completed.ok ? "" : completed.error);
       const done = await prisma.task.findUniqueOrThrow({ where: { id: task.id } });
       assert.equal(done.status, "DONE");
+    });
+
+    it("5. self-approval stays rejected after a folder move", async () => {
+      const dest = await prisma.folder.create({
+        data: { workspaceId, name: `${stamp}-dest` },
+      });
+      const taskId = await claimedInReview({
+        workspaceId,
+        folderId,
+        creator: owner,
+        claimer: reviewerA,
+        name: `${stamp}-moved-self`,
+      });
+      sessionToken = reviewerA.token;
+      const moved = await moveTaskToFolderAction(
+        null,
+        form({ workspaceId, taskId, folderId: dest.id }),
+      );
+      assert.equal(moved.ok, true, moved.ok ? "" : moved.error);
+      const approve = await reviewTaskAction(
+        null,
+        form({ workspaceId, taskId, decision: "approve" }),
+      );
+      assert.equal(approve.ok, false);
+      const task = await prisma.task.findUniqueOrThrow({ where: { id: taskId } });
+      assert.equal(task.status, "IN_REVIEW");
+      assert.equal(task.folderId, dest.id);
     });
   },
 );

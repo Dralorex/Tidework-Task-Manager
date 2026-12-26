@@ -1,6 +1,6 @@
 "use client";
 
-import { useActionState, useState } from "react";
+import { useActionState, useRef, useState } from "react";
 import { useFormStatus } from "react-dom";
 import { useRouter } from "next/navigation";
 import type { ActionResult } from "@/app/actions/auth";
@@ -91,7 +91,9 @@ export function InlineActionForm({
   onSuccess?: () => void;
 }) {
   const router = useRouter();
+  const submitLock = useRef(false);
   const [pending, setPending] = useState(false);
+  const [locked, setLocked] = useState(false);
   const [state, setState] = useState<ActionResult | null>(null);
   const submitBase =
     submitVariant === "primary"
@@ -100,11 +102,13 @@ export function InlineActionForm({
 
   async function onSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (pending) return;
+    if (submitLock.current || pending || locked) return;
+    submitLock.current = true;
     const form = event.currentTarget;
     const formData = new FormData(form);
     setPending(true);
-    let redirecting = false;
+    setState(null);
+    let hold = false;
     try {
       let result = await action(null, formData);
       if (result && !result.ok && result.needsConfirm) {
@@ -119,18 +123,24 @@ export function InlineActionForm({
       if (result && !result.ok) {
         return;
       }
+      hold = true;
+      setLocked(true);
       if (successMessage) showAppToast(successMessage);
       onSuccess?.();
       router.refresh();
     } catch (error) {
       if (isNextRedirectError(error)) {
-        redirecting = true;
+        hold = true;
+        setLocked(true);
         throw error;
       }
       const message = "Something went wrong. Try again.";
       setState({ ok: false, error: message });
     } finally {
-      if (!redirecting) setPending(false);
+      if (!hold) {
+        submitLock.current = false;
+        setPending(false);
+      }
     }
   }
 
@@ -151,7 +161,7 @@ export function InlineActionForm({
       ) : null}
       <button
         type="submit"
-        disabled={pending}
+        disabled={pending || locked}
         className={`${submitBase} ${submitClassName ?? ""} disabled:opacity-60`.trim()}
       >
         {pending ? "Working…" : submitLabel}

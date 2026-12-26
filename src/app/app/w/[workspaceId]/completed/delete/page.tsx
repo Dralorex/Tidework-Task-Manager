@@ -46,7 +46,11 @@ export default async function CompletedDeletePage({
     : null;
   const [workspace, completedCount, undos] = await Promise.all([
     prisma.workspace.findUnique({ where: { id: workspaceId }, select: { name: true } }),
-    countCompletedInScope(workspaceId, folder ? folderId : null),
+    countCompletedInScope(workspaceId, folder ? folderId : null, {
+      userId: user.id,
+      membershipId: membership.id,
+      role: membership.role,
+    }),
     openUndoBatches(workspaceId),
   ]);
   if (!workspace) notFound();

@@ -269,7 +269,11 @@ export default async function WorkspacePage({
     visibleFolders.filter((f) => f.canAccess).map((f) => f.id),
   );
 
-  const folders = folderRecords;
+  const seeHiddenFolders = canManagePeople(folderViewer.role);
+  const visibleFolderIds = new Set(visibleFolders.map((folder) => folder.id));
+  const folders = seeHiddenFolders
+    ? folderRecords
+    : folderRecords.filter((folder) => visibleFolderIds.has(folder.id));
   const activeFolders = folders.filter((f) => !isArchived(f));
   const roleOptions = workspaceRoles.map((r) => ({ id: r.id, name: r.name }));
 
@@ -1118,7 +1122,7 @@ export default async function WorkspacePage({
                 />
               </ChatSidebarSection>
             ),
-            roles: (
+            roles: canManageRoles ? (
               <WorkspaceRolesPanel
                 workspaceId={workspaceId}
                 roles={workspaceRoles.map((r) => ({
@@ -1128,7 +1132,9 @@ export default async function WorkspacePage({
                   hideFolders: r.hideFolders,
                 }))}
                 canManage={canManageRoles}
-                folders={activeFolders.map((folder) => ({
+                folders={folderRecords
+                  .filter((folder) => !isArchived(folder))
+                  .map((folder) => ({
                   id: folder.id,
                   name: folder.name,
                   parentId: folder.parentId,
@@ -1136,7 +1142,9 @@ export default async function WorkspacePage({
                     folder.requiredRoles.length > 0 || folder.hideFromUnauthorized,
                   alwaysAccessible: folder.alwaysAccessible,
                 }))}
-                grants={activeFolders.flatMap((folder) =>
+                grants={folderRecords
+                  .filter((folder) => !isArchived(folder))
+                  .flatMap((folder) =>
                   folder.requiredRoles.map((grant) => ({
                     folderId: folder.id,
                     roleId: grant.roleId,
@@ -1147,7 +1155,7 @@ export default async function WorkspacePage({
                   })),
                 )}
               />
-            ),
+            ) : null,
             approval: isOwner ? (
               <ApprovalRequiredSettings
                 workspaceId={workspaceId}

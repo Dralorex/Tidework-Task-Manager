@@ -115,7 +115,7 @@ async function makeTask(opts: {
   folderId: string;
   createdById: string;
   assigneeId?: string;
-  status?: "OPEN" | "CLAIMED";
+  status?: "OPEN" | "CLAIMED" | "IN_REVIEW" | "DONE";
 }) {
   return prisma.task.create({
     data: {
@@ -468,5 +468,104 @@ describe("secondary task edit paths", { skip: skipDb ? "Needs a local or test-na
     assert.equal(isNotFound(moved), false);
     const still = await prisma.task.findUnique({ where: { id: task.id } });
     assert.equal(still?.folderId, openFolderId);
+  });
+
+  it("5. canClaim peer calendar-move of IN_REVIEW or DONE is rejected; creator, reviewer, and admin pass; OPEN claim passes", async () => {
+    const reviewRole = await prisma.workspaceRole.create({
+      data: { workspaceId, name: `${stamp}-review` },
+    });
+    const lockedFolder = await prisma.folder.create({
+      data: {
+        workspaceId,
+        name: `${stamp}-locked-cal`,
+        hideFromUnauthorized: true,
+        requiredRoles: {
+          create: [
+            {
+              roleId: reviewRole.id,
+              canView: true,
+              canClaim: false,
+              canReview: true,
+              canAdmin: false,
+            },
+            {
+              roleId: (
+                await prisma.workspaceRole.findFirstOrThrow({
+                  where: { workspaceId, name: `${stamp}-claim` },
+                })
+              ).id,
+              canView: true,
+              canClaim: true,
+              canReview: false,
+              canAdmin: false,
+            },
+            {
+              roleId: (
+                await prisma.workspaceRole.findFirstOrThrow({
+                  where: { workspaceId, name: `${stamp}-view` },
+                })
+              ).id,
+              canView: true,
+              canClaim: false,
+              canReview: false,
+              canAdmin: false,
+            },
+          ],
+        },
+      },
+    });
+    const reviewer = await makeMember("reviewer", "MEMBER", reviewRole.id);
+    const reviewTask = await makeTask({
+      folderId: lockedFolder.id,
+      createdById: viewOnlyCreator.userId,
+      assigneeId: claimMember.userId,
+      status: "IN_REVIEW",
+    });
+    const doneTask = await makeTask({
+      folderId: lockedFolder.id,
+      createdById: viewOnlyCreator.userId,
+      status: "DONE",
+    });
+    asActor(claimMember);
+    const peerReview = await moveCalendarItemAction("task", reviewTask.id, "2026-12-23");
+    const peerDone = await moveCalendarItemAction("task", doneTask.id, "2026-12-23");
+    assert.equal(peerReview.ok, false);
+    assert.equal(peerDone.ok, false);
+
+    asActor(viewOnlyCreator);
+    const creatorMove = await moveCalendarItemAction("task", reviewTask.id, "2026-12-24");
+    assert.equal(creatorMove.ok, true, creatorMove.ok ? "" : creatorMove.error);
+
+    asActor(reviewer);
+    const reviewerMove = await moveCalendarItemAction("task", doneTask.id, "2026-12-24");
+    assert.equal(reviewerMove.ok, true, reviewerMove.ok ? "" : reviewerMove.error);
+
+    const adminTask = await makeTask({
+      folderId: lockedFolder.id,
+      createdById: viewOnlyCreator.userId,
+      status: "DONE",
+    });
+    asActor(workspaceAdmin);
+    const adminMove = await moveCalendarItemAction("task", adminTask.id, "2026-12-24");
+    assert.equal(adminMove.ok, true, adminMove.ok ? "" : adminMove.error);
+
+    const openTask = await makeTask({
+      folderId: openFolderId,
+      createdById: viewOnlyCreator.userId,
+      status: "OPEN",
+    });
+    asActor(claimMember);
+    const openMove = await moveCalendarItemAction("task", openTask.id, "2026-12-24");
+    assert.equal(openMove.ok, true, openMove.ok ? "" : openMove.error);
+
+    const claimed = await makeTask({
+      folderId: lockedFolder.id,
+      createdById: viewOnlyCreator.userId,
+      assigneeId: viewOnlyCreator.userId,
+      status: "CLAIMED",
+    });
+    asActor(claimMember);
+    const claimedPeer = await moveCalendarItemAction("task", claimed.id, "2026-12-25");
+    assert.equal(claimedPeer.ok, false);
   });
 });

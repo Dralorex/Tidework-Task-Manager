@@ -1,5 +1,9 @@
 import "server-only";
+import type { Role } from "@/generated/prisma/client";
 import { prisma } from "@/lib/db";
+import { loadMembershipFolderAccess } from "@/lib/folder-access";
+import { canDeleteTask } from "@/lib/folder-permissions";
+import { canManagePeople } from "@/lib/permissions";
 import { undoExpiresAt } from "@/lib/undo";
 
 type HistoryRow = {
@@ -9,6 +13,12 @@ type HistoryRow = {
   type: string;
   message: string;
   createdAt: string;
+};
+
+type CompletedActor = {
+  userId: string;
+  membershipId: string;
+  role: Role;
 };
 
 async function scopeFolderIds(workspaceId: string, folderId: string | null) {
@@ -34,30 +44,61 @@ async function scopeFolderIds(workspaceId: string, folderId: string | null) {
   return ids;
 }
 
-function completedWhere(workspaceId: string, folderIds: string[] | null) {
-  return {
+async function authorizedCompletedTasks(
+  workspaceId: string,
+  folderId: string | null,
+  actor: CompletedActor,
+) {
+  const folderIds = await scopeFolderIds(workspaceId, folderId);
+  const tasks = await prisma.task.findMany({
+    where: {
+      workspaceId,
+      status: "DONE",
+      deletedAt: null,
+      ...(folderIds ? { folderId: { in: folderIds } } : {}),
+    },
+    select: { id: true, folderId: true, createdById: true },
+  });
+  if (canManagePeople(actor.role)) return tasks;
+  const access = await loadMembershipFolderAccess({
     workspaceId,
-    status: "DONE" as const,
-    deletedAt: null,
-    ...(folderIds ? { folderId: { in: folderIds } } : {}),
-  };
+    membershipId: actor.membershipId,
+    membershipRole: actor.role,
+  });
+  return tasks.filter((task) =>
+    canDeleteTask(task.folderId, access.byId, access.userRoleIds, {
+      membershipRole: actor.role,
+      userId: actor.userId,
+      createdById: task.createdById,
+    }),
+  );
 }
 
-export async function countCompletedInScope(workspaceId: string, folderId: string | null) {
-  const folderIds = await scopeFolderIds(workspaceId, folderId);
-  return prisma.task.count({ where: completedWhere(workspaceId, folderIds) });
+export async function countCompletedInScope(
+  workspaceId: string,
+  folderId: string | null,
+  actor: CompletedActor,
+) {
+  const tasks = await authorizedCompletedTasks(workspaceId, folderId, actor);
+  return tasks.length;
 }
 
 export async function deleteCompletedHistory(opts: {
   workspaceId: string;
   actorId: string;
+  membershipId: string;
+  role: Role;
   folderId?: string | null;
 }) {
-  const folderIds = await scopeFolderIds(opts.workspaceId, opts.folderId ?? null);
-  const tasks = await prisma.task.findMany({
-    where: completedWhere(opts.workspaceId, folderIds),
-    select: { id: true },
-  });
+  const tasks = await authorizedCompletedTasks(
+    opts.workspaceId,
+    opts.folderId ?? null,
+    {
+      userId: opts.actorId,
+      membershipId: opts.membershipId,
+      role: opts.role,
+    },
+  );
   const taskIds = tasks.map((task) => task.id);
   if (taskIds.length === 0) {
     return { ok: false as const, error: "There are no completed tasks." };
@@ -98,13 +139,19 @@ export async function deleteCompletedHistory(opts: {
 export async function deleteCompletedTasks(opts: {
   workspaceId: string;
   actorId: string;
+  membershipId: string;
+  role: Role;
   folderId?: string | null;
 }) {
-  const folderIds = await scopeFolderIds(opts.workspaceId, opts.folderId ?? null);
-  const tasks = await prisma.task.findMany({
-    where: completedWhere(opts.workspaceId, folderIds),
-    select: { id: true },
-  });
+  const tasks = await authorizedCompletedTasks(
+    opts.workspaceId,
+    opts.folderId ?? null,
+    {
+      userId: opts.actorId,
+      membershipId: opts.membershipId,
+      role: opts.role,
+    },
+  );
   if (tasks.length === 0) {
     return { ok: false as const, error: "There are no completed tasks." };
   }

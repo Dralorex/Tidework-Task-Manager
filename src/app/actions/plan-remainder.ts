@@ -48,6 +48,8 @@ export async function deleteCompletedHistoryAction(
   const result = await deleteCompletedHistory({
     workspaceId,
     actorId: gate.user.id,
+    membershipId: gate.membership.id,
+    role: gate.membership.role,
     folderId,
   });
   revalidatePath(`/app/w/${workspaceId}`);
@@ -65,6 +67,8 @@ export async function deleteCompletedTasksAction(
   const result = await deleteCompletedTasks({
     workspaceId,
     actorId: gate.user.id,
+    membershipId: gate.membership.id,
+    role: gate.membership.role,
     folderId,
   });
   revalidatePath(`/app/w/${workspaceId}`);
