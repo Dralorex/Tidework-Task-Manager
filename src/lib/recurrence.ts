@@ -98,36 +98,38 @@ export async function spawnNextRecurringTask(
   const dueDate = nextDueDate(from, cadence, weekDays, monthDays);
   const seriesId = task.recurrenceSeriesId ?? task.id;
 
-  const existing = await prisma.task.findFirst({
-    where: {
-      recurrenceSeriesId: seriesId,
-      dueDate,
-      status: { not: "DONE" },
-      deletedAt: null,
-    },
-  });
-  if (existing) return existing;
-
   const assigneeId = resolveNextAssignee(task, nextAssigneeMode);
 
-  const next = await prisma.task.create({
-    data: {
-      workspaceId: task.workspaceId,
-      folderId: task.folderId,
-      name: task.name,
-      description: task.description,
-      priority: task.priority,
-      dueDate,
-      status: "OPEN",
-      assigneeId,
-      createdById: task.createdById,
-      recurrenceCadence: task.recurrenceCadence,
-      recurrenceWeekDays: task.recurrenceWeekDays,
-      recurrenceMonthDays: task.recurrenceMonthDays,
-      recurrenceSpawnMode: task.recurrenceSpawnMode,
-      recurrenceNextAssignee: task.recurrenceNextAssignee,
-      recurrenceSeriesId: seriesId,
-    },
+  const next = await prisma.$transaction(async (tx) => {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${seriesId}))`;
+    const existing = await tx.task.findFirst({
+      where: {
+        recurrenceSeriesId: seriesId,
+        dueDate,
+        status: { not: "DONE" },
+        deletedAt: null,
+      },
+    });
+    if (existing) return existing;
+    return tx.task.create({
+      data: {
+        workspaceId: task.workspaceId,
+        folderId: task.folderId,
+        name: task.name,
+        description: task.description,
+        priority: task.priority,
+        dueDate,
+        status: "OPEN",
+        assigneeId,
+        createdById: task.createdById,
+        recurrenceCadence: task.recurrenceCadence,
+        recurrenceWeekDays: task.recurrenceWeekDays,
+        recurrenceMonthDays: task.recurrenceMonthDays,
+        recurrenceSpawnMode: task.recurrenceSpawnMode,
+        recurrenceNextAssignee: task.recurrenceNextAssignee,
+        recurrenceSeriesId: seriesId,
+      },
+    });
   });
 
   await recordTaskActivity({

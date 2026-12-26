@@ -138,6 +138,8 @@ test.describe("hidden folder payload", () => {
       const notesHtml = await editorPage.content();
       expect(notesHtml).not.toContain(fixture.legacyTitle);
       expect(notesHtml).not.toContain(fixture.legacyBody);
+      expect(notesHtml).not.toContain(`${fixture.legacyTitle}-null`);
+      expect(notesHtml).not.toContain(`${fixture.legacyBody}-null`);
       await expect(editorPage.getByText(fixture.legacyTitle)).toHaveCount(0);
       await expect(editorPage.getByText(fixture.legacyBody)).toHaveCount(0);
     } finally {

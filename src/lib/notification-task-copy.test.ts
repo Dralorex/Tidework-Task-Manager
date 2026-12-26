@@ -50,6 +50,15 @@ describe("notification task copy", () => {
       }),
       true,
     );
+    assert.equal(
+      notificationShowsTaskCopy({
+        taskId: undefined,
+        task: null,
+        canSeeFolder: false,
+        taskAlert: true,
+      }),
+      false,
+    );
   });
 
   it("renders generic copy for legacy meta with taskId null", () => {
@@ -64,14 +73,12 @@ describe("notification task copy", () => {
   });
 
   it("redacts a task alert whose meta taskId is undefined", () => {
-    const taskAlert = true;
-    const metaTaskId = undefined;
-    const taskId = taskAlert && metaTaskId == null ? null : metaTaskId;
     assert.equal(
       notificationShowsTaskCopy({
-        taskId,
+        taskId: undefined,
         task: null,
         canSeeFolder: true,
+        taskAlert: true,
       }),
       false,
     );

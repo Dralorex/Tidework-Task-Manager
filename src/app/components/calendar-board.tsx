@@ -983,7 +983,11 @@ export function CalendarBoard({
           setDragError(result.error);
           return;
         }
-        router.refresh();
+        try {
+          router.refresh();
+        } catch {
+          setDragError("Saved. Reload if the page does not update.");
+        }
       } catch (error) {
         if (isNextRedirectError(error)) throw error;
         setLocalEvents(prev);

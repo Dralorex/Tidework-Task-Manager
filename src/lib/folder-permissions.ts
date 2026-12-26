@@ -485,8 +485,12 @@ export function canFolderPermission(
     if (seen.has(current.id)) break;
     seen.add(current.id);
     const isTarget = current.id === folderId;
-    const openAncestor = !isTarget && folderIsOpen(current);
-    if (!openAncestor && !folderAllowsLocalPermission(current, userRoleIds, permission)) {
+    const viewFloorAncestor =
+      !isTarget && (folderIsOpen(current) || current.alwaysAccessible);
+    if (
+      !viewFloorAncestor &&
+      !folderAllowsLocalPermission(current, userRoleIds, permission)
+    ) {
       return false;
     }
     current = current.parentId

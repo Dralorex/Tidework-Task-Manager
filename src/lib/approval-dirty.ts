@@ -47,3 +47,22 @@ export function absorbServerMembers(opts: {
   }
   return { nextServer, nextSelected: next };
 }
+
+export function sameMemberConflict(opts: {
+  current: Set<string>;
+  previousBaseline: Set<string>;
+  members: ApprovalMemberStamp[];
+}) {
+  const dirty = dirtyAgainst(
+    opts.current,
+    opts.previousBaseline,
+    opts.members.map((member) => member.userId),
+  );
+  const nextServer = selectedFromMembers(opts.members);
+  for (const userId of dirty) {
+    if (opts.previousBaseline.has(userId) !== nextServer.has(userId)) {
+      return userId;
+    }
+  }
+  return null;
+}

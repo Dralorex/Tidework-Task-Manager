@@ -1143,6 +1143,7 @@ export default async function WorkspacePage({
                   restricted:
                     folder.requiredRoles.length > 0 || folder.hideFromUnauthorized,
                   alwaysAccessible: folder.alwaysAccessible,
+                  updatedAt: folder.updatedAt.toISOString(),
                 }))}
                 grants={folderRecords
                   .filter((folder) => !isArchived(folder))

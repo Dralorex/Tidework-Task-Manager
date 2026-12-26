@@ -2,6 +2,7 @@
 
 import { revalidatePath } from "next/cache";
 import { requireUser } from "@/lib/auth";
+import { cookies } from "next/headers";
 import {
   pushAlertInboxForUsers,
   pushRefreshForUsers,
@@ -308,6 +309,18 @@ async function mutateIfTaskUnchanged(
   });
 }
 
+async function membershipOrHidden(
+  workspaceId: string,
+  userId: string,
+  error: string,
+) {
+  try {
+    return { ok: true as const, membership: await requireMembership(workspaceId, userId) };
+  } catch {
+    return { ok: false as const, error };
+  }
+}
+
 async function membershipStillCurrent(membership: {
   id: string;
   role: string;
@@ -407,7 +420,13 @@ export async function createFolderAction(
   const parentRaw = String(formData.get("parentId") ?? "").trim();
   const parentId = parentRaw || null;
 
-  const membership = await requireMembership(workspaceId, user.id);
+  const memberAccess = await membershipOrHidden(
+    workspaceId,
+    user.id,
+    "Folder not found.",
+  );
+  if (!memberAccess.ok) return memberAccess;
+  const membership = memberAccess.membership;
   if (!canEditContent(membership.role) && !parentId) {
     return { ok: false, error: "Members can’t create folders." };
   }
@@ -544,18 +563,44 @@ export async function createFolderAction(
   ) {
     if (alwaysAccessible && createdGrants.length === 0) {
       const parentRestricted =
-        parent.alwaysAccessible ||
-        parent.hideFromUnauthorized ||
-        parent.requiredRoles.length > 0;
+        !parent.alwaysAccessible &&
+        (parent.hideFromUnauthorized || parent.requiredRoles.length > 0);
       if (parentRestricted && canSetAccess) {
-        const confirmKey = `always-child:${parent.id}`;
-        if (String(formData.get("confirmRestrict") ?? "") !== confirmKey) {
+        const { folderGrantConfirmKey, folderGrantConfirmMatches } = await import(
+          "@/lib/folder-grant-confirm"
+        );
+        const store = await cookies();
+        const secret =
+          store.get("rowgon_session")?.value ??
+          store.get("tidework_session")?.value ??
+          "";
+        const confirmInput = {
+          workspaceId,
+          actorId: user.id,
+          folderId: parent.id,
+          grants: [],
+          allOpen: false,
+          alwaysAccessible: true,
+          alwaysVisible: false,
+          hideFromUnauthorized: true,
+          losers: [],
+          message: "always-child",
+          folderUpdatedAt: parent.updatedAt.getTime(),
+        };
+        const confirmKey = folderGrantConfirmKey(confirmInput, secret);
+        if (
+          !folderGrantConfirmMatches(
+            String(formData.get("confirmRestrict") ?? ""),
+            confirmInput,
+            secret,
+          )
+        ) {
           return {
             ok: false,
             needsConfirm: true,
             confirmKey,
             error:
-              "This always-viewable folder sits under a restricted parent. Ancestor limits still cap claim, review, and admin.",
+              "This always-viewable folder sits under a restricted parent. Restricted ancestors still cap claim, review, and admin.",
           };
         }
       }
@@ -567,15 +612,22 @@ export async function createFolderAction(
     const folders = await loadFolderAccessRows(workspaceId);
     const exceeds = createdGrants.some((grant) => {
       let current = folders.find((row) => row.id === parent.id);
-      let allowed = current
-        ? localGrantForRole(current, grant.roleId)
-        : { canView: true, canClaim: true, canReview: true, canAdmin: true };
+      let allowed = current?.alwaysAccessible
+        ? { canView: true, canClaim: true, canReview: true, canAdmin: true }
+        : current
+          ? localGrantForRole(current, grant.roleId)
+          : { canView: true, canClaim: true, canReview: true, canAdmin: true };
       const seen = new Set<string>();
       while (current?.parentId && !seen.has(current.id)) {
         seen.add(current.id);
         const ancestor = folders.find((row) => row.id === current?.parentId);
         if (!ancestor) break;
-        allowed = minGrantFlags(allowed, localGrantForRole(ancestor, grant.roleId));
+        if (!ancestor.alwaysAccessible) {
+          allowed = minGrantFlags(
+            allowed,
+            localGrantForRole(ancestor, grant.roleId),
+          );
+        }
         current = ancestor;
       }
       return (
@@ -592,7 +644,7 @@ export async function createFolderAction(
           error: "Folder admins can’t grant access beyond the parent folder.",
         };
       }
-      const { folderGrantConfirmKey, folderGrantMemberLosers } = await import(
+      const { folderGrantConfirmKey, folderGrantConfirmMatches } = await import(
         "@/lib/folder-grant-confirm"
       );
       const affected = await prisma.membership.findMany({
@@ -609,15 +661,31 @@ export async function createFolderAction(
       const losers = affected
         .map((row) => row.user.username)
         .sort((a, b) => a.localeCompare(b));
-      const confirmKey = folderGrantConfirmKey({
+      const store = await cookies();
+      const secret =
+        store.get("rowgon_session")?.value ??
+        store.get("tidework_session")?.value ??
+        "";
+      const confirmInput = {
+        workspaceId,
+        actorId: user.id,
         folderId: parent.id,
         grants: createdGrants,
         allOpen: false,
         alwaysAccessible,
+        alwaysVisible: false,
         hideFromUnauthorized,
         losers,
-      });
-      if (String(formData.get("confirmRestrict") ?? "") !== confirmKey) {
+        folderUpdatedAt: parent.updatedAt.getTime(),
+      };
+      const confirmKey = folderGrantConfirmKey(confirmInput, secret);
+      if (
+        !folderGrantConfirmMatches(
+          String(formData.get("confirmRestrict") ?? ""),
+          confirmInput,
+          secret,
+        )
+      ) {
         const roleRows = await prisma.workspaceRole.findMany({
           where: { workspaceId, id: { in: createdGrants.map((grant) => grant.roleId) } },
           select: { name: true },
@@ -664,7 +732,13 @@ export async function renameFolderAction(
   const workspaceId = String(formData.get("workspaceId") ?? "");
   const folderId = String(formData.get("folderId") ?? "");
 
-  const membership = await requireMembership(workspaceId, user.id);
+  const memberAccess = await membershipOrHidden(
+    workspaceId,
+    user.id,
+    "Folder not found.",
+  );
+  if (!memberAccess.ok) return memberAccess;
+  const membership = memberAccess.membership;
 
   const name = String(formData.get("name") ?? "").trim();
   if (!name) return { ok: false, error: "Folder needs a name." };
@@ -712,7 +786,13 @@ export async function moveFolderAction(
   const parentRaw = String(formData.get("parentId") ?? "").trim();
   const newParentId = parentRaw || null;
 
-  const membership = await requireMembership(workspaceId, user.id);
+  const memberAccess = await membershipOrHidden(
+    workspaceId,
+    user.id,
+    "Folder not found.",
+  );
+  if (!memberAccess.ok) return memberAccess;
+  const membership = memberAccess.membership;
 
   const workspace = await prisma.workspace.findUniqueOrThrow({
     where: { id: workspaceId },
@@ -821,14 +901,71 @@ export async function moveFolderAction(
     }
   }
 
-  await prisma.folder.update({
-    where: { id: folderId },
-    data: { parentId: newParentId },
-  });
-  if (newParentId) {
-    const { clampFolderTreeToParent } = await import("@/lib/folder-access");
-    await clampFolderTreeToParent(workspaceId, folderId);
+  const { loadFolderAccessRows } = await import("@/lib/folder-access");
+  const tree = await loadFolderAccessRows(workspaceId);
+  const moving = tree.find((row) => row.id === folderId);
+  if (!moving) return { ok: false, error: "Folder not found." };
+  const descendantIds = await collectFolderDescendantIds(workspaceId, folderId);
+  if (!workspaceAdmin && !newParentId) {
+    let current = moving.parentId
+      ? tree.find((row) => row.id === moving.parentId)
+      : undefined;
+    const seen = new Set<string>();
+    while (current) {
+      if (seen.has(current.id)) break;
+      seen.add(current.id);
+      if (
+        !current.alwaysAccessible &&
+        (!folderIsOpen(current) || current.hideFromUnauthorized)
+      ) {
+        return {
+          ok: false,
+          error:
+            "Only workspace admins can move a folder out from under a restricted ancestor.",
+        };
+      }
+      current = current.parentId
+        ? tree.find((row) => row.id === current?.parentId)
+        : undefined;
+    }
+    for (const descendantId of descendantIds) {
+      const descendant = tree.find((row) => row.id === descendantId);
+      if (
+        descendant &&
+        !descendant.alwaysAccessible &&
+        (!folderIsOpen(descendant) || descendant.hideFromUnauthorized)
+      ) {
+        return {
+          ok: false,
+          error:
+            "Only workspace admins can move a folder tree that still has restricted descendants.",
+        };
+      }
+    }
   }
+  if (newParentId) {
+    const dest = tree.find((row) => row.id === newParentId);
+    if (!dest) return { ok: false, error: "Destination folder not found." };
+  }
+
+  await prisma.$transaction(async (tx) => {
+    await tx.$executeRaw`SELECT id FROM "Folder" WHERE id = ${folderId} FOR UPDATE`;
+    if (newParentId) {
+      await tx.$executeRaw`SELECT id FROM "Folder" WHERE id = ${newParentId} FOR UPDATE`;
+    }
+    await tx.folder.update({
+      where: { id: folderId },
+      data: { parentId: newParentId, updatedAt: new Date() },
+    });
+    if (descendantIds.length > 0) {
+      await tx.folder.updateMany({
+        where: { id: { in: descendantIds } },
+        data: { updatedAt: new Date() },
+      });
+    }
+  });
+  const { clampFolderTreeToParent } = await import("@/lib/folder-access");
+  await clampFolderTreeToParent(workspaceId, folderId);
 
   touched(workspaceId);
   revalidatePath("/app", "layout");
@@ -845,7 +982,13 @@ export async function moveTaskToFolderAction(
   const taskId = String(formData.get("taskId") ?? "");
   const folderId = String(formData.get("folderId") ?? "").trim();
 
-  const membership = await requireMembership(workspaceId, user.id);
+  const memberAccess = await membershipOrHidden(
+    workspaceId,
+    user.id,
+    "Task not found.",
+  );
+  if (!memberAccess.ok) return memberAccess;
+  const membership = memberAccess.membership;
 
   if (!folderId) return { ok: false, error: "Pick a destination folder." };
 
@@ -966,7 +1109,13 @@ export async function deleteFolderAction(
   const workspaceId = String(formData.get("workspaceId") ?? "");
   const folderId = String(formData.get("folderId") ?? "");
 
-  const membership = await requireMembership(workspaceId, user.id);
+  const memberAccess = await membershipOrHidden(
+    workspaceId,
+    user.id,
+    "Folder not found.",
+  );
+  if (!memberAccess.ok) return memberAccess;
+  const membership = memberAccess.membership;
 
   const folder = await prisma.folder.findFirst({
     where: { id: folderId, workspaceId },
@@ -1008,7 +1157,13 @@ export async function createTaskAction(
   const workspaceId = String(formData.get("workspaceId") ?? "");
   const folderId = String(formData.get("folderId") ?? "");
 
-  const membership = await requireMembership(workspaceId, user.id);
+  const memberAccess = await membershipOrHidden(
+    workspaceId,
+    user.id,
+    "Task not found.",
+  );
+  if (!memberAccess.ok) return memberAccess;
+  const membership = memberAccess.membership;
 
   const workspace = await prisma.workspace.findUniqueOrThrow({
     where: { id: workspaceId },
@@ -1228,16 +1383,19 @@ export async function assignTaskAction(
   const taskId = String(formData.get("taskId") ?? "");
   const assignTo = String(formData.get("assignTo") ?? "").trim();
 
-  const membership = await requireMembership(workspaceId, user.id);
+  const memberAccess = await membershipOrHidden(
+    workspaceId,
+    user.id,
+    "Task not found.",
+  );
+  if (!memberAccess.ok) return memberAccess;
+  const membership = memberAccess.membership;
 
   const task = await prisma.task.findFirst({
     where: { id: taskId, workspaceId, deletedAt: null },
     include: { folder: { select: { updatedAt: true } } },
   });
   if (!task) return { ok: false, error: "Task not found." };
-  if (task.status !== "OPEN") {
-    return { ok: false, error: "Only open tasks can be auto-assigned." };
-  }
 
   const denied = await requireTaskEditAccess({
     workspaceId,
@@ -1248,6 +1406,9 @@ export async function assignTaskAction(
     createdById: task.createdById,
   });
   if (denied) return denied;
+  if (task.status !== "OPEN") {
+    return { ok: false, error: "Only open tasks can be auto-assigned." };
+  }
   const claimedPeer = await requireClaimedPeerMutation({
     workspaceId,
     membershipId: membership.id,
@@ -1286,6 +1447,7 @@ export async function assignTaskAction(
   if (!targetMembership) {
     return { ok: false, error: "Assignee must be a workspace member." };
   }
+  const targetStamp = targetMembership.updatedAt;
   const targetAccess = await loadMembershipFolderAccess({
     workspaceId,
     membershipId: targetMembership.id,
@@ -1303,6 +1465,16 @@ export async function assignTaskAction(
     return { ok: false, error: "That member can’t claim tasks in this folder." };
   }
 
+  const targetStill = await prisma.membership.findUnique({
+    where: { id: targetMembership.id },
+    select: { updatedAt: true, role: true },
+  });
+  if (
+    !targetStill ||
+    targetStill.updatedAt.getTime() !== targetStamp.getTime()
+  ) {
+    return TASK_CHANGED;
+  }
   const assigned = await writeTaskIfUnchanged(
     task,
     {
@@ -1363,7 +1535,13 @@ export async function claimTaskAction(
   const user = await requireUser();
   const workspaceId = String(formData.get("workspaceId") ?? "");
   const taskId = String(formData.get("taskId") ?? "");
-  const membership = await requireMembership(workspaceId, user.id);
+  const memberAccess = await membershipOrHidden(
+    workspaceId,
+    user.id,
+    "Task not found.",
+  );
+  if (!memberAccess.ok) return memberAccess;
+  const membership = memberAccess.membership;
 
   const task = await prisma.task.findFirst({
     where: { id: taskId, workspaceId, deletedAt: null },
@@ -1442,7 +1620,13 @@ export async function unclaimTaskAction(
   const taskId = String(formData.get("taskId") ?? "");
   const reason = String(formData.get("reason") ?? "").trim();
   const workNote = String(formData.get("workNote") ?? "").trim();
-  const membership = await requireMembership(workspaceId, user.id);
+  const memberAccess = await membershipOrHidden(
+    workspaceId,
+    user.id,
+    "Task not found.",
+  );
+  if (!memberAccess.ok) return memberAccess;
+  const membership = memberAccess.membership;
 
   if (!reason) {
     return { ok: false, error: "Say why you’re unclaiming this task." };
@@ -1538,7 +1722,13 @@ export async function updateTaskAction(
   const workspaceId = String(formData.get("workspaceId") ?? "");
   const taskId = String(formData.get("taskId") ?? "");
 
-  const membership = await requireMembership(workspaceId, user.id);
+  const memberAccess = await membershipOrHidden(
+    workspaceId,
+    user.id,
+    "Task not found.",
+  );
+  if (!memberAccess.ok) return memberAccess;
+  const membership = memberAccess.membership;
 
   const name = String(formData.get("name") ?? "").trim();
   const description = String(formData.get("description") ?? "").trim();
@@ -1627,10 +1817,17 @@ export async function deleteTaskAction(
   const workspaceId = String(formData.get("workspaceId") ?? "");
   const taskId = String(formData.get("taskId") ?? "");
 
-  const membership = await requireMembership(workspaceId, user.id);
+  const memberAccess = await membershipOrHidden(
+    workspaceId,
+    user.id,
+    "Task not found.",
+  );
+  if (!memberAccess.ok) return memberAccess;
+  const membership = memberAccess.membership;
 
   const task = await prisma.task.findFirst({
     where: { id: taskId, workspaceId, deletedAt: null },
+    include: { folder: { select: { updatedAt: true } } },
   });
   if (!task) return { ok: false, error: "Task not found." };
 
@@ -1647,7 +1844,7 @@ export async function deleteTaskAction(
   const deleted = await writeTaskIfUnchanged(
     task,
     { deletedAt: new Date(), deletedById: user.id },
-    await readFolderUpdatedAt(task.folderId),
+    task.folder?.updatedAt ?? (await readFolderUpdatedAt(task.folderId)),
     membership,
   );
   if (!deleted) return TASK_CHANGED;
@@ -1667,15 +1864,19 @@ export async function undoDeleteTaskAction(
   const workspaceId = String(formData.get("workspaceId") ?? "");
   const taskId = String(formData.get("taskId") ?? "");
 
-  const membership = await requireMembership(workspaceId, user.id);
+  const memberAccess = await membershipOrHidden(
+    workspaceId,
+    user.id,
+    "Task not found.",
+  );
+  if (!memberAccess.ok) return memberAccess;
+  const membership = memberAccess.membership;
 
   const task = await prisma.task.findFirst({
     where: { id: taskId, workspaceId, deletedAt: { not: null } },
+    include: { folder: { select: { updatedAt: true } } },
   });
-  if (!task?.deletedAt) return { ok: false, error: "That task is no longer deleted." };
-  if (Date.now() - task.deletedAt.getTime() > TASK_UNDO_WINDOW_MS) {
-    return { ok: false, error: "Undo is no longer available." };
-  }
+  if (!task?.deletedAt) return { ok: false, error: "Task not found." };
 
   const viewDenied = await requireTaskFolderAccess(
     workspaceId,
@@ -1683,7 +1884,10 @@ export async function undoDeleteTaskAction(
     task.folderId,
     membership.role,
   );
-  if (viewDenied) return viewDenied;
+  if (viewDenied) return { ok: false, error: "Task not found." };
+  if (Date.now() - task.deletedAt.getTime() > TASK_UNDO_WINDOW_MS) {
+    return { ok: false, error: "Undo is no longer available." };
+  }
   const adminDenied = await requireFolderAdmin(
     workspaceId,
     membership.id,
@@ -1708,7 +1912,7 @@ export async function undoDeleteTaskAction(
       status: task.status,
       assigneeId: task.assigneeId,
       folderId: task.folderId,
-      folder: { updatedAt: (await readFolderUpdatedAt(task.folderId)) ?? undefined },
+      folder: { updatedAt: task.folder.updatedAt },
       workspace: {
         memberships: {
           some: {
@@ -1740,7 +1944,13 @@ export async function forceUnclaimTaskAction(
   const reason = String(formData.get("reason") ?? "").trim();
   const workNote = String(formData.get("workNote") ?? "").trim();
 
-  const membership = await requireMembership(workspaceId, user.id);
+  const memberAccess = await membershipOrHidden(
+    workspaceId,
+    user.id,
+    "Task not found.",
+  );
+  if (!memberAccess.ok) return memberAccess;
+  const membership = memberAccess.membership;
 
   if (!reason) {
     return { ok: false, error: "Say why you’re force-unclaiming this task." };
@@ -1751,6 +1961,7 @@ export async function forceUnclaimTaskAction(
     include: {
       tags: { include: { tag: true } },
       assignee: true,
+      folder: { select: { updatedAt: true } },
     },
   });
   if (!task) return { ok: false, error: "Task not found." };
@@ -1824,7 +2035,7 @@ export async function forceUnclaimTaskAction(
       lastUnclaimedById: user.id,
       ...CLEARED_COMPLETION_STATE,
     },
-    await readFolderUpdatedAt(task.folderId),
+    task.folder?.updatedAt ?? (await readFolderUpdatedAt(task.folderId)),
     membership,
   );
   if (!forced) return TASK_CHANGED;
@@ -1875,10 +2086,17 @@ export async function completeOwnTaskAction(
   const workspaceId = String(formData.get("workspaceId") ?? "");
   const taskId = String(formData.get("taskId") ?? "");
 
-  const membership = await requireMembership(workspaceId, user.id);
+  const memberAccess = await membershipOrHidden(
+    workspaceId,
+    user.id,
+    "Task not found.",
+  );
+  if (!memberAccess.ok) return memberAccess;
+  const membership = memberAccess.membership;
 
   const task = await prisma.task.findFirst({
     where: { id: taskId, workspaceId, deletedAt: null },
+    include: { folder: { select: { updatedAt: true } } },
   });
   if (!task) return { ok: false, error: "Task not found." };
   const denied = await requireAssigneeWriteAccess({
@@ -1932,7 +2150,7 @@ export async function completeOwnTaskAction(
       lastSendBackReason: null,
       lastSentBackById: null,
     },
-    await readFolderUpdatedAt(task.folderId),
+    task.folder?.updatedAt ?? (await readFolderUpdatedAt(task.folderId)),
     membership,
   );
   if (!completedOwn) return TASK_CHANGED;
@@ -1965,17 +2183,19 @@ export async function undoCompleteTaskAction(
   const workspaceId = String(formData.get("workspaceId") ?? "");
   const taskId = String(formData.get("taskId") ?? "");
 
-  const membership = await requireMembership(workspaceId, user.id);
+  const memberAccess = await membershipOrHidden(
+    workspaceId,
+    user.id,
+    "Task not found.",
+  );
+  if (!memberAccess.ok) return memberAccess;
+  const membership = memberAccess.membership;
 
   const task = await prisma.task.findFirst({
     where: { id: taskId, workspaceId, deletedAt: null },
+    include: { folder: { select: { updatedAt: true } } },
   });
-  if (!task || task.status !== "DONE" || !task.completedAt) {
-    return { ok: false, error: "That task is no longer completed." };
-  }
-  if (Date.now() - task.completedAt.getTime() > TASK_UNDO_WINDOW_MS) {
-    return { ok: false, error: "Undo is no longer available." };
-  }
+  if (!task) return { ok: false, error: "Task not found." };
 
   const denied = await requireTaskFolderAccess(
     workspaceId,
@@ -1983,7 +2203,13 @@ export async function undoCompleteTaskAction(
     task.folderId,
     membership.role,
   );
-  if (denied) return denied;
+  if (denied) return { ok: false, error: "Task not found." };
+  if (task.status !== "DONE" || !task.completedAt) {
+    return { ok: false, error: "That task is no longer completed." };
+  }
+  if (Date.now() - task.completedAt.getTime() > TASK_UNDO_WINDOW_MS) {
+    return { ok: false, error: "Undo is no longer available." };
+  }
 
   const reviewAccess = await assertFolderPermission({
     workspaceId,
@@ -2019,7 +2245,7 @@ export async function undoCompleteTaskAction(
       completedById: null,
       completedSpawnedTaskId: null,
     },
-    await readFolderUpdatedAt(task.folderId),
+    task.folder?.updatedAt ?? (await readFolderUpdatedAt(task.folderId)),
     membership,
   );
   if (!undone) return TASK_CHANGED;
@@ -2053,14 +2279,19 @@ export async function reopenCompletedTaskAction(
   const workspaceId = String(formData.get("workspaceId") ?? "");
   const taskId = String(formData.get("taskId") ?? "");
 
-  const membership = await requireMembership(workspaceId, user.id);
+  const memberAccess = await membershipOrHidden(
+    workspaceId,
+    user.id,
+    "Task not found.",
+  );
+  if (!memberAccess.ok) return memberAccess;
+  const membership = memberAccess.membership;
 
   const task = await prisma.task.findFirst({
     where: { id: taskId, workspaceId, deletedAt: null },
+    include: { folder: { select: { updatedAt: true } } },
   });
-  if (!task || task.status !== "DONE") {
-    return { ok: false, error: "That task isn’t completed." };
-  }
+  if (!task) return { ok: false, error: "Task not found." };
 
   const viewDenied = await requireTaskFolderAccess(
     workspaceId,
@@ -2068,7 +2299,10 @@ export async function reopenCompletedTaskAction(
     task.folderId,
     membership.role,
   );
-  if (viewDenied) return viewDenied;
+  if (viewDenied) return { ok: false, error: "Task not found." };
+  if (task.status !== "DONE") {
+    return { ok: false, error: "That task isn’t completed." };
+  }
   const reviewAccess = await assertFolderPermission({
     workspaceId,
     folderId: task.folderId,
@@ -2088,7 +2322,7 @@ export async function reopenCompletedTaskAction(
       completionComment: null,
       ...CLEARED_COMPLETION_STATE,
     },
-    await readFolderUpdatedAt(task.folderId),
+    task.folder?.updatedAt ?? (await readFolderUpdatedAt(task.folderId)),
     membership,
   );
   if (!reopened) return TASK_CHANGED;
@@ -2122,9 +2356,16 @@ export async function completeTaskAction(
     return { ok: false, error: "Add a short note on what you completed." };
   }
 
-  const membership = await requireMembership(workspaceId, user.id);
+  const memberAccess = await membershipOrHidden(
+    workspaceId,
+    user.id,
+    "Task not found.",
+  );
+  if (!memberAccess.ok) return memberAccess;
+  const membership = memberAccess.membership;
   const task = await prisma.task.findFirst({
     where: { id: taskId, workspaceId, deletedAt: null },
+    include: { folder: { select: { updatedAt: true } } },
   });
   if (!task) return { ok: false, error: "Task not found." };
   const deniedComplete = await requireAssigneeWriteAccess({
@@ -2153,7 +2394,7 @@ export async function completeTaskAction(
       lastSentBackById: null,
       ...CLEARED_COMPLETION_STATE,
     },
-    await readFolderUpdatedAt(task.folderId),
+    task.folder?.updatedAt ?? (await readFolderUpdatedAt(task.folderId)),
     membership,
   );
   if (!submitted) return TASK_CHANGED;
@@ -2214,7 +2455,13 @@ export async function reviewTaskAction(
   const reason = String(formData.get("reason") ?? "").trim();
   const approveComment = String(formData.get("approveComment") ?? "").trim();
 
-  const membership = await requireMembership(workspaceId, user.id);
+  const memberAccess = await membershipOrHidden(
+    workspaceId,
+    user.id,
+    "Task not found.",
+  );
+  if (!memberAccess.ok) return memberAccess;
+  const membership = memberAccess.membership;
 
   if (decision !== "approve" && decision !== "reopen") {
     return { ok: false, error: "Pick approve or send back." };
@@ -2225,10 +2472,9 @@ export async function reviewTaskAction(
 
   const task = await prisma.task.findFirst({
     where: { id: taskId, workspaceId, deletedAt: null },
+    include: { folder: { select: { updatedAt: true } } },
   });
-  if (!task || task.status !== "IN_REVIEW") {
-    return { ok: false, error: "Nothing to review." };
-  }
+  if (!task) return { ok: false, error: "Task not found." };
   const deniedReview = await requireTaskFolderAccess(
     workspaceId,
     membership.id,
@@ -2236,7 +2482,10 @@ export async function reviewTaskAction(
     membership.role,
     "review",
   );
-  if (deniedReview) return deniedReview;
+  if (deniedReview) return { ok: false, error: "Task not found." };
+  if (task.status !== "IN_REVIEW") {
+    return { ok: false, error: "Nothing to review." };
+  }
 
   if (task.assigneeId && task.assigneeId === user.id) {
     const claimer = await prisma.membership.findUnique({
@@ -2269,7 +2518,7 @@ export async function reviewTaskAction(
       lastSendBackReason: decision === "reopen" ? reason : null,
       lastSentBackById: decision === "reopen" ? user.id : null,
     },
-    await readFolderUpdatedAt(task.folderId),
+    task.folder?.updatedAt ?? (await readFolderUpdatedAt(task.folderId)),
     membership,
   );
   if (!reviewed) return TASK_CHANGED;
@@ -2353,7 +2602,13 @@ export async function addChecklistItemAction(
   const user = await requireUser();
   const workspaceId = String(formData.get("workspaceId") ?? "");
   const taskId = String(formData.get("taskId") ?? "");
-  const membership = await requireMembership(workspaceId, user.id);
+  const memberAccess = await membershipOrHidden(
+    workspaceId,
+    user.id,
+    "Task not found.",
+  );
+  if (!memberAccess.ok) return memberAccess;
+  const membership = memberAccess.membership;
 
   const label = String(formData.get("label") ?? "").trim();
   if (!label) return { ok: false, error: "Checklist item needs a label." };
@@ -2430,7 +2685,13 @@ async function toggleChecklistItemCore(formData: FormData): Promise<ActionResult
   const workspaceId = String(formData.get("workspaceId") ?? "");
   const taskId = String(formData.get("taskId") ?? "");
   const itemId = String(formData.get("itemId") ?? "");
-  const membership = await requireMembership(workspaceId, user.id);
+  const memberAccess = await membershipOrHidden(
+    workspaceId,
+    user.id,
+    "Task not found.",
+  );
+  if (!memberAccess.ok) return memberAccess;
+  const membership = memberAccess.membership;
 
   const task = await prisma.task.findFirst({
     where: { id: taskId, workspaceId, deletedAt: null },
@@ -2497,7 +2758,13 @@ export async function addPrivateTagAction(
   const user = await requireUser();
   const workspaceId = String(formData.get("workspaceId") ?? "");
   const taskId = String(formData.get("taskId") ?? "");
-  const membership = await requireMembership(workspaceId, user.id);
+  const memberAccess = await membershipOrHidden(
+    workspaceId,
+    user.id,
+    "Task not found.",
+  );
+  if (!memberAccess.ok) return memberAccess;
+  const membership = memberAccess.membership;
 
   const task = await prisma.task.findFirst({
     where: { id: taskId, workspaceId, deletedAt: null },
@@ -2591,7 +2858,13 @@ export async function addPublicTagAction(
   const user = await requireUser();
   const workspaceId = String(formData.get("workspaceId") ?? "");
   const taskId = String(formData.get("taskId") ?? "");
-  const membership = await requireMembership(workspaceId, user.id);
+  const memberAccess = await membershipOrHidden(
+    workspaceId,
+    user.id,
+    "Task not found.",
+  );
+  if (!memberAccess.ok) return memberAccess;
+  const membership = memberAccess.membership;
 
   const task = await prisma.task.findFirst({
     where: { id: taskId, workspaceId, deletedAt: null },
@@ -2670,7 +2943,13 @@ export async function removeTaskTagAction(
   const workspaceId = String(formData.get("workspaceId") ?? "");
   const taskId = String(formData.get("taskId") ?? "");
   const tagId = String(formData.get("tagId") ?? "");
-  const membership = await requireMembership(workspaceId, user.id);
+  const memberAccess = await membershipOrHidden(
+    workspaceId,
+    user.id,
+    "Task not found.",
+  );
+  if (!memberAccess.ok) return memberAccess;
+  const membership = memberAccess.membership;
 
   const link = await prisma.taskTag.findUnique({
     where: { taskId_tagId: { taskId, tagId } },
@@ -2785,7 +3064,13 @@ export async function archiveFolderAction(
   const user = await requireUser();
   const workspaceId = String(formData.get("workspaceId") ?? "");
   const folderId = String(formData.get("folderId") ?? "");
-  const membership = await requireMembership(workspaceId, user.id);
+  const memberAccess = await membershipOrHidden(
+    workspaceId,
+    user.id,
+    "Folder not found.",
+  );
+  if (!memberAccess.ok) return memberAccess;
+  const membership = memberAccess.membership;
   if (!canManagePeople(membership.role)) {
     return { ok: false, error: "Only owners and admins can archive folders." };
   }
@@ -2837,7 +3122,13 @@ export async function unarchiveFolderAction(
   const user = await requireUser();
   const workspaceId = String(formData.get("workspaceId") ?? "");
   const folderId = String(formData.get("folderId") ?? "");
-  const membership = await requireMembership(workspaceId, user.id);
+  const memberAccess = await membershipOrHidden(
+    workspaceId,
+    user.id,
+    "Folder not found.",
+  );
+  if (!memberAccess.ok) return memberAccess;
+  const membership = memberAccess.membership;
   if (!canManagePeople(membership.role)) {
     return { ok: false, error: "Only owners and admins can restore folders." };
   }

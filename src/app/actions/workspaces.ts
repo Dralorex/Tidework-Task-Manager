@@ -40,6 +40,7 @@ function touched(workspaceId: string) {
   void markWorkspaceActivity(workspaceId);
 }
 
+
 export async function createWorkspaceAction(
   _prev: ActionResult | null,
   formData: FormData,
@@ -106,21 +107,22 @@ export async function inviteMemberAction(
   if (!["ADMIN", "EDITOR", "MEMBER"].includes(role)) {
     return { ok: false, error: "Pick a valid role." };
   }
-  if (!target) return { ok: false, error: "Enter a username or email." };
-
-  const isEmail = target.includes("@");
+  const linkInvite = !target;
+  const isEmail = Boolean(target) && target.includes("@");
   if (isEmail && !isValidEmail(target)) {
     return { ok: false, error: "That email doesn’t look valid." };
   }
 
-  const targetUsername = isEmail ? null : normalizeUsername(target);
+  const targetUsername = !target || isEmail ? null : normalizeUsername(target);
   const targetEmail = isEmail ? target.toLowerCase() : null;
 
-  const invitee = await prisma.user.findFirst({
-    where: targetUsername
-      ? { username: targetUsername, deletedAt: null }
-      : { email: targetEmail ?? undefined, deletedAt: null },
-  });
+  const invitee = linkInvite
+    ? null
+    : await prisma.user.findFirst({
+        where: targetUsername
+          ? { username: targetUsername, deletedAt: null }
+          : { email: targetEmail ?? undefined, deletedAt: null },
+      });
 
   if (invitee) {
     const alreadyMember = await prisma.membership.findUnique({
@@ -136,17 +138,19 @@ export async function inviteMemberAction(
     }
   }
 
-  const pendingExists = await prisma.invite.findFirst({
-    where: {
-      workspaceId,
-      status: "PENDING",
-      expiresAt: { gt: new Date() },
-      OR: [
-        ...(targetUsername ? [{ targetUsername }] : []),
-        ...(targetEmail ? [{ targetEmail }] : []),
-      ],
-    },
-  });
+  const pendingExists = linkInvite
+    ? null
+    : await prisma.invite.findFirst({
+        where: {
+          workspaceId,
+          status: "PENDING",
+          expiresAt: { gt: new Date() },
+          OR: [
+            ...(targetUsername ? [{ targetUsername }] : []),
+            ...(targetEmail ? [{ targetEmail }] : []),
+          ],
+        },
+      });
   if (pendingExists) {
     return { ok: false, error: "An invite is already pending for that person." };
   }
@@ -164,17 +168,19 @@ export async function inviteMemberAction(
       if (billingWorkspaceId !== workspaceId) {
         await tx.$executeRaw`SELECT id FROM "Workspace" WHERE id = ${workspaceId} FOR UPDATE`;
       }
-      const pendingDuplicate = await tx.invite.findFirst({
-        where: {
-          workspaceId,
-          status: "PENDING",
-          expiresAt: { gt: new Date() },
-          OR: [
-            ...(targetUsername ? [{ targetUsername }] : []),
-            ...(targetEmail ? [{ targetEmail }] : []),
-          ],
-        },
-      });
+      const pendingDuplicate = linkInvite
+        ? null
+        : await tx.invite.findFirst({
+            where: {
+              workspaceId,
+              status: "PENDING",
+              expiresAt: { gt: new Date() },
+              OR: [
+                ...(targetUsername ? [{ targetUsername }] : []),
+                ...(targetEmail ? [{ targetEmail }] : []),
+              ],
+            },
+          });
       if (pendingDuplicate) {
         throw new Error("An invite is already pending for that person.");
       }
@@ -220,14 +226,18 @@ export async function inviteMemberAction(
           select: { id: true },
         }),
       );
-      const alreadyReserved = alreadySeated || alreadyPending;
-      const seatGate = await assertCanAddMember(
+      const alreadyReserved = linkInvite || alreadySeated || alreadyPending;
+      let seatGate = await assertCanAddMember(
         workspaceId,
         alreadyReserved ? Math.max(0, reservedCount - 1) : reservedCount,
         tx,
       );
       if (!seatGate.ok) {
-        throw new Error(seatGate.error);
+        if (!linkInvite) throw new Error(seatGate.error);
+        seatGate = {
+          ok: true,
+          ent: await getWorkspaceEntitlements(workspaceId, tx),
+        };
       }
       const token = nanoid(32);
       const row = await tx.invite.create({
@@ -379,11 +389,12 @@ export async function acceptInviteAction(
     return { ok: false, error: "Invite is invalid or expired." };
   }
 
+  const openLink = !invite.targetUsername && !invite.targetEmail;
   const matchesUsername =
     invite.targetUsername && invite.targetUsername === user.username;
   const matchesEmail =
     invite.targetEmail && user.email && invite.targetEmail === user.email;
-  if (!matchesUsername && !matchesEmail) {
+  if (!openLink && !matchesUsername && !matchesEmail) {
     return { ok: false, error: "This invite isn’t for your account." };
   }
 
@@ -507,8 +518,9 @@ export async function acceptInviteAction(
           },
         });
       } else if (
-        invite.role === "ADMIN" ||
-        (invite.role === "EDITOR" && existingMembership.role === "MEMBER")
+        existingMembership.role !== "OWNER" &&
+        ((invite.role === "ADMIN" && existingMembership.role !== "ADMIN") ||
+          (invite.role === "EDITOR" && existingMembership.role === "MEMBER"))
       ) {
         await tx.membership.update({
           where: { id: existingMembership.id },
@@ -545,8 +557,12 @@ export async function acceptInviteAction(
         const ent = await getWorkspaceEntitlements(invite.workspaceId);
         const pending = await countOrgPendingInvites(invite.workspaceId);
         const occupied = ent.memberCount + pending;
-        if (billing.seatQuantity > Math.max(occupied, 5)) {
-          await compensateInviteBump(invite.id);
+        const billedSeats = Math.max(occupied, SEAT_FREE_INCLUDED);
+        if (billing.seatQuantity > billedSeats) {
+          await prisma.workspaceBilling.update({
+            where: { workspaceId: billingWorkspaceId },
+            data: { seatQuantity: billedSeats },
+          });
         }
         await reconcileSubscriptionSeatsToDb(billingWorkspaceId);
       } catch (syncErr) {
@@ -594,11 +610,12 @@ export async function declineInviteAction(
     return { ok: false, error: "Invite is invalid or expired." };
   }
 
+  const openLink = !invite.targetUsername && !invite.targetEmail;
   const matchesUsername =
     invite.targetUsername && invite.targetUsername === user.username;
   const matchesEmail =
     invite.targetEmail && user.email && invite.targetEmail === user.email;
-  if (!matchesUsername && !matchesEmail) {
+  if (!openLink && !matchesUsername && !matchesEmail) {
     return { ok: false, error: "This invite isn’t for your account." };
   }
 
@@ -616,6 +633,8 @@ export async function declineInviteAction(
       data: { read: true },
     }),
   ]);
+  const { releaseInviteSeat } = await import("@/lib/invite-expiry");
+  await releaseInviteSeat(invite.id, invite.workspaceId);
 
   revalidatePath("/app", "layout");
   revalidatePath("/app/notifications");

@@ -446,7 +446,7 @@ export async function moveCalendarItemAction(
       },
     },
   });
-  if (!membership) return { ok: false, error: "Forbidden." };
+  if (!membership) return { ok: false, error: "Task not found." };
   const membershipStamp = membership.updatedAt;
 
   const access = await loadMembershipFolderAccess({

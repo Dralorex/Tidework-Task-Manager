@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHmac, timingSafeEqual } from "node:crypto";
 import { prisma } from "@/lib/db";
 import {
   canFolderPermission,
@@ -10,6 +10,7 @@ import {
 import { loadFolderAccessRows } from "@/lib/folder-access";
 
 const PERMISSIONS: FolderPermission[] = ["view", "claim", "review", "admin"];
+export const FOLDER_GRANT_CONFIRM_TTL_MS = 10 * 60 * 1000;
 
 function descendantIds(folderId: string, folders: FolderAccessRow[]) {
   const ids = new Set<string>([folderId]);
@@ -26,25 +27,93 @@ function descendantIds(folderId: string, folders: FolderAccessRow[]) {
   return ids;
 }
 
-export function folderGrantConfirmKey(input: {
+export type FolderGrantConfirmInput = {
+  workspaceId: string;
+  actorId: string;
   folderId: string;
   grants: Array<{ roleId: string } & FolderGrantFlags>;
   allOpen: boolean;
   alwaysAccessible: boolean;
+  alwaysVisible: boolean;
   hideFromUnauthorized: boolean;
   losers: string[];
   message?: string;
-}) {
-  const payload = JSON.stringify({
+  folderUpdatedAt?: number;
+  roleId?: string;
+  next?: FolderGrantFlags;
+  expiresAt: number;
+};
+
+function confirmPayload(input: FolderGrantConfirmInput) {
+  const matrix = Boolean(input.roleId);
+  return JSON.stringify({
+    workspaceId: input.workspaceId,
+    actorId: input.actorId,
     folderId: input.folderId,
     allOpen: input.allOpen,
     alwaysAccessible: input.alwaysAccessible,
+    alwaysVisible: input.alwaysVisible,
     hideFromUnauthorized: input.hideFromUnauthorized,
-    grants: [...input.grants].sort((a, b) => a.roleId.localeCompare(b.roleId)),
-    losers: [...input.losers].sort((a, b) => a.localeCompare(b)),
-    message: input.message ?? "",
+    ...(matrix
+      ? { roleId: input.roleId, next: input.next ?? null }
+      : {
+          grants: [...input.grants].sort((a, b) =>
+            a.roleId.localeCompare(b.roleId),
+          ),
+          losers: [...input.losers].sort((a, b) => a.localeCompare(b)),
+        }),
+    folderUpdatedAt: input.folderUpdatedAt ?? 0,
+    expiresAt: input.expiresAt,
   });
-  return createHash("sha256").update(payload).digest("hex");
+}
+
+export function folderGrantConfirmIssuedAt(token: string) {
+  const parts = token.split(".");
+  if (parts.length !== 3) return null;
+  const issuedAt = Number(parts[1]);
+  return Number.isFinite(issuedAt) ? issuedAt : null;
+}
+
+export function folderGrantConfirmKey(
+  input: Omit<FolderGrantConfirmInput, "expiresAt"> & { expiresAt?: number },
+  secret: string,
+) {
+  if (!secret) {
+    throw new Error("Confirm token is missing its signing secret.");
+  }
+  const expiresAt = input.expiresAt ?? Date.now() + FOLDER_GRANT_CONFIRM_TTL_MS;
+  const folderUpdatedAt = input.folderUpdatedAt ?? 0;
+  const payload = confirmPayload({ ...input, expiresAt, folderUpdatedAt });
+  const signature = createHmac("sha256", secret).update(payload).digest("hex");
+  return `${expiresAt}.${folderUpdatedAt}.${signature}`;
+}
+
+export function folderGrantConfirmMatches(
+  token: string,
+  input: Omit<FolderGrantConfirmInput, "expiresAt">,
+  secret: string,
+) {
+  if (!token || !secret) return false;
+  const parts = token.split(".");
+  if (parts.length !== 3) return false;
+  const expiresAt = Number(parts[0]);
+  const folderUpdatedAt = Number(parts[1]);
+  const signature = parts[2];
+  if (
+    !Number.isFinite(expiresAt) ||
+    expiresAt < Date.now() ||
+    !Number.isFinite(folderUpdatedAt) ||
+    !signature
+  ) {
+    return false;
+  }
+  const expected = folderGrantConfirmKey(
+    { ...input, expiresAt, folderUpdatedAt },
+    secret,
+  );
+  const left = Buffer.from(token);
+  const right = Buffer.from(expected);
+  return left.length === right.length && timingSafeEqual(left, right);
 }
 
 export async function folderGrantMemberLosers(opts: {

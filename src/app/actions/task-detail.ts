@@ -87,7 +87,12 @@ async function requireVisibleTask(taskId: string) {
     },
   });
   if (!task || task.deletedAt) return { ok: false as const };
-  const membership = await requireMembership(task.workspaceId, user.id);
+  let membership;
+  try {
+    membership = await requireMembership(task.workspaceId, user.id);
+  } catch {
+    return { ok: false as const };
+  }
   const access = await assertCanAccessFolder({
     workspaceId: task.workspaceId,
     folderId: task.folderId,
@@ -143,7 +148,7 @@ export async function loadTaskDetailAction(taskId: string) {
       olderCursor: commentPage.olderCursor,
     };
   } catch {
-    return { ok: false as const, error: "Couldn’t load that task." };
+    return hiddenFolderTaskDetail();
   }
 }
 
@@ -156,7 +161,7 @@ export async function loadOlderTaskCommentsAction(
     if (!visible.ok) return hiddenFolderTaskDetail();
     const createdAt = new Date(cursor.createdAt);
     if (Number.isNaN(createdAt.getTime()) || !cursor.id) {
-      return { ok: false as const, error: "Couldn’t load older comments." };
+      return hiddenFolderTaskDetail();
     }
     const commentPage = await loadCommentPage(visible.task.id, {
       createdAt,
@@ -169,6 +174,6 @@ export async function loadOlderTaskCommentsAction(
       olderCursor: commentPage.olderCursor,
     };
   } catch {
-    return { ok: false as const, error: "Couldn’t load older comments." };
+    return hiddenFolderTaskDetail();
   }
 }

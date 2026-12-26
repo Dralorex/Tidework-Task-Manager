@@ -440,6 +440,52 @@ describe("folder role permissions", () => {
     );
   });
 
+  it("lets a child review grant win under an alwaysAccessible parent for holders only", () => {
+    const parent = folder({
+      id: "always-parent",
+      name: "Always parent",
+      hideFromUnauthorized: true,
+      alwaysAccessible: true,
+    });
+    const child = folder({
+      id: "review-child-aa",
+      name: "Review child",
+      parentId: "always-parent",
+      hideFromUnauthorized: true,
+      grants: [
+        {
+          roleId: designer,
+          canView: true,
+          canClaim: true,
+          canReview: true,
+          canAdmin: true,
+        },
+      ],
+    });
+    const byId = new Map([
+      [parent.id, parent],
+      [child.id, child],
+    ]);
+    assert.equal(
+      canFolderPermission("review-child-aa", byId, new Set([designer]), "review", {
+        membershipRole: "MEMBER",
+      }),
+      true,
+    );
+    assert.equal(
+      canAccessFolder("review-child-aa", byId, new Set(), {
+        membershipRole: "MEMBER",
+      }),
+      false,
+    );
+    assert.equal(
+      canFolderPermission("review-child-aa", byId, new Set(), "review", {
+        membershipRole: "MEMBER",
+      }),
+      false,
+    );
+  });
+
   it("lets a child review and admin grant win under an open parent with no grants", () => {
     const parent = folder({ id: "open-parent", name: "Open parent" });
     const child = folder({

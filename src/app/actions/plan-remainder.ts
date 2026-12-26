@@ -111,16 +111,20 @@ export async function undoBatchAction(
       return { ok: false, error: "You can’t undo this." };
     }
   }
-  if (batch.kind === "completed_history") await undoCompletedHistory(batch.payload);
-  else if (batch.kind === "completed_tasks") await undoCompletedTasks(batch.payload);
-  else if (batch.kind === "workspace_nest") await undoWorkspaceNest(batch.payload);
-  else if (batch.kind === "workspace_delete") {
-    if (!canManagePeople(membership.role)) {
-      return { ok: false, error: "Only an owner or admin can undo a workspace delete." };
+  try {
+    if (batch.kind === "completed_history") await undoCompletedHistory(batch.payload);
+    else if (batch.kind === "completed_tasks") await undoCompletedTasks(batch.payload);
+    else if (batch.kind === "workspace_nest") await undoWorkspaceNest(batch.payload);
+    else if (batch.kind === "workspace_delete") {
+      if (!canManagePeople(membership.role)) {
+        return { ok: false, error: "Only an owner or admin can undo a workspace delete." };
+      }
+      await undoWorkspaceDelete(batch.payload);
+    } else {
+      return { ok: false, error: "That undo isn’t supported." };
     }
-    await undoWorkspaceDelete(batch.payload);
-  } else {
-    return { ok: false, error: "That undo isn’t supported." };
+  } catch {
+    return { ok: false, error: "You can’t undo this." };
   }
   await prisma.undoBatch.update({
     where: { id: batch.id },

@@ -37,6 +37,7 @@ type MatrixFolder = {
   parentId: string | null;
   restricted: boolean;
   alwaysAccessible: boolean;
+  updatedAt?: string;
 };
 
 function localMatrixGrant(
@@ -163,7 +164,11 @@ export function WorkspaceRolesPanel({
       if (active && track === "full" && step === "roles-create") {
         setStep("roles-list");
       }
-      router.refresh();
+      try {
+        router.refresh();
+      } catch {
+        setError("Saved. Reload if the page does not update.");
+      }
     });
   }
 
@@ -179,7 +184,11 @@ export function WorkspaceRolesPanel({
         setError(result.error);
         return;
       }
-      router.refresh();
+      try {
+        router.refresh();
+      } catch {
+        setError("Saved. Reload if the page does not update.");
+      }
     });
   }
 
@@ -203,6 +212,7 @@ export function WorkspaceRolesPanel({
       fd.set("canClaim", next.canClaim ? "1" : "0");
       fd.set("canReview", next.canReview ? "1" : "0");
       fd.set("canAdmin", next.canAdmin ? "1" : "0");
+      fd.set("expectedUpdatedAt", folder.updatedAt ?? "");
       let result = await setFolderRolePermissionsAction(null, fd);
       if (result && !result.ok && result.needsConfirm) {
         if (!window.confirm(result.error)) return;
@@ -213,7 +223,11 @@ export function WorkspaceRolesPanel({
         setError(result.error);
         return;
       }
-      router.refresh();
+      try {
+        router.refresh();
+      } catch {
+        setError("Saved. Reload if the page does not update.");
+      }
     });
   }
 

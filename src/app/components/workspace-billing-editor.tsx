@@ -227,7 +227,11 @@ export function WorkspaceBillingEditor({
         }
         const message = result.message ?? "Updated.";
         setNote(message);
-        router.refresh();
+        try {
+          router.refresh();
+        } catch {
+          setNote("Saved. Reload if the page does not update.");
+        }
       } finally {
         billingLock.current = false;
       }

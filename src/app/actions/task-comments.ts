@@ -30,7 +30,12 @@ async function requireCommentTask(taskId: string, userId: string) {
   });
   if (!task) return { ok: false as const, error: "Task not found." };
 
-  const membership = await requireMembership(task.workspaceId, userId);
+  let membership;
+  try {
+    membership = await requireMembership(task.workspaceId, userId);
+  } catch {
+    return { ok: false as const, error: "Task not found." };
+  }
   const access = await assertCanAccessFolder({
     workspaceId: task.workspaceId,
     folderId: task.folderId,

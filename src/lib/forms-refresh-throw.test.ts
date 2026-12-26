@@ -33,5 +33,12 @@ describe("commit-then-refresh forms", () => {
     const approval = read("src/app/components/approval-required-settings.tsx");
     assert.match(approval, /setSaved\(true\)/);
     assert.match(approval, /router\.refresh\(\)/);
+    assert.match(approval, /Saved\. Reload if the page does not update/);
+
+    const apply = read("src/app/components/workspace-billing-editor.tsx");
+    assert.match(apply, /Saved\. Reload if the page does not update/);
+
+    const roles = read("src/app/components/workspace-roles-panel.tsx");
+    assert.match(roles, /Saved\. Reload if the page does not update/);
   });
 });

@@ -295,7 +295,7 @@ export async function startWorkspaceCheckoutAction(
     let message = err instanceof Error ? err.message : "Checkout failed.";
     console.error("[billing:checkout]", message);
     if (couponExpired(message)) {
-      const replaced = await replaceExpiredCheckoutCoupon(workspaceId);
+      const replaced = await replaceExpiredCheckoutCoupon(billingWorkspaceId);
       if (replaced) {
         try {
           const session = await createCheckoutSubscription({
@@ -324,7 +324,7 @@ export async function startWorkspaceCheckoutAction(
     }
     return { ok: false, error: message };
   }
-  });
+  }, { plan, seats, taxUse: parseTaxUse(String(formData.get("taxUse") ?? "")) });
 }
 
 export async function getWorkspaceBillingSummaryAction(workspaceId: string) {
@@ -503,12 +503,17 @@ export async function redeemPlanCodeAction(
   }
   const { billingWorkspaceId } = await resolveBillingWorkspaceId(workspaceId);
   await getWorkspaceEntitlements(billingWorkspaceId);
-  const result = await redeemAllPlansCode({
-    code,
-    workspaceId: billingWorkspaceId,
-    userId: user.id,
-    username: user.username,
-  });
+  const result = await withBillingSeatSerialization(
+    billingWorkspaceId,
+    async () =>
+      redeemAllPlansCode({
+        code,
+        workspaceId: billingWorkspaceId,
+        userId: user.id,
+        username: user.username,
+      }),
+    { coupon: code },
+  );
   if (!result.ok) return result;
   revalidatePath(`/app/w/${workspaceId}`);
   revalidatePath(`/app/w/${workspaceId}/billing`);
@@ -532,11 +537,12 @@ export async function applyWorkspaceBillingAction(
   } catch {
     return { ok: false, error: "Only the workspace owner can change billing." };
   }
-  const ent = await getWorkspaceEntitlements(workspaceId);
+  const { billingWorkspaceId: previewBillingId } =
+    await resolveBillingWorkspaceId(workspaceId);
+  const ent = await getWorkspaceEntitlements(previewBillingId);
   const seatError = checkoutQuoteError(plan, seats, ent.memberCount);
   if (seatError) return { ok: false, error: seatError };
   const billedSeats = Math.max(5, seats);
-  const { resolveBillingWorkspaceId } = await import("@/lib/entitlements");
   const { billingWorkspaceId } = await resolveBillingWorkspaceId(workspaceId);
   const taxUse = parseTaxUse(String(formData.get("taxUse") ?? ""));
   let taxUseChanged = false;
@@ -555,7 +561,7 @@ export async function applyWorkspaceBillingAction(
       where: { workspaceId: billingWorkspaceId },
       data: { taxUse },
     });
-  });
+  }, { plan, seats: billedSeats, taxUse });
 
   const billing = await prisma.workspaceBilling.findUnique({
     where: { workspaceId: billingWorkspaceId },
@@ -576,26 +582,57 @@ export async function applyWorkspaceBillingAction(
     }
   }
   if (foreverComp) {
-    await withBillingSeatSerialization(billingWorkspaceId, async () => {
-      await prisma.$transaction(async (tx) => {
-        await tx.$executeRaw`SELECT id FROM "Workspace" WHERE id = ${billingWorkspaceId} FOR UPDATE`;
-        await tx.$executeRaw`SELECT id FROM "WorkspaceBilling" WHERE "workspaceId" = ${billingWorkspaceId} FOR UPDATE`;
-        await tx.workspaceBilling.update({
+    let stillForever = false;
+    try {
+    stillForever = await withBillingSeatSerialization(
+      billingWorkspaceId,
+      async () => {
+        const fresh = await prisma.workspaceBilling.findUnique({
           where: { workspaceId: billingWorkspaceId },
-          data: {
-            plan,
-            status: "ACTIVE",
-            interval: "MONTHLY",
-            seatQuantity: billedSeats,
-            pendingPlan: null,
-            pendingSeatQuantity: null,
-            pendingEffectiveAt: null,
-            paymentGraceUntil: null,
-            autoCloseEmptySeats: plan === "ENTERPRISE" ? autoClose : false,
-          },
+          select: { compAllPlans: true, discountEndsAt: true },
         });
-      });
-    });
+        if (!fresh?.compAllPlans || fresh.discountEndsAt) return false;
+        await prisma.$transaction(async (tx) => {
+          await tx.$executeRaw`SELECT id FROM "Workspace" WHERE id = ${billingWorkspaceId} FOR UPDATE`;
+          await tx.$executeRaw`SELECT id FROM "WorkspaceBilling" WHERE "workspaceId" = ${billingWorkspaceId} FOR UPDATE`;
+          const locked = await tx.workspaceBilling.findUnique({
+            where: { workspaceId: billingWorkspaceId },
+            select: { compAllPlans: true, discountEndsAt: true },
+          });
+          if (!locked?.compAllPlans || locked.discountEndsAt) {
+            throw new Error("COMP_CHANGED");
+          }
+          await tx.workspaceBilling.update({
+            where: { workspaceId: billingWorkspaceId },
+            data: {
+              plan,
+              status: "ACTIVE",
+              interval: "MONTHLY",
+              seatQuantity: billedSeats,
+              pendingPlan: null,
+              pendingSeatQuantity: null,
+              pendingEffectiveAt: null,
+              paymentGraceUntil: null,
+              autoCloseEmptySeats: plan === "ENTERPRISE" ? autoClose : false,
+            },
+          });
+        });
+        return true;
+      },
+      { plan, seats: billedSeats, taxUse },
+    );
+    } catch (error) {
+      if (!(error instanceof Error) || error.message !== "COMP_CHANGED") {
+        throw error;
+      }
+      stillForever = false;
+    }
+    if (!stillForever) {
+      return {
+        ok: false,
+        error: "This workspace is no longer covered by a plan code. Reload and try again.",
+      };
+    }
     revalidatePath(`/app/w/${workspaceId}`);
     revalidatePath(`/app/w/${workspaceId}/billing`);
     return {
@@ -621,149 +658,168 @@ export async function applyWorkspaceBillingAction(
     return { ok: false, error: "Stripe is not configured." };
   }
 
-  await prisma.workspaceBilling.update({
-    where: { workspaceId: billingWorkspaceId },
-    data: { autoCloseEmptySeats: plan === "ENTERPRISE" ? autoClose : false },
-  }).catch(() => undefined);
-
-  let applied: Awaited<ReturnType<typeof applySubscriptionChange>>;
-  try {
-    applied = await applySubscriptionChange({
-      workspaceId: billingWorkspaceId,
-      nextPlan: plan,
-      nextSeats: billedSeats,
-      taxUseChanged,
-    });
-  } catch (err) {
-    const message = stripeErrorMessage(err);
-    console.error("[billing:change]", message);
-    if (
-      missingStripeResource(message, "subscription") ||
-      missingStripeResource(message, "customer")
-    ) {
+  return withBillingSeatSerialization(
+    billingWorkspaceId,
+    async () => {
       await prisma.workspaceBilling.update({
         where: { workspaceId: billingWorkspaceId },
-        data: {
-          stripeSubscriptionId: null,
-          stripeBaseItemId: null,
-          stripeSeatItemId: null,
-        },
+        data: { autoCloseEmptySeats: plan === "ENTERPRISE" ? autoClose : false },
       });
-      applied = { mode: "checkout" };
-    } else {
-      if (taxUseChanged) {
-        await prisma.workspaceBilling
-          .update({
-            where: { workspaceId: billingWorkspaceId },
-            data: { taxUse: previousTaxUse },
-          })
-          .catch(() => undefined);
-      }
-      return { ok: false, error: message };
-    }
-  }
-  if (applied.mode === "updated") {
-    revalidatePath(`/app/w/${workspaceId}`);
-    revalidatePath(`/app/w/${workspaceId}/billing`);
-    return {
-      ok: true,
-      message: taxUseChanged
-        ? "Billing updated. The next invoice uses this choice."
-        : "Billing updated on the current subscription.",
-    };
-  }
 
-  const owner = await requireOwner(workspaceId).catch(() => null);
-  let customerResult = await ensureStripeCustomerAction(null, formData);
-  if (
-    !customerResult.ok &&
-    owner &&
-    missingStripeResource(customerResult.error, "customer")
-  ) {
-    await prisma.user.update({
-      where: { id: owner.id },
-      data: { stripeCustomerId: null },
-    });
-    customerResult = await ensureStripeCustomerAction(null, formData);
-  }
-  if (!customerResult.ok || !customerResult.customerId) {
-    return {
-      ok: false,
-      error: customerResult.ok
-        ? "Could not create Stripe customer."
-        : customerResult.error,
-    };
-  }
-  let customerId = customerResult.customerId;
-  const base = getAppBaseUrl();
-  const fullDiscount =
-    (billing?.discountPercent ?? 0) >= 100 && percentDiscountActive(billing);
-  let couponId = await stripeCouponForCheckout(billingWorkspaceId);
-  const successUrl = `${base}/app/w/${workspaceId}/billing?billing=success`;
-  const cancelUrl = `${base}/app/w/${workspaceId}/billing?billing=cancel`;
-
-  async function openCheckout(skipTax: boolean, coupon: string | null, forCustomer: string) {
-    return createCheckoutSubscription({
-      customerId: forCustomer,
-      workspaceId: billingWorkspaceId,
-      plan: paidPlan,
-      interval: "MONTHLY",
-      seats: billedSeats,
-      successUrl,
-      cancelUrl,
-      skipTax,
-      couponId: coupon,
-      collectVatId: isVatCountry(
-        normalizeCountry(String(formData.get("country") ?? billing?.billingCountry ?? "")),
-      ),
-      taxUse,
-    });
-  }
-
-  try {
-    const session = await openCheckout(fullDiscount, couponId, customerId);
-    if (!session.url) {
-      return { ok: false, error: "Stripe did not return a payment page." };
-    }
-    return { ok: true, url: session.url };
-  } catch (err) {
-    let message = stripeErrorMessage(err);
-    console.error("[billing:checkout]", message);
-    if (owner && missingStripeResource(message, "customer")) {
-      await prisma.user.update({
-        where: { id: owner.id },
-        data: { stripeCustomerId: null },
-      });
-      const replaced = await ensureStripeCustomerAction(null, formData);
-      if (replaced.ok && replaced.customerId) customerId = replaced.customerId;
-    }
-    if (missingStripeResource(message, "coupon")) {
-      await prisma.workspaceBilling.update({
-        where: { workspaceId: billingWorkspaceId },
-        data: { stripeCouponId: null },
-      });
-      couponId = await stripeCouponForCheckout(billingWorkspaceId);
-    }
-    if (couponExpired(message)) {
-      couponId = await replaceExpiredCheckoutCoupon(workspaceId);
-    }
-    if (
-      fullDiscount ||
-      message.toLowerCase().includes("tax") ||
-      missingStripeResource(message, "customer") ||
-      missingStripeResource(message, "coupon") ||
-      couponExpired(message)
-    ) {
+      let applied: Awaited<ReturnType<typeof applySubscriptionChange>>;
       try {
-        const session = await openCheckout(true, couponId, customerId);
-        if (session.url) return { ok: true, url: session.url };
-      } catch (retryErr) {
-        message = stripeErrorMessage(retryErr);
-        console.error("[billing:checkout-retry]", message);
+        applied = await applySubscriptionChange({
+          workspaceId: billingWorkspaceId,
+          nextPlan: plan,
+          nextSeats: billedSeats,
+          taxUseChanged,
+        });
+      } catch (err) {
+        const message = stripeErrorMessage(err);
+        console.error("[billing:change]", message);
+        if (
+          missingStripeResource(message, "subscription") ||
+          missingStripeResource(message, "customer")
+        ) {
+          await prisma.workspaceBilling.update({
+            where: { workspaceId: billingWorkspaceId },
+            data: {
+              stripeSubscriptionId: null,
+              stripeBaseItemId: null,
+              stripeSeatItemId: null,
+            },
+          });
+          applied = { mode: "checkout" };
+        } else {
+          if (taxUseChanged) {
+            const { fenceCurrentSeatOp } = await import("@/lib/billing-sync");
+            await fenceCurrentSeatOp(billingWorkspaceId);
+            await prisma.workspaceBilling.update({
+              where: { workspaceId: billingWorkspaceId },
+              data: { taxUse: previousTaxUse },
+            });
+          }
+          return { ok: false, error: message };
+        }
       }
-    }
-    return { ok: false, error: message };
-  }
+      if (applied.mode === "updated") {
+        revalidatePath(`/app/w/${workspaceId}`);
+        revalidatePath(`/app/w/${workspaceId}/billing`);
+        return {
+          ok: true,
+          message: taxUseChanged
+            ? "Billing updated. The next invoice uses this choice."
+            : "Billing updated on the current subscription.",
+        };
+      }
+
+      const owner = await requireOwner(workspaceId).catch(() => null);
+      let customerResult = await ensureStripeCustomerAction(null, formData);
+      if (
+        !customerResult.ok &&
+        owner &&
+        missingStripeResource(customerResult.error, "customer")
+      ) {
+        await prisma.user.update({
+          where: { id: owner.id },
+          data: { stripeCustomerId: null },
+        });
+        customerResult = await ensureStripeCustomerAction(null, formData);
+      }
+      if (!customerResult.ok || !customerResult.customerId) {
+        return {
+          ok: false,
+          error: customerResult.ok
+            ? "Could not create Stripe customer."
+            : customerResult.error,
+        };
+      }
+      let customerId = customerResult.customerId;
+      const base = getAppBaseUrl();
+      const fullDiscount =
+        (billing?.discountPercent ?? 0) >= 100 && percentDiscountActive(billing);
+      let couponId = await stripeCouponForCheckout(billingWorkspaceId);
+      const successUrl = `${base}/app/w/${workspaceId}/billing?billing=success`;
+      const cancelUrl = `${base}/app/w/${workspaceId}/billing?billing=cancel`;
+
+      async function openCheckout(
+        skipTax: boolean,
+        coupon: string | null,
+        forCustomer: string,
+      ) {
+        return createCheckoutSubscription({
+          customerId: forCustomer,
+          workspaceId: billingWorkspaceId,
+          plan: paidPlan,
+          interval: "MONTHLY",
+          seats: billedSeats,
+          successUrl,
+          cancelUrl,
+          skipTax,
+          couponId: coupon,
+          collectVatId: isVatCountry(
+            normalizeCountry(
+              String(formData.get("country") ?? billing?.billingCountry ?? ""),
+            ),
+          ),
+          taxUse,
+        });
+      }
+
+      try {
+        const session = await openCheckout(fullDiscount, couponId, customerId);
+        if (!session.url) {
+          return { ok: false, error: "Stripe did not return a payment page." };
+        }
+        return { ok: true, url: session.url };
+      } catch (err) {
+        let message = stripeErrorMessage(err);
+        console.error("[billing:checkout]", message);
+        if (owner && missingStripeResource(message, "customer")) {
+          await prisma.user.update({
+            where: { id: owner.id },
+            data: { stripeCustomerId: null },
+          });
+          const replaced = await ensureStripeCustomerAction(null, formData);
+          if (replaced.ok && replaced.customerId) customerId = replaced.customerId;
+        }
+        if (missingStripeResource(message, "coupon")) {
+          const { fenceCurrentSeatOp } = await import("@/lib/billing-sync");
+          await fenceCurrentSeatOp(billingWorkspaceId);
+          await prisma.workspaceBilling.update({
+            where: { workspaceId: billingWorkspaceId },
+            data: { stripeCouponId: null },
+          });
+          couponId = await stripeCouponForCheckout(billingWorkspaceId);
+        }
+        if (couponExpired(message)) {
+          couponId = await replaceExpiredCheckoutCoupon(billingWorkspaceId);
+        }
+        if (
+          fullDiscount ||
+          message.toLowerCase().includes("tax") ||
+          missingStripeResource(message, "customer") ||
+          missingStripeResource(message, "coupon") ||
+          couponExpired(message)
+        ) {
+          try {
+            const session = await openCheckout(true, couponId, customerId);
+            if (session.url) return { ok: true, url: session.url };
+          } catch (retryErr) {
+            message = stripeErrorMessage(retryErr);
+            console.error("[billing:checkout-retry]", message);
+          }
+        }
+        return { ok: false, error: message };
+      }
+    },
+    {
+      plan,
+      seats: billedSeats,
+      taxUse,
+      coupon: billing?.stripeCouponId ?? null,
+    },
+  );
 }
 
 function stripeErrorMessage(err: unknown): string {

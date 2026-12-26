@@ -369,7 +369,7 @@ describe(
       assert.equal(still.alwaysAccessible, true);
     });
 
-    it("5. view-only parent + open child rejects create/claim/edit and still allows view", async () => {
+    it("5. alwaysAccessible parent does not cap an open child; non-holders stay view-only on the parent", async () => {
       const child = await prisma.folder.create({
         data: {
           workspaceId,
@@ -400,25 +400,25 @@ describe(
           name: `${stamp}-blocked-create`,
         }),
       );
-      assert.equal(created.ok, false);
+      assert.equal(created.ok, true, created.ok ? "" : created.error);
       const claimed = await claimTaskAction(
         null,
         form({ workspaceId, taskId: task.id }),
       );
-      assert.equal(claimed.ok, false);
+      assert.equal(claimed.ok, true, claimed.ok ? "" : claimed.error);
       const edited = await updateTaskAction(
         null,
         form({
           workspaceId,
           taskId: task.id,
-          name: `${stamp}-blocked-edit`,
+          name: `${stamp}-open-edit`,
           priority: "MEDIUM",
         }),
       );
-      assert.equal(edited.ok, false);
+      assert.equal(edited.ok, true, edited.ok ? "" : edited.error);
     });
 
-    it("6. child canReview under a view-only parent rejects approve", async () => {
+    it("6. child canReview under an alwaysAccessible parent passes for the holder", async () => {
       const child = await prisma.folder.create({
         data: {
           workspaceId,
@@ -455,9 +455,35 @@ describe(
         null,
         form({ workspaceId, taskId: task.id, decision: "approve" }),
       );
-      assert.equal(approved.ok, false);
+      assert.equal(approved.ok, true, approved.ok ? "" : approved.error);
       const still = await prisma.task.findUniqueOrThrow({ where: { id: task.id } });
-      assert.equal(still.status, "IN_REVIEW");
+      assert.equal(still.status, "DONE");
+
+      const viewOnly = await makeUser("aa-view");
+      await prisma.membership.create({
+        data: { workspaceId, userId: viewOnly.id, role: "MEMBER" },
+      });
+      const viewToken = await makeSession(viewOnly.id);
+      const reviewTask = await prisma.task.create({
+        data: {
+          workspaceId,
+          folderId: child.id,
+          name: `${stamp}-review-view-only`,
+          createdById: owner.ownerId,
+          assigneeId: owner.ownerId,
+          status: "IN_REVIEW",
+        },
+      });
+      sessionToken = viewToken;
+      const denied = await reviewTaskAction(
+        null,
+        form({ workspaceId, taskId: reviewTask.id, decision: "approve" }),
+      );
+      assert.equal(denied.ok, false);
+      const stillReview = await prisma.task.findUniqueOrThrow({
+        where: { id: reviewTask.id },
+      });
+      assert.equal(stillReview.status, "IN_REVIEW");
     });
 
     it("7. moving an open folder under a restricted parent drops non-granted access; folder-admin cannot move restricted to root", async () => {
@@ -507,6 +533,39 @@ describe(
         where: { id: restrictedChild.id },
       });
       assert.equal(stillNested.parentId, parentFolderId);
+
+      const grand = await prisma.folder.create({
+        data: {
+          workspaceId,
+          name: `${stamp}-grand-restricted`,
+          hideFromUnauthorized: true,
+          requiredRoles: {
+            create: {
+              roleId: folderAdminRoleId,
+              canView: true,
+              canClaim: true,
+              canReview: false,
+              canAdmin: true,
+            },
+          },
+        },
+      });
+      const mid = await prisma.folder.create({
+        data: { workspaceId, parentId: grand.id, name: `${stamp}-mid-open` },
+      });
+      const leaf = await prisma.folder.create({
+        data: { workspaceId, parentId: mid.id, name: `${stamp}-leaf-open` },
+      });
+      sessionToken = folderAdminToken;
+      const rootMove = await moveFolderAction(
+        null,
+        form({ workspaceId, folderId: leaf.id, parentId: "" }),
+      );
+      assert.equal(rootMove.ok, false);
+      const stillLeaf = await prisma.folder.findUniqueOrThrow({
+        where: { id: leaf.id },
+      });
+      assert.equal(stillLeaf.parentId, mid.id);
     });
 
     it("8. alwaysVisible-only save on a subfolder under a restricted parent stays restricted", async () => {

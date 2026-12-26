@@ -442,5 +442,27 @@ describe(
       assert.equal(rows[0]?.role, "EDITOR");
       assert.equal(rows[0]?.mustSendApproval, defaultMustSendApproval("EDITOR"));
     });
+
+    it("OWNER accepting an ADMIN invite stays OWNER", async () => {
+      const invite = await prisma.invite.create({
+        data: {
+          workspaceId,
+          invitedById: ownerId,
+          targetUsername: (
+            await prisma.user.findUniqueOrThrow({
+              where: { id: ownerId },
+              select: { username: true },
+            })
+          ).username,
+          role: "ADMIN",
+          token: `${stamp}-owner-admin`,
+          expiresAt: new Date(Date.now() + 60 * 60 * 1000),
+        },
+      });
+      const accepted = await acceptInviteAs(ownerToken, invite.token);
+      assert.equal(accepted.ok, true);
+      const ownerMembership = await membershipFlags(ownerId);
+      assert.equal(ownerMembership.role, "OWNER");
+    });
   },
 );

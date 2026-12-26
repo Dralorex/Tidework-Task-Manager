@@ -1756,6 +1756,235 @@ describe("task create/edit permission matrix", { skip: skipDb ? "Needs a local o
     if (!hiddenTag.ok && !missingTag.ok) {
       assert.equal(hiddenTag.error, missingTag.error);
     }
+
+    const { undoDeleteTaskAction } = await import("../app/actions/tasks");
+    const { deleteCompletedTasksAction } = await import(
+      "../app/actions/plan-remainder"
+    );
+    const hiddenAssign = await assignTaskAction(
+      null,
+      form({
+        workspaceId,
+        taskId: hiddenTaskId,
+        assigneeId: hiddenMember.userId,
+      }),
+    );
+    const missingAssign = await assignTaskAction(
+      null,
+      form({
+        workspaceId,
+        taskId: "missing-task-id",
+        assigneeId: hiddenMember.userId,
+      }),
+    );
+    assert.equal(hiddenAssign.ok, false);
+    assert.equal(missingAssign.ok, false);
+    if (!hiddenAssign.ok && !missingAssign.ok) {
+      assert.equal(hiddenAssign.error, missingAssign.error);
+    }
+    const hiddenReview = await reviewTaskAction(
+      null,
+      form({ workspaceId, taskId: hiddenTaskId, decision: "approve" }),
+    );
+    const missingReview = await reviewTaskAction(
+      null,
+      form({ workspaceId, taskId: "missing-task-id", decision: "approve" }),
+    );
+    assert.equal(hiddenReview.ok, false);
+    assert.equal(missingReview.ok, false);
+    if (!hiddenReview.ok && !missingReview.ok) {
+      assert.equal(hiddenReview.error, missingReview.error);
+    }
+    const hiddenUndoComplete = await undoCompleteTaskAction(
+      null,
+      form({ workspaceId, taskId: hiddenTaskId }),
+    );
+    const missingUndoComplete = await undoCompleteTaskAction(
+      null,
+      form({ workspaceId, taskId: "missing-task-id" }),
+    );
+    assert.equal(hiddenUndoComplete.ok, false);
+    assert.equal(missingUndoComplete.ok, false);
+    if (!hiddenUndoComplete.ok && !missingUndoComplete.ok) {
+      assert.equal(hiddenUndoComplete.error, missingUndoComplete.error);
+    }
+    const hiddenReopen = await reopenCompletedTaskAction(
+      null,
+      form({ workspaceId, taskId: hiddenTaskId }),
+    );
+    const missingReopen = await reopenCompletedTaskAction(
+      null,
+      form({ workspaceId, taskId: "missing-task-id" }),
+    );
+    assert.equal(hiddenReopen.ok, false);
+    assert.equal(missingReopen.ok, false);
+    if (!hiddenReopen.ok && !missingReopen.ok) {
+      assert.equal(hiddenReopen.error, missingReopen.error);
+    }
+    const hiddenUndoDelete = await undoDeleteTaskAction(
+      null,
+      form({ workspaceId, taskId: hiddenTaskId }),
+    );
+    const missingUndoDelete = await undoDeleteTaskAction(
+      null,
+      form({ workspaceId, taskId: "missing-task-id" }),
+    );
+    assert.equal(hiddenUndoDelete.ok, false);
+    assert.equal(missingUndoDelete.ok, false);
+    if (!hiddenUndoDelete.ok && !missingUndoDelete.ok) {
+      assert.equal(hiddenUndoDelete.error, missingUndoDelete.error);
+    }
+    const hiddenCompletedDelete = await deleteCompletedTasksAction(
+      null,
+      form({ workspaceId, folderId: hiddenFolderId }),
+    );
+    const missingCompletedDelete = await deleteCompletedTasksAction(
+      null,
+      form({ workspaceId, folderId: "missing-folder" }),
+    );
+    assert.equal(hiddenCompletedDelete.ok, false);
+    assert.equal(missingCompletedDelete.ok, false);
+    if (!hiddenCompletedDelete.ok && !missingCompletedDelete.ok) {
+      assert.equal(hiddenCompletedDelete.error, missingCompletedDelete.error);
+    }
+  });
+
+  it("non-member hidden and missing paths share the same not-found error", async () => {
+    const { moveCalendarItemAction } = await import("../app/actions/calendar");
+    const stranger = await makeUser("stranger");
+    const token = randomSessionToken();
+    await prisma.session.create({
+      data: {
+        token,
+        userId: stranger.id,
+        expiresAt: new Date(Date.now() + 60 * 60 * 1000),
+      },
+    });
+    sessionToken = token;
+    const hiddenDetail = await loadTaskDetailAction(hiddenTaskId);
+    const missingDetail = await loadTaskDetailAction("missing-task-id");
+    assert.equal(hiddenDetail.ok, false);
+    assert.equal(missingDetail.ok, false);
+    if (!hiddenDetail.ok && !missingDetail.ok) {
+      assert.equal(hiddenDetail.error, missingDetail.error);
+    }
+    const hiddenMove = await moveFolderAction(
+      null,
+      form({ workspaceId, folderId: hiddenFolderId, parentId: "" }),
+    );
+    const missingMove = await moveFolderAction(
+      null,
+      form({ workspaceId, folderId: "missing-folder", parentId: "" }),
+    );
+    assert.equal(hiddenMove.ok, false);
+    assert.equal(missingMove.ok, false);
+    if (!hiddenMove.ok && !missingMove.ok) {
+      assert.equal(hiddenMove.error, missingMove.error);
+    }
+    const hiddenCalendar = await moveCalendarItemAction(
+      "task",
+      hiddenTaskId,
+      "2026-12-26",
+    );
+    const missingCalendar = await moveCalendarItemAction(
+      "task",
+      "missing-task-id",
+      "2026-12-26",
+    );
+    assert.equal(hiddenCalendar.ok, false);
+    assert.equal(missingCalendar.ok, false);
+    if (!hiddenCalendar.ok && !missingCalendar.ok) {
+      assert.equal(hiddenCalendar.error, missingCalendar.error);
+    }
+    const hiddenAssign = await assignTaskAction(
+      null,
+      form({
+        workspaceId,
+        taskId: hiddenTaskId,
+        assigneeId: stranger.id,
+      }),
+    );
+    const missingAssign = await assignTaskAction(
+      null,
+      form({
+        workspaceId,
+        taskId: "missing-task-id",
+        assigneeId: stranger.id,
+      }),
+    );
+    assert.equal(hiddenAssign.ok, false);
+    assert.equal(missingAssign.ok, false);
+    if (!hiddenAssign.ok && !missingAssign.ok) {
+      assert.equal(hiddenAssign.error, missingAssign.error);
+    }
+    const hiddenReview = await reviewTaskAction(
+      null,
+      form({ workspaceId, taskId: hiddenTaskId, decision: "approve" }),
+    );
+    const missingReview = await reviewTaskAction(
+      null,
+      form({ workspaceId, taskId: "missing-task-id", decision: "approve" }),
+    );
+    assert.equal(hiddenReview.ok, false);
+    assert.equal(missingReview.ok, false);
+    if (!hiddenReview.ok && !missingReview.ok) {
+      assert.equal(hiddenReview.error, missingReview.error);
+    }
+    const { undoDeleteTaskAction, renameFolderAction: renameFolder } =
+      await import("../app/actions/tasks");
+    const hiddenUndoDelete = await undoDeleteTaskAction(
+      null,
+      form({ workspaceId, taskId: hiddenTaskId }),
+    );
+    const missingUndoDelete = await undoDeleteTaskAction(
+      null,
+      form({ workspaceId, taskId: "missing-task-id" }),
+    );
+    assert.equal(hiddenUndoDelete.ok, false);
+    assert.equal(missingUndoDelete.ok, false);
+    if (!hiddenUndoDelete.ok && !missingUndoDelete.ok) {
+      assert.equal(hiddenUndoDelete.error, missingUndoDelete.error);
+    }
+    const hiddenUndoComplete = await undoCompleteTaskAction(
+      null,
+      form({ workspaceId, taskId: hiddenTaskId }),
+    );
+    const missingUndoComplete = await undoCompleteTaskAction(
+      null,
+      form({ workspaceId, taskId: "missing-task-id" }),
+    );
+    assert.equal(hiddenUndoComplete.ok, false);
+    assert.equal(missingUndoComplete.ok, false);
+    if (!hiddenUndoComplete.ok && !missingUndoComplete.ok) {
+      assert.equal(hiddenUndoComplete.error, missingUndoComplete.error);
+    }
+    const hiddenReopen = await reopenCompletedTaskAction(
+      null,
+      form({ workspaceId, taskId: hiddenTaskId }),
+    );
+    const missingReopen = await reopenCompletedTaskAction(
+      null,
+      form({ workspaceId, taskId: "missing-task-id" }),
+    );
+    assert.equal(hiddenReopen.ok, false);
+    assert.equal(missingReopen.ok, false);
+    if (!hiddenReopen.ok && !missingReopen.ok) {
+      assert.equal(hiddenReopen.error, missingReopen.error);
+    }
+    const hiddenRename = await renameFolder(
+      null,
+      form({ workspaceId, folderId: hiddenFolderId, name: "nope" }),
+    );
+    const missingRename = await renameFolder(
+      null,
+      form({ workspaceId, folderId: "missing-folder", name: "nope" }),
+    );
+    assert.equal(hiddenRename.ok, false);
+    assert.equal(missingRename.ok, false);
+    if (!hiddenRename.ok && !missingRename.ok) {
+      assert.equal(hiddenRename.error, missingRename.error);
+    }
+    asActor(hiddenMember);
   });
 
   it("alwaysAccessible grant holder can comment and delete-own still needs claim or admin", async () => {

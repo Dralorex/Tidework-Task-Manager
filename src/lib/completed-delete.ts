@@ -180,9 +180,17 @@ export async function deleteCompletedTasks(opts: {
   };
 }
 
+function parseUndoPayload<T>(payload: string): T | null {
+  try {
+    return JSON.parse(payload) as T;
+  } catch {
+    return null;
+  }
+}
+
 export async function undoCompletedHistory(payload: string) {
-  const rows = JSON.parse(payload) as HistoryRow[];
-  if (!Array.isArray(rows) || rows.length === 0) return;
+  const rows = parseUndoPayload<HistoryRow[]>(payload);
+  if (!rows || !Array.isArray(rows) || rows.length === 0) return;
   await prisma.taskActivity.createMany({
     data: rows.map((row) => ({
       id: row.id,
@@ -215,7 +223,8 @@ export async function canUndoCompletedBatch(opts: {
   }
   const actor = { ...opts.actor, role: membership.role };
   if (opts.kind === "completed_tasks") {
-    const parsed = JSON.parse(opts.payload) as { taskIds?: string[] };
+    const parsed = parseUndoPayload<{ taskIds?: string[] }>(opts.payload);
+    if (!parsed) return false;
     const ids = parsed.taskIds ?? [];
     if (ids.length === 0) return false;
     const tasks = await prisma.task.findMany({
@@ -237,7 +246,8 @@ export async function canUndoCompletedBatch(opts: {
       }),
     );
   }
-  const rows = JSON.parse(opts.payload) as HistoryRow[];
+  const rows = parseUndoPayload<HistoryRow[]>(opts.payload);
+  if (!rows || !Array.isArray(rows)) return false;
   const taskIds = [...new Set(rows.map((row) => row.taskId))];
   if (taskIds.length === 0) return false;
   const tasks = await prisma.task.findMany({
@@ -260,11 +270,13 @@ export async function canUndoCompletedBatch(opts: {
 }
 
 export async function undoCompletedTasks(payload: string) {
-  const parsed = JSON.parse(payload) as { taskIds?: string[] };
-  const ids = parsed.taskIds ?? [];
+  const parsed = parseUndoPayload<{ taskIds?: string[] }>(payload);
+  const ids = parsed?.taskIds ?? [];
   if (ids.length === 0) return;
-  await prisma.task.updateMany({
-    where: { id: { in: ids } },
-    data: { deletedAt: null },
-  });
+  for (const id of ids) {
+    await prisma.task.updateMany({
+      where: { id, deletedAt: { not: null } },
+      data: { deletedAt: null },
+    });
+  }
 }

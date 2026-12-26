@@ -3,8 +3,10 @@ export function notificationShowsTaskCopy(opts: {
   taskId?: string | null;
   task: { deletedAt: Date | string | null; folderId: string } | null;
   canSeeFolder: boolean;
+  taskAlert?: boolean;
 }): boolean {
-  if (opts.taskId === undefined) return true;
+  if (opts.taskAlert && (opts.taskId == null || opts.taskId === "")) return false;
+  if (opts.taskId === undefined && !opts.taskAlert) return true;
   if (!opts.taskId) return false;
   if (!opts.task || opts.task.deletedAt) return false;
   return opts.canSeeFolder;

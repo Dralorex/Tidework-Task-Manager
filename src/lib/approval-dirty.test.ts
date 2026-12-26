@@ -3,6 +3,7 @@ import { describe, it } from "node:test";
 import {
   absorbServerMembers,
   dirtyAgainst,
+  sameMemberConflict,
   selectedFromMembers,
 } from "./approval-dirty";
 
@@ -51,6 +52,21 @@ describe("approval dirty absorb", () => {
     const baseline = new Set<string>();
     const current = new Set<string>();
     assert.equal(dirtyAgainst(current, baseline, ["a"]).size, 0);
+  });
+
+  it("same-member concurrent change is surfaced instead of silent local-wins", () => {
+    const first = [
+      { userId: "a", membershipId: "ma", mustSendApproval: true },
+    ];
+    const second = [
+      { userId: "a", membershipId: "ma", mustSendApproval: false },
+    ];
+    const conflict = sameMemberConflict({
+      current: new Set<string>(),
+      previousBaseline: selectedFromMembers(first),
+      members: second,
+    });
+    assert.equal(conflict, "a");
   });
 
   it("same-member concurrent last write is the saved flag", () => {

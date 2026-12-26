@@ -851,4 +851,186 @@ describe("roles matrix open-folder grants", { skip: skipDb ? "Needs a local or t
     assert.equal(stored.alwaysAccessible, true);
     assert.equal(stored.requiredRoles[0]?.canClaim, true);
   });
+
+  it("rejects a forged or replayed confirm token", async () => {
+    sessionToken = ownerToken;
+    const folder = await prisma.folder.create({
+      data: {
+        workspaceId,
+        name: `${stamp}-forge-confirm`,
+        hideFromUnauthorized: true,
+        requiredRoles: {
+          create: {
+            roleId: roleA,
+            canView: true,
+            canClaim: true,
+            canReview: true,
+            canAdmin: false,
+          },
+        },
+      },
+    });
+    const asked = await setFolderRolePermissionsAction(
+      null,
+      form({
+        workspaceId,
+        folderId: folder.id,
+        roleId: roleA,
+        canView: "0",
+        canClaim: "0",
+        canReview: "0",
+        canAdmin: "0",
+      }),
+    );
+    assert.equal(asked.ok, false);
+    if (!asked.ok) assert.equal(asked.needsConfirm, true);
+    const forged = await setFolderRolePermissionsAction(
+      null,
+      form({
+        workspaceId,
+        folderId: folder.id,
+        roleId: roleA,
+        canView: "0",
+        canClaim: "0",
+        canReview: "0",
+        canAdmin: "0",
+        confirmRestrict: "deadbeef",
+      }),
+    );
+    assert.equal(forged.ok, false);
+    const stored = await folderState(folder.id);
+    assert.equal(stored.requiredRoles[0]?.canClaim, true);
+
+    const confirmed = await setFolderRolePermissionsAction(
+      null,
+      form({
+        workspaceId,
+        folderId: folder.id,
+        roleId: roleA,
+        canView: "0",
+        canClaim: "0",
+        canReview: "0",
+        canAdmin: "0",
+        confirmRestrict: asked.ok ? "" : (asked.confirmKey ?? ""),
+      }),
+    );
+    assert.equal(confirmed.ok, true, confirmed.ok ? "" : confirmed.error);
+    const replayed = await setFolderRolePermissionsAction(
+      null,
+      form({
+        workspaceId,
+        folderId: folder.id,
+        roleId: roleA,
+        canView: "0",
+        canClaim: "0",
+        canReview: "0",
+        canAdmin: "0",
+        confirmRestrict: asked.ok ? "" : (asked.confirmKey ?? ""),
+      }),
+    );
+    assert.equal(replayed.ok, false);
+  });
+
+  it("concurrent matrix saves do not lose a grant", async () => {
+    sessionToken = ownerToken;
+    const folder = await prisma.folder.create({
+      data: {
+        workspaceId,
+        name: `${stamp}-lost-update`,
+        hideFromUnauthorized: true,
+        requiredRoles: {
+          create: [
+            {
+              roleId: roleA,
+              canView: true,
+              canClaim: true,
+              canReview: false,
+              canAdmin: false,
+            },
+            {
+              roleId: roleB,
+              canView: true,
+              canClaim: true,
+              canReview: false,
+              canAdmin: false,
+            },
+          ],
+        },
+      },
+    });
+    const stampAt = folder.updatedAt.toISOString();
+    const first = await setFolderRolePermissionsAction(
+      null,
+      form({
+        workspaceId,
+        folderId: folder.id,
+        roleId: roleA,
+        canView: "1",
+        canClaim: "1",
+        canReview: "1",
+        canAdmin: "0",
+        expectedUpdatedAt: stampAt,
+      }),
+    );
+    if (!first.ok && first.needsConfirm) {
+      const confirmed = await setFolderRolePermissionsAction(
+        null,
+        form({
+          workspaceId,
+          folderId: folder.id,
+          roleId: roleA,
+          canView: "1",
+          canClaim: "1",
+          canReview: "1",
+          canAdmin: "0",
+          expectedUpdatedAt: stampAt,
+          confirmRestrict: first.confirmKey ?? "",
+        }),
+      );
+      assert.equal(confirmed.ok, true, confirmed.ok ? "" : confirmed.error);
+    } else {
+      assert.equal(first.ok, true, first.ok ? "" : first.error);
+    }
+    const stale = await setFolderRolePermissionsAction(
+      null,
+      form({
+        workspaceId,
+        folderId: folder.id,
+        roleId: roleB,
+        canView: "1",
+        canClaim: "1",
+        canReview: "1",
+        canAdmin: "0",
+        expectedUpdatedAt: stampAt,
+      }),
+    );
+    if (!stale.ok && stale.needsConfirm) {
+      const confirmed = await setFolderRolePermissionsAction(
+        null,
+        form({
+          workspaceId,
+          folderId: folder.id,
+          roleId: roleB,
+          canView: "1",
+          canClaim: "1",
+          canReview: "1",
+          canAdmin: "0",
+          expectedUpdatedAt: stampAt,
+          confirmRestrict: stale.confirmKey ?? "",
+        }),
+      );
+      assert.equal(confirmed.ok, true, confirmed.ok ? "" : confirmed.error);
+    } else {
+      assert.equal(stale.ok, true, stale.ok ? "" : stale.error);
+    }
+    const stored = await folderState(folder.id);
+    assert.equal(
+      stored.requiredRoles.find((row) => row.roleId === roleA)?.canReview,
+      true,
+    );
+    assert.equal(
+      stored.requiredRoles.find((row) => row.roleId === roleB)?.canReview,
+      true,
+    );
+  });
 });

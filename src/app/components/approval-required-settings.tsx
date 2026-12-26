@@ -6,6 +6,7 @@ import { updateApprovalRequiredAction } from "@/app/actions/workspaces";
 import {
   absorbServerMembers,
   dirtyAgainst as dirtyAgainstMembers,
+  sameMemberConflict,
   selectedFromMembers,
 } from "@/lib/approval-dirty";
 
@@ -46,6 +47,7 @@ export function ApprovalRequiredSettings({
   const [syncedMembers, setSyncedMembers] = useState(members);
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
   const [pending, startTransition] = useTransition();
 
   function dirtyAgainst(current: Set<string>, baseline: Set<string>) {
@@ -67,6 +69,14 @@ export function ApprovalRequiredSettings({
     setSyncedMembers(members);
     setServerSelected(absorbed.nextServer);
     setSelected(absorbed.nextSelected);
+    const conflict = sameMemberConflict({
+      current: selected,
+      previousBaseline: serverSelected,
+      members,
+    });
+    if (conflict) {
+      setNotice("Someone else changed this member. Saving will overwrite that change.");
+    }
   }
 
   const dirty = dirtyAgainst(selected, serverSelected);
@@ -108,11 +118,14 @@ export function ApprovalRequiredSettings({
         }
         setSaved(true);
         setError(null);
+        setNotice(null);
+        setServerSelected(new Set(selected));
         try {
           router.refresh();
         } catch {
           setError(null);
           setSaved(true);
+          setNotice("Saved. Reload if the page does not update.");
         }
       } catch {
         setError("Could not save approval rules. Try again.");
@@ -155,7 +168,8 @@ export function ApprovalRequiredSettings({
         })}
       </ul>
       {error ? <p className="text-xs text-[#9b2f22]">{error}</p> : null}
-      {saved ? <p className="text-xs text-[#0A3D45]/70">Saved.</p> : null}
+      {notice ? <p className="text-xs text-[#0A3D45]/70">{notice}</p> : null}
+      {saved && !notice ? <p className="text-xs text-[#0A3D45]/70">Saved.</p> : null}
       <button
         type="button"
         className="tide-btn-primary text-sm"

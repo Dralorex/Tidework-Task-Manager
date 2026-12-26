@@ -124,6 +124,19 @@ async function main() {
         }),
       },
     });
+    await prisma.notification.create({
+      data: {
+        userId: editor.id,
+        type: "TASK_ASSIGNED",
+        title: `${legacyTitle}-null`,
+        body: `${legacyBody}-null`,
+        meta: JSON.stringify({
+          workspaceId: workspace.id,
+          folderId: hidden.id,
+          taskId: null,
+        }),
+      },
+    });
 
     const ownerToken = nanoid(48);
     const memberToken = nanoid(48);

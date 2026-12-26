@@ -30,6 +30,8 @@ export async function runSeatRenewalStub() {
   const { applyDueBillingChanges, scheduleAutoCloseSeats, retryPendingSeatSyncs } =
     await import("@/lib/billing-sync");
   const { expireEndedDiscounts } = await import("@/lib/promo-codes");
+  const { expirePendingInvites } = await import("@/lib/invite-expiry");
+  const expiredInvites = await expirePendingInvites();
   const scheduled = await scheduleAutoCloseSeats();
   const retried = await retryPendingSeatSyncs();
   const processed = await applyDueBillingChanges();
@@ -38,7 +40,7 @@ export async function runSeatRenewalStub() {
   const renewalReminders = await sendRenewalReminders();
   return {
     processed,
-    detail: `applied=${processed}; retried=${retried}; autoCloseScheduled=${scheduled}; discountsEnded=${discountsEnded}; renewalReminders=${renewalReminders}`,
+    detail: `applied=${processed}; retried=${retried}; autoCloseScheduled=${scheduled}; expiredInvites=${expiredInvites}; discountsEnded=${discountsEnded}; renewalReminders=${renewalReminders}`,
   };
 }
 

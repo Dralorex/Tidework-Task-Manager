@@ -28,6 +28,16 @@ mock.module("next/cache", {
   },
 });
 
+mock.module("next/navigation", {
+  namedExports: {
+    redirect: (url: string) => {
+      const error = new Error("NEXT_REDIRECT") as Error & { digest: string };
+      error.digest = `NEXT_REDIRECT;replace;${url};307;`;
+      throw error;
+    },
+  },
+});
+
 import { prisma } from "./db";
 
 const skipDb = !canSeedTestDatabase();
@@ -1101,5 +1111,111 @@ describe("secondary task edit paths", { skip: skipDb ? "Needs a local or test-na
     }
     const stored = await prisma.task.findUniqueOrThrow({ where: { id: task.id } });
     assert.equal(stored.name, task.name);
+  });
+
+  it("direct concurrent spawn creates one recurrence", async () => {
+    const { spawnNextRecurringTask } = await import("./recurrence");
+    const task = await prisma.task.create({
+      data: {
+        workspaceId,
+        folderId: openFolderId,
+        name: `${stamp}-direct-spawn`,
+        createdById: claimMember.userId,
+        status: "DONE",
+        completedAt: new Date(),
+        recurrenceCadence: "daily",
+        recurrenceSpawnMode: "complete",
+        recurrenceWeekDays: "0,1,2,3,4,5,6",
+      },
+    });
+    await prisma.task.update({
+      where: { id: task.id },
+      data: { recurrenceSeriesId: task.id },
+    });
+    await Promise.all([
+      spawnNextRecurringTask(task.id, "complete"),
+      spawnNextRecurringTask(task.id, "complete"),
+    ]);
+    const spawned = await prisma.task.count({
+      where: {
+        workspaceId,
+        recurrenceSeriesId: task.id,
+        id: { not: task.id },
+        deletedAt: null,
+      },
+    });
+    assert.equal(spawned, 1);
+  });
+
+  it("grant and membership writes bump the version stamp", async () => {
+    const { setMemberCustomRolesAction } = await import("../app/actions/roles");
+    const owner = await prisma.membership.findFirstOrThrow({
+      where: { workspaceId, role: "OWNER" },
+    });
+    const ownerToken = randomSessionToken();
+    await prisma.session.create({
+      data: {
+        token: ownerToken,
+        userId: owner.userId,
+        expiresAt: new Date(Date.now() + 60 * 60 * 1000),
+      },
+    });
+    sessionToken = ownerToken;
+    const membership = await prisma.membership.findFirstOrThrow({
+      where: { workspaceId, userId: claimMember.userId },
+    });
+    const beforeMember = membership.updatedAt;
+    const extraRole = await prisma.workspaceRole.create({
+      data: { workspaceId, name: `${stamp}-bump-role` },
+    });
+    const fd = new FormData();
+    fd.set("workspaceId", workspaceId);
+    fd.set("memberUserId", claimMember.userId);
+    fd.append("roleId", extraRole.id);
+    const saved = await setMemberCustomRolesAction(null, fd);
+    assert.equal(saved.ok, true, saved.ok ? "" : saved.error);
+    const afterMember = await prisma.membership.findUniqueOrThrow({
+      where: { id: membership.id },
+    });
+    assert.ok(afterMember.updatedAt.getTime() > beforeMember.getTime());
+    const { setFolderRolePermissionsAction } = await import(
+      "../app/actions/roles"
+    );
+    const folderBefore = await prisma.folder.findUniqueOrThrow({
+      where: { id: openFolderId },
+    });
+    const grantSave = await setFolderRolePermissionsAction(
+      null,
+      (() => {
+        const grantForm = new FormData();
+        grantForm.set("workspaceId", workspaceId);
+        grantForm.set("folderId", openFolderId);
+        grantForm.set("roleId", extraRole.id);
+        grantForm.set("canView", "1");
+        grantForm.set("canClaim", "1");
+        grantForm.set("canReview", "1");
+        grantForm.set("canAdmin", "0");
+        return grantForm;
+      })(),
+    );
+    if (!grantSave.ok && grantSave.needsConfirm) {
+      const confirmForm = new FormData();
+      confirmForm.set("workspaceId", workspaceId);
+      confirmForm.set("folderId", openFolderId);
+      confirmForm.set("roleId", extraRole.id);
+      confirmForm.set("canView", "1");
+      confirmForm.set("canClaim", "1");
+      confirmForm.set("canReview", "1");
+      confirmForm.set("canAdmin", "0");
+      confirmForm.set("confirmRestrict", grantSave.confirmKey ?? "");
+      const confirmed = await setFolderRolePermissionsAction(null, confirmForm);
+      assert.equal(confirmed.ok, true, confirmed.ok ? "" : confirmed.error);
+    } else {
+      assert.equal(grantSave.ok, true, grantSave.ok ? "" : grantSave.error);
+    }
+    const folderAfter = await prisma.folder.findUniqueOrThrow({
+      where: { id: openFolderId },
+    });
+    assert.ok(folderAfter.updatedAt.getTime() > folderBefore.updatedAt.getTime());
   });
 });
