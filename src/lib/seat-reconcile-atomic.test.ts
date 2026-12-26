@@ -169,8 +169,12 @@ const stripeMock = {
       if (!item || item.deleted) throw new Error(`missing seat item ${id}`);
       return item;
     },
-    list: async () => ({
-      data: [...stripeState.items.values()].filter((item) => !item.deleted),
+    list: async (opts?: { subscription?: string }) => ({
+      data: [...stripeState.items.values()].filter(
+        (item) =>
+          !item.deleted &&
+          (!opts?.subscription || item.subscription === opts.subscription),
+      ),
     }),
     update: async (
       id: string,

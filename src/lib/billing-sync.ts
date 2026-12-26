@@ -384,6 +384,7 @@ async function withBillingSeatLock<T>(
   fn: (tx: {
     $executeRaw: typeof prisma.$executeRaw;
     workspaceBilling: typeof prisma.workspaceBilling;
+    seatBump: typeof prisma.seatBump;
   }) => Promise<T>,
 ): Promise<T> {
   return prisma.$transaction(async (tx) => {
@@ -805,12 +806,31 @@ async function syncStripeSeatsFromBilling(opts: {
   );
 
   if (previousPriceId && priceId && previousPriceId !== priceId) {
-    const listed = await stripe.subscriptionItems.list({ limit: 100 });
-    const stillUsed = listed.data.some((item) => {
-      const itemPrice =
-        typeof item.price === "string" ? item.price : item.price?.id;
-      return itemPrice === previousPriceId;
+    const subscriptions = await prisma.workspaceBilling.findMany({
+      where: { stripeSubscriptionId: { not: null } },
+      select: { stripeSubscriptionId: true },
     });
+    const seen = new Set<string>();
+    let stillUsed = false;
+    for (const row of subscriptions) {
+      const subscriptionId = row.stripeSubscriptionId;
+      if (!subscriptionId || seen.has(subscriptionId)) continue;
+      seen.add(subscriptionId);
+      const listed = await stripe.subscriptionItems.list({
+        subscription: subscriptionId,
+        limit: 100,
+      });
+      if (
+        listed.data.some((item) => {
+          const itemPrice =
+            typeof item.price === "string" ? item.price : item.price?.id;
+          return itemPrice === previousPriceId;
+        })
+      ) {
+        stillUsed = true;
+        break;
+      }
+    }
     if (!stillUsed) {
       await stripe.prices.update(previousPriceId, { active: false });
     }
