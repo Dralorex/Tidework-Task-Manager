@@ -368,6 +368,90 @@ export async function createFolderAction(
     }
   }
 
+  const createdGrants =
+    inheritedGrants.length > 0
+      ? inheritedGrants
+      : roleIds.map((roleId) => ({
+          roleId,
+          canView: true,
+          canClaim: !alwaysAccessible,
+          canReview: false,
+          canAdmin: false,
+        }));
+
+  if (parent && adminExplicitAccess && createdGrants.length > 0) {
+    const { loadFolderAccessRows, localGrantForRole, minGrantFlags } =
+      await import("@/lib/folder-access");
+    const folders = await loadFolderAccessRows(workspaceId);
+    const exceeds = createdGrants.some((grant) => {
+      let current = folders.find((row) => row.id === parent.id);
+      let allowed = current
+        ? localGrantForRole(current, grant.roleId)
+        : { canView: true, canClaim: true, canReview: true, canAdmin: true };
+      const seen = new Set<string>();
+      while (current?.parentId && !seen.has(current.id)) {
+        seen.add(current.id);
+        const ancestor = folders.find((row) => row.id === current?.parentId);
+        if (!ancestor) break;
+        allowed = minGrantFlags(allowed, localGrantForRole(ancestor, grant.roleId));
+        current = ancestor;
+      }
+      return (
+        (grant.canView && !allowed.canView) ||
+        (grant.canClaim && !allowed.canClaim) ||
+        (grant.canReview && !allowed.canReview) ||
+        (grant.canAdmin && !allowed.canAdmin)
+      );
+    });
+    if (exceeds) {
+      if (!canSetAccess) {
+        return {
+          ok: false,
+          error: "Folder admins can’t grant access beyond the parent folder.",
+        };
+      }
+      const { folderGrantConfirmKey, folderGrantMemberLosers } = await import(
+        "@/lib/folder-grant-confirm"
+      );
+      const affected = await prisma.membership.findMany({
+        where: {
+          workspaceId,
+          role: { in: ["EDITOR", "MEMBER"] },
+          user: { deletedAt: null },
+          customRoles: {
+            some: { roleId: { in: createdGrants.map((grant) => grant.roleId) } },
+          },
+        },
+        select: { user: { select: { username: true } } },
+      });
+      const losers = affected
+        .map((row) => row.user.username)
+        .sort((a, b) => a.localeCompare(b));
+      const confirmKey = folderGrantConfirmKey({
+        folderId: parent.id,
+        grants: createdGrants,
+        allOpen: false,
+        alwaysAccessible,
+        hideFromUnauthorized,
+        losers,
+      });
+      if (String(formData.get("confirmRestrict") ?? "") !== confirmKey) {
+        const roleRows = await prisma.workspaceRole.findMany({
+          where: { workspaceId, id: { in: createdGrants.map((grant) => grant.roleId) } },
+          select: { name: true },
+        });
+        return {
+          ok: false,
+          needsConfirm: true,
+          confirmKey,
+          error: `This grants access beyond the parent folder for ${roleRows.map((row) => row.name).join(", ")}.${
+            losers.length > 0 ? ` Affected members: ${losers.join(", ")}.` : ""
+          }`,
+        };
+      }
+    }
+  }
+
   await prisma.folder.create({
     data: {
       workspaceId,
@@ -376,19 +460,13 @@ export async function createFolderAction(
       hideFromUnauthorized,
       alwaysVisible,
       alwaysAccessible,
-      ...(inheritedGrants.length > 0
+      ...(createdGrants.length > 0
         ? {
             requiredRoles: {
-              create: inheritedGrants,
+              create: createdGrants,
             },
           }
-        : roleIds.length > 0
-          ? {
-              requiredRoles: {
-                create: roleIds.map((roleId) => ({ roleId })),
-              },
-            }
-          : {}),
+        : {}),
     },
   });
 

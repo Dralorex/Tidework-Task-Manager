@@ -105,7 +105,15 @@ export function InlineActionForm({
     const formData = new FormData(form);
     setPending(true);
     try {
-      const result = await action(null, formData);
+      let result = await action(null, formData);
+      if (result && !result.ok && result.needsConfirm) {
+        if (!window.confirm(result.error)) {
+          setState(result);
+          return;
+        }
+        formData.set("confirmRestrict", result.confirmKey ?? "");
+        result = await action(null, formData);
+      }
       setState(result);
       if (result && !result.ok) {
         return;

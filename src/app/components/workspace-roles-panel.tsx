@@ -202,7 +202,7 @@ export function WorkspaceRolesPanel({
       let result = await setFolderRolePermissionsAction(null, fd);
       if (result && !result.ok && result.needsConfirm) {
         if (!window.confirm(result.error)) return;
-        fd.set("confirmRestrict", "1");
+        fd.set("confirmRestrict", result.confirmKey ?? "");
         result = await setFolderRolePermissionsAction(null, fd);
       }
       if (result && !result.ok) {

@@ -275,19 +275,19 @@ describe("roles matrix open-folder grants", { skip: skipDb ? "Needs a local or t
 
   it("1. open folder toggle Review on Role A keeps B and C at view+claim", async () => {
     sessionToken = ownerToken;
-    const result = await setFolderRolePermissionsAction(
-      null,
-      form({
-        workspaceId,
-        folderId: openFolderId,
-        roleId: roleA,
-        canView: "1",
-        canClaim: "1",
-        canReview: "1",
-        canAdmin: "0",
-        confirmRestrict: "1",
-      }),
-    );
+    const pending = form({
+      workspaceId,
+      folderId: openFolderId,
+      roleId: roleA,
+      canView: "1",
+      canClaim: "1",
+      canReview: "1",
+      canAdmin: "0",
+    });
+    const asked = await setFolderRolePermissionsAction(null, pending);
+    assert.equal(asked.ok, false);
+    if (!asked.ok) pending.set("confirmRestrict", asked.confirmKey ?? "");
+    const result = await setFolderRolePermissionsAction(null, pending);
     assert.equal(result.ok, true, result.ok ? "" : result.error);
     const folder = await folderState(openFolderId);
     const byRole = new Map(folder.requiredRoles.map((row) => [row.roleId, row]));
@@ -346,19 +346,19 @@ describe("roles matrix open-folder grants", { skip: skipDb ? "Needs a local or t
 
   it("3. open folder remove view from Role B, confirm, leaves A and C at view+claim", async () => {
     sessionToken = ownerToken;
-    const result = await setFolderRolePermissionsAction(
-      null,
-      form({
-        workspaceId,
-        folderId: confirmFolderId,
-        roleId: roleB,
-        canView: "0",
-        canClaim: "0",
-        canReview: "0",
-        canAdmin: "0",
-        confirmRestrict: "1",
-      }),
-    );
+    const pending = form({
+      workspaceId,
+      folderId: confirmFolderId,
+      roleId: roleB,
+      canView: "0",
+      canClaim: "0",
+      canReview: "0",
+      canAdmin: "0",
+    });
+    const asked = await setFolderRolePermissionsAction(null, pending);
+    assert.equal(asked.ok, false);
+    if (!asked.ok) pending.set("confirmRestrict", asked.confirmKey ?? "");
+    const result = await setFolderRolePermissionsAction(null, pending);
     assert.equal(result.ok, true, result.ok ? "" : result.error);
     const folder = await folderState(confirmFolderId);
     const byRole = new Map(folder.requiredRoles.map((row) => [row.roleId, row]));
@@ -371,19 +371,22 @@ describe("roles matrix open-folder grants", { skip: skipDb ? "Needs a local or t
 
   it("4. restricted folder revoke last grant stays restricted", async () => {
     sessionToken = ownerToken;
-    const result = await setFolderRolePermissionsAction(
-      null,
-      form({
-        workspaceId,
-        folderId: restrictedFolderId,
-        roleId: roleA,
-        canView: "0",
-        canClaim: "0",
-        canReview: "0",
-        canAdmin: "0",
-        confirmRestrict: "1",
-      }),
-    );
+    const pending = form({
+      workspaceId,
+      folderId: restrictedFolderId,
+      roleId: roleA,
+      canView: "0",
+      canClaim: "0",
+      canReview: "0",
+      canAdmin: "0",
+    });
+    const asked = await setFolderRolePermissionsAction(null, pending);
+    if (!asked.ok && asked.needsConfirm) {
+      pending.set("confirmRestrict", asked.confirmKey ?? "");
+    }
+    const result = asked.ok
+      ? asked
+      : await setFolderRolePermissionsAction(null, pending);
     assert.equal(result.ok, true, result.ok ? "" : result.error);
     const folder = await folderState(restrictedFolderId);
     assert.equal(folder.requiredRoles.length, 0);
@@ -451,19 +454,17 @@ describe("roles matrix open-folder grants", { skip: skipDb ? "Needs a local or t
     assert.equal(before.requiredRoles.length, 0);
     assert.equal(before.hideFromUnauthorized, false);
 
-    const confirmed = await setFolderRolesAction(
-      null,
-      form(
-        {
-          workspaceId,
-          folderId: subsetOpenFolderId,
-          access: "roles",
-          hideFromUnauthorized: "0",
-          confirmRestrict: "1",
-        },
-        [roleA],
-      ),
+    const confirmForm = form(
+      {
+        workspaceId,
+        folderId: subsetOpenFolderId,
+        access: "roles",
+        hideFromUnauthorized: "0",
+      },
+      [roleA],
     );
+    if (!cancelled.ok) confirmForm.set("confirmRestrict", cancelled.confirmKey ?? "");
+    const confirmed = await setFolderRolesAction(null, confirmForm);
     assert.equal(confirmed.ok, true, confirmed.ok ? "" : confirmed.error);
     const folder = await folderState(subsetOpenFolderId);
     assert.equal(folder.hideFromUnauthorized, true);
@@ -481,23 +482,23 @@ describe("roles matrix open-folder grants", { skip: skipDb ? "Needs a local or t
       throw new Error("forced grant write failure");
     }) as typeof prisma.$transaction;
     try {
+      const atomicForm = form(
+        {
+          workspaceId,
+          folderId: atomicFolderId,
+          access: "roles",
+          hideFromUnauthorized: "1",
+          alwaysVisible: "1",
+          alwaysAccessible: "1",
+        },
+        [roleA],
+      );
+      const atomicAsk = await setFolderRolesAction(null, atomicForm);
+      if (!atomicAsk.ok && atomicAsk.needsConfirm) {
+        atomicForm.set("confirmRestrict", atomicAsk.confirmKey ?? "");
+      }
       await assert.rejects(
-        () =>
-          setFolderRolesAction(
-            null,
-            form(
-              {
-                workspaceId,
-                folderId: atomicFolderId,
-                access: "roles",
-                hideFromUnauthorized: "1",
-                alwaysVisible: "1",
-                alwaysAccessible: "1",
-                confirmRestrict: "1",
-              },
-              [roleA],
-            ),
-          ),
+        () => setFolderRolesAction(null, atomicForm),
         /forced grant write failure/,
       );
     } finally {

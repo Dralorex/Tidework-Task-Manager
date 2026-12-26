@@ -39,7 +39,13 @@ export type ActionResult =
       /** Set while signup waits on email verification (no User yet). */
       pendingSignupId?: string;
     }
-  | { ok: false; error: string; retryAfterSec?: number; needsConfirm?: boolean };
+  | {
+      ok: false;
+      error: string;
+      retryAfterSec?: number;
+      needsConfirm?: boolean;
+      confirmKey?: string;
+    };
 
 function safeNextPath(raw: FormDataEntryValue | null): string | null {
   const value = String(raw ?? "").trim();

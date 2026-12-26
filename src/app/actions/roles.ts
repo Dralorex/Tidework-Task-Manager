@@ -259,30 +259,45 @@ export async function setFolderRolesAction(
   });
   if (parentBlock?.reject) return { ok: false, error: parentBlock.error };
 
+  const nextAlwaysAccessible = workspaceAdmin
+    ? String(formData.get("alwaysAccessible") ?? "0") === "1"
+    : folder.alwaysAccessible;
+  const nextAlwaysVisible = workspaceAdmin
+    ? String(formData.get("alwaysVisible") ?? "0") === "1"
+    : folder.alwaysVisible;
+  if (nextAlwaysAccessible) {
+    for (const [roleId, grant] of planned.grants) {
+      planned.grants.set(roleId, {
+        ...grant,
+        canClaim: false,
+        canReview: false,
+        canAdmin: false,
+      });
+    }
+  }
   const reviewExpand = workspaceAdmin
     ? reviewOrAdminExpanded(existingByRole, planned.grants)
     : false;
-  if (
-    (folderGrantTransitionNeedsConfirm({
-      folderOpen,
-      allOpen: planned.allOpen,
-      losingRoleIds: planned.losingRoleIds,
-    }) ||
-      parentBlock?.needsConfirm ||
-      reviewExpand) &&
-    String(formData.get("confirmRestrict") ?? "") !== "1"
-  ) {
-    return {
-      ok: false,
-      needsConfirm: true,
-      error: await folderGrantConfirmError({
-        workspaceId,
-        folderOpen,
-        allOpen: planned.allOpen,
-        losingRoleIds: planned.losingRoleIds,
-      }),
-    };
-  }
+  const turningOffAlways =
+    folder.alwaysAccessible &&
+    !nextAlwaysAccessible &&
+    [...existingByRole.values()].some(
+      (grant) => grant.canClaim || grant.canReview || grant.canAdmin,
+    );
+  const confirm = await boundFolderConfirm({
+    formData,
+    workspaceId,
+    folderId,
+    folderOpen,
+    allOpen: planned.allOpen,
+    losingRoleIds: planned.losingRoleIds,
+    grants: planned.grants,
+    alwaysAccessible: nextAlwaysAccessible,
+    hideFromUnauthorized: folder.hideFromUnauthorized,
+    alwaysVisible: nextAlwaysVisible,
+    expansion: Boolean(parentBlock?.needsConfirm || reviewExpand || turningOffAlways),
+  });
+  if (confirm) return confirm;
 
   await writeFolderGrantPlan({
     workspaceId,
@@ -290,12 +305,8 @@ export async function setFolderRolesAction(
     grants: planned.grants,
     allOpen: planned.allOpen,
     extraFolderData: {
-      alwaysVisible: workspaceAdmin
-        ? String(formData.get("alwaysVisible") ?? "0") === "1"
-        : folder.alwaysVisible,
-      alwaysAccessible: workspaceAdmin
-        ? String(formData.get("alwaysAccessible") ?? "0") === "1"
-        : folder.alwaysAccessible,
+      alwaysVisible: nextAlwaysVisible,
+      alwaysAccessible: nextAlwaysAccessible,
     },
   });
   return { ok: true };
@@ -364,6 +375,26 @@ async function folderAdminEscalationError(opts: {
     (roleId) => opts.existingGrants.get(roleId)?.canAdmin,
   );
   for (const [roleId, next] of opts.nextGrants) {
+    const before = opts.folderOpen
+      ? { canView: true, canClaim: true, canReview: false, canAdmin: false }
+      : (opts.existingGrants.get(roleId) ?? {
+          canView: false,
+          canClaim: false,
+          canReview: false,
+          canAdmin: false,
+        });
+    if (next.canView && !before.canView) {
+      return "Folder admins can’t grant view beyond what this folder already grants that role.";
+    }
+    if (next.canClaim && !before.canClaim) {
+      return "Folder admins can’t grant claim beyond what this folder already grants that role.";
+    }
+    if (next.canReview && !before.canReview) {
+      return "Folder admins can’t grant review to a role that does not already hold review.";
+    }
+    if (next.canAdmin && !before.canAdmin) {
+      return "Folder admins can’t grant admin to a role that does not already hold admin.";
+    }
     if (next.canView && !heldView) {
       return "Folder admins can’t grant view they don’t hold.";
     }
@@ -371,21 +402,10 @@ async function folderAdminEscalationError(opts: {
       return "Folder admins can’t grant claim they don’t hold.";
     }
     if (next.canReview && !heldReview) {
-      return actorRoleIds.has(roleId)
-        ? "Folder admins can’t grant review to their own role."
-        : "Folder admins can’t grant review they don’t hold.";
+      return "Folder admins can’t grant review they don’t hold.";
     }
     if (next.canAdmin && !heldAdmin) {
       return "Folder admins can’t grant admin beyond what they hold.";
-    }
-    if (!actorRoleIds.has(roleId)) {
-      const before = opts.existingGrants.get(roleId);
-      if (next.canReview && !before?.canReview) {
-        return "Folder admins can’t grant review to another role.";
-      }
-      if (next.canAdmin && !before?.canAdmin) {
-        return "Folder admins can’t grant admin to another role.";
-      }
     }
   }
   return null;
@@ -412,13 +432,25 @@ async function parentGrantLimitError(opts: {
   allOpen: boolean;
 }): Promise<{ reject: boolean; needsConfirm: boolean; error: string } | null> {
   if (!opts.parentId) return null;
-  const { loadFolderAccessRows, localGrantForRole } = await import(
+  const { loadFolderAccessRows, localGrantForRole, minGrantFlags } = await import(
     "@/lib/folder-access"
   );
   const folders = await loadFolderAccessRows(opts.workspaceId);
   const parent = folders.find((row) => row.id === opts.parentId);
   if (!parent) return null;
-  const parentRestricted = parent.alwaysAccessible || !folderIsOpen(parent);
+  const parentRestricted = folders.some((row) => {
+    let current: typeof row | undefined = parent;
+    const seen = new Set<string>();
+    while (current) {
+      if (seen.has(current.id)) break;
+      seen.add(current.id);
+      if (current.alwaysAccessible || !folderIsOpen(current)) return true;
+      current = current.parentId
+        ? folders.find((folder) => folder.id === current?.parentId)
+        : undefined;
+    }
+    return false;
+  });
   if (!parentRestricted) return null;
   if (opts.allOpen) {
     if (!opts.workspaceAdmin) {
@@ -435,7 +467,18 @@ async function parentGrantLimitError(opts: {
     };
   }
   for (const [roleId, next] of opts.nextGrants) {
-    const parentGrant = localGrantForRole(parent, roleId);
+    let parentGrant = localGrantForRole(parent, roleId);
+    let ancestor = parent.parentId
+      ? folders.find((row) => row.id === parent.parentId)
+      : undefined;
+    const seen = new Set<string>([parent.id]);
+    while (ancestor && !seen.has(ancestor.id)) {
+      seen.add(ancestor.id);
+      parentGrant = minGrantFlags(parentGrant, localGrantForRole(ancestor, roleId));
+      ancestor = ancestor.parentId
+        ? folders.find((row) => row.id === ancestor?.parentId)
+        : undefined;
+    }
     if (
       (next.canView && !parentGrant.canView) ||
       (next.canClaim && !parentGrant.canClaim) ||
@@ -457,6 +500,75 @@ async function parentGrantLimitError(opts: {
     }
   }
   return null;
+}
+
+async function boundFolderConfirm(opts: {
+  formData: FormData;
+  workspaceId: string;
+  folderId: string;
+  folderOpen: boolean;
+  allOpen: boolean;
+  losingRoleIds: string[];
+  grants: Map<string, FolderGrantFlags>;
+  alwaysAccessible: boolean;
+  hideFromUnauthorized: boolean;
+  alwaysVisible: boolean;
+  expansion: boolean;
+}): Promise<ActionResult | null> {
+  const { folderGrantConfirmKey, folderGrantMemberLosers } = await import(
+    "@/lib/folder-grant-confirm"
+  );
+  const { planFolderGrantWrite } = await import("@/lib/folder-permissions");
+  const plan = planFolderGrantWrite({
+    grants: opts.grants,
+    allOpen: opts.allOpen,
+  });
+  const losers = await folderGrantMemberLosers({
+    workspaceId: opts.workspaceId,
+    folderId: opts.folderId,
+    next: {
+      hideFromUnauthorized: plan.hideFromUnauthorized,
+      alwaysAccessible: opts.alwaysAccessible,
+      alwaysVisible: opts.alwaysVisible,
+      grants: plan.grants,
+    },
+  });
+  const needs =
+    opts.expansion ||
+    losers.length > 0 ||
+    folderGrantTransitionNeedsConfirm({
+      folderOpen: opts.folderOpen,
+      allOpen: opts.allOpen,
+      losingRoleIds: opts.losingRoleIds,
+    });
+  if (!needs) return null;
+  const base = await folderGrantConfirmError({
+    workspaceId: opts.workspaceId,
+    folderOpen: opts.folderOpen,
+    allOpen: opts.allOpen,
+    losingRoleIds: opts.losingRoleIds,
+  });
+  const memberText =
+    losers.length > 0 ? ` Members who lose access: ${losers.join("; ")}.` : "";
+  const error = `${base}${memberText}`;
+  const confirmKey = folderGrantConfirmKey({
+    folderId: opts.folderId,
+    grants: plan.grants,
+    allOpen: opts.allOpen,
+    alwaysAccessible: opts.alwaysAccessible,
+    hideFromUnauthorized: plan.hideFromUnauthorized,
+    losers,
+    message: error,
+  });
+  if (String(opts.formData.get("confirmRestrict") ?? "") === confirmKey) {
+    return null;
+  }
+  return {
+    ok: false,
+    needsConfirm: true,
+    confirmKey,
+    error,
+  };
 }
 
 async function folderGrantConfirmError(opts: {
@@ -646,32 +758,39 @@ export async function setFolderRolePermissionsAction(
     return { ok: true };
   }
 
+  if (
+    folder.alwaysAccessible &&
+    next.canView &&
+    (next.canClaim || next.canReview || next.canAdmin)
+  ) {
+    return {
+      ok: false,
+      error: "Always-viewable folders are view-only. Claim, review, and admin need a real grant after that flag is off.",
+    };
+  }
+
   const reviewExpand = workspaceAdmin
     ? reviewOrAdminExpanded(existingGrants, planned.grants)
     : false;
-  if (
-    (folder.alwaysAccessible && !next.canView) ||
-    folderGrantTransitionNeedsConfirm({
-      folderOpen: viewOpenToEveryone,
-      allOpen: planned.allOpen,
-      losingRoleIds: planned.losingRoleIds,
-    }) ||
-    parentBlock?.needsConfirm ||
-    reviewExpand
-  ) {
-    if (String(formData.get("confirmRestrict") ?? "") !== "1") {
-      return {
-        ok: false,
-        needsConfirm: true,
-        error: await folderGrantConfirmError({
-          workspaceId,
-          folderOpen: viewOpenToEveryone,
-          allOpen: planned.allOpen,
-          losingRoleIds: planned.losingRoleIds,
-        }),
-      };
-    }
-  }
+  const nextAlwaysAccessible = folder.alwaysAccessible && next.canView;
+  const confirm = await boundFolderConfirm({
+    formData,
+    workspaceId,
+    folderId,
+    folderOpen: viewOpenToEveryone,
+    allOpen: planned.allOpen,
+    losingRoleIds: planned.losingRoleIds,
+    grants: planned.grants,
+    alwaysAccessible: nextAlwaysAccessible,
+    hideFromUnauthorized: folder.hideFromUnauthorized,
+    alwaysVisible: folder.alwaysVisible,
+    expansion: Boolean(
+      parentBlock?.needsConfirm ||
+        reviewExpand ||
+        (folder.alwaysAccessible && !next.canView),
+    ),
+  });
+  if (confirm) return confirm;
 
   await writeFolderGrantPlan({
     workspaceId,

@@ -311,15 +311,15 @@ describe(
       );
       assert.equal(needsConfirm.ok, false);
       if (!needsConfirm.ok) assert.match(needsConfirm.error, /reopens the folder/i);
-      const confirmed = await setFolderRolesAction(
-        null,
-        form({
-          workspaceId,
-          folderId: parentFolderId,
-          access: "all",
-          confirmRestrict: "1",
-        }),
-      );
+      const confirmForm = form({
+        workspaceId,
+        folderId: parentFolderId,
+        access: "all",
+      });
+      if (!needsConfirm.ok) {
+        confirmForm.set("confirmRestrict", needsConfirm.confirmKey ?? "");
+      }
+      const confirmed = await setFolderRolesAction(null, confirmForm);
       assert.equal(confirmed.ok, true, confirmed.ok ? "" : confirmed.error);
       const folder = await prisma.folder.findUniqueOrThrow({
         where: { id: parentFolderId },
@@ -561,19 +561,19 @@ describe(
       );
       assert.equal(needsConfirm.ok, false);
       if (!needsConfirm.ok) assert.equal(needsConfirm.needsConfirm, true);
-      const confirmed = await setFolderRolePermissionsAction(
-        null,
-        form({
-          workspaceId,
-          folderId: parentFolderId,
-          roleId: outsiderRoleId,
-          canView: "1",
-          canClaim: "0",
-          canReview: "1",
-          canAdmin: "0",
-          confirmRestrict: "1",
-        }),
-      );
+      const confirmForm = form({
+        workspaceId,
+        folderId: parentFolderId,
+        roleId: outsiderRoleId,
+        canView: "1",
+        canClaim: "0",
+        canReview: "1",
+        canAdmin: "0",
+      });
+      if (!needsConfirm.ok) {
+        confirmForm.set("confirmRestrict", needsConfirm.confirmKey ?? "");
+      }
+      const confirmed = await setFolderRolePermissionsAction(null, confirmForm);
       assert.equal(confirmed.ok, true, confirmed.ok ? "" : confirmed.error);
       const grant = await prisma.folderRole.findUniqueOrThrow({
         where: {
@@ -584,6 +584,414 @@ describe(
         },
       });
       assert.equal(grant.canReview, true);
+    });
+
+    it("r9-1. folder-admin holding review and admin cannot grant those to another held role", async () => {
+      const roleB = await prisma.workspaceRole.create({
+        data: { workspaceId, name: `${stamp}-role-b` },
+      });
+      const folderAdminMembership = await prisma.membership.findFirstOrThrow({
+        where: { workspaceId, user: { username: `${stamp}-folder-admin` } },
+      });
+      await prisma.membershipRole.create({
+        data: { membershipId: folderAdminMembership.id, roleId: roleB.id },
+      });
+      await prisma.folderRole.update({
+        where: {
+          folderId_roleId: { folderId: parentFolderId, roleId: folderAdminRoleId },
+        },
+        data: { canReview: true, canAdmin: true },
+      });
+      await prisma.folderRole.create({
+        data: {
+          folderId: parentFolderId,
+          roleId: roleB.id,
+          canView: true,
+          canClaim: true,
+          canReview: false,
+          canAdmin: false,
+        },
+      });
+      sessionToken = folderAdminToken;
+      const review = await setFolderRolePermissionsAction(
+        null,
+        form({
+          workspaceId,
+          folderId: parentFolderId,
+          roleId: roleB.id,
+          canView: "1",
+          canClaim: "1",
+          canReview: "1",
+          canAdmin: "0",
+        }),
+      );
+      assert.equal(review.ok, false);
+      const admin = await setFolderRolePermissionsAction(
+        null,
+        form({
+          workspaceId,
+          folderId: parentFolderId,
+          roleId: roleB.id,
+          canView: "1",
+          canClaim: "1",
+          canReview: "0",
+          canAdmin: "1",
+        }),
+      );
+      assert.equal(admin.ok, false);
+
+      sessionToken = ownerToken;
+      const asked = await setFolderRolePermissionsAction(
+        null,
+        form({
+          workspaceId,
+          folderId: parentFolderId,
+          roleId: roleB.id,
+          canView: "1",
+          canClaim: "1",
+          canReview: "1",
+          canAdmin: "0",
+        }),
+      );
+      assert.equal(asked.ok, false);
+      if (!asked.ok) assert.equal(asked.needsConfirm, true);
+      const confirmForm = form({
+        workspaceId,
+        folderId: parentFolderId,
+        roleId: roleB.id,
+        canView: "1",
+        canClaim: "1",
+        canReview: "1",
+        canAdmin: "0",
+      });
+      if (!asked.ok) confirmForm.set("confirmRestrict", asked.confirmKey ?? "");
+      const confirmed = await setFolderRolePermissionsAction(null, confirmForm);
+      assert.equal(confirmed.ok, true, confirmed.ok ? "" : confirmed.error);
+    });
+
+    it("r9-2. move and reopen keep stored child grants and restore effective access", async () => {
+      sessionToken = ownerToken;
+      const openParent = await prisma.folder.create({
+        data: { workspaceId, name: `${stamp}-open-parent` },
+      });
+      const restricted = await prisma.folder.create({
+        data: {
+          workspaceId,
+          name: `${stamp}-restricted-review`,
+          hideFromUnauthorized: true,
+          requiredRoles: {
+            create: {
+              roleId: outsiderRoleId,
+              canView: true,
+              canClaim: true,
+              canReview: true,
+              canAdmin: true,
+            },
+          },
+        },
+      });
+      const moved = await moveFolderAction(
+        null,
+        form({
+          workspaceId,
+          folderId: restricted.id,
+          parentId: openParent.id,
+        }),
+      );
+      assert.equal(moved.ok, true, moved.ok ? "" : moved.error);
+      const underOpen = await prisma.folderRole.findUniqueOrThrow({
+        where: {
+          folderId_roleId: { folderId: restricted.id, roleId: outsiderRoleId },
+        },
+      });
+      assert.equal(underOpen.canReview, true);
+      assert.equal(underOpen.canAdmin, true);
+
+      const back = await moveFolderAction(
+        null,
+        form({ workspaceId, folderId: restricted.id, parentId: "" }),
+      );
+      assert.equal(back.ok, true, back.ok ? "" : back.error);
+      const restored = await prisma.folderRole.findUniqueOrThrow({
+        where: {
+          folderId_roleId: { folderId: restricted.id, roleId: outsiderRoleId },
+        },
+      });
+      assert.equal(restored.canReview, true);
+      assert.equal(restored.canAdmin, true);
+
+      const child = await prisma.folder.create({
+        data: {
+          workspaceId,
+          parentId: parentFolderId,
+          name: `${stamp}-child-review`,
+          hideFromUnauthorized: true,
+          requiredRoles: {
+            create: {
+              roleId: outsiderRoleId,
+              canView: true,
+              canClaim: false,
+              canReview: true,
+              canAdmin: false,
+            },
+          },
+        },
+      });
+      const reopenParent = await prisma.folder.create({
+        data: {
+          workspaceId,
+          name: `${stamp}-reopen-parent`,
+          hideFromUnauthorized: true,
+          requiredRoles: {
+            create: {
+              roleId: folderAdminRoleId,
+              canView: true,
+              canClaim: true,
+              canReview: false,
+              canAdmin: true,
+            },
+          },
+        },
+      });
+      await prisma.folder.update({
+        where: { id: child.id },
+        data: { parentId: reopenParent.id },
+      });
+      const reopenAsk = await setFolderRolesAction(
+        null,
+        form({ workspaceId, folderId: reopenParent.id, access: "all" }),
+      );
+      const reopenForm = form({
+        workspaceId,
+        folderId: reopenParent.id,
+        access: "all",
+      });
+      if (!reopenAsk.ok) reopenForm.set("confirmRestrict", reopenAsk.confirmKey ?? "");
+      const reopened = await setFolderRolesAction(null, reopenForm);
+      assert.equal(reopened.ok, true, reopened.ok ? "" : reopened.error);
+      const childGrant = await prisma.folderRole.findUniqueOrThrow({
+        where: {
+          folderId_roleId: { folderId: child.id, roleId: outsiderRoleId },
+        },
+      });
+      assert.equal(childGrant.canReview, true);
+    });
+
+    it("r9-3. moving a child out of an alwaysAccessible parent keeps the child flags", async () => {
+      sessionToken = ownerToken;
+      const child = await prisma.folder.create({
+        data: {
+          workspaceId,
+          parentId: alwaysFolderId,
+          name: `${stamp}-always-child`,
+          hideFromUnauthorized: true,
+          alwaysAccessible: false,
+          requiredRoles: {
+            create: {
+              roleId: outsiderRoleId,
+              canView: true,
+              canClaim: true,
+              canReview: true,
+              canAdmin: false,
+            },
+          },
+        },
+      });
+      const moved = await moveFolderAction(
+        null,
+        form({ workspaceId, folderId: child.id, parentId: "" }),
+      );
+      assert.equal(moved.ok, true, moved.ok ? "" : moved.error);
+      const after = await prisma.folder.findUniqueOrThrow({
+        where: { id: child.id },
+        include: { requiredRoles: true },
+      });
+      assert.equal(after.alwaysAccessible, false);
+      assert.equal(after.requiredRoles[0]?.canClaim, true);
+      assert.equal(after.requiredRoles[0]?.canReview, true);
+    });
+
+    it("r9-4. beyond-parent create needs confirmation and alwaysAccessible claim is rejected", async () => {
+      sessionToken = ownerToken;
+      const beyondRole = await prisma.workspaceRole.create({
+        data: { workspaceId, name: `${stamp}-beyond` },
+      });
+      const outsiderMembership = await prisma.membership.findUniqueOrThrow({
+        where: { workspaceId_userId: { workspaceId, userId: outsiderId } },
+      });
+      await prisma.membershipRole.create({
+        data: { membershipId: outsiderMembership.id, roleId: beyondRole.id },
+      });
+      const createForm = form({
+        workspaceId,
+        parentId: parentFolderId,
+        name: `${stamp}-beyond-child`,
+        roles: beyondRole.name,
+      });
+      const asked = await createFolderAction(null, createForm);
+      assert.equal(asked.ok, false);
+      if (!asked.ok) {
+        assert.equal(asked.needsConfirm, true);
+        assert.match(asked.error, new RegExp(`${stamp}-outsider`));
+        assert.match(asked.error, new RegExp(`${stamp}-beyond`));
+      }
+      const createdCount = await prisma.folder.count({
+        where: { workspaceId, name: `${stamp}-beyond-child` },
+      });
+      assert.equal(createdCount, 0);
+
+      const claim = await setFolderRolePermissionsAction(
+        null,
+        form({
+          workspaceId,
+          folderId: alwaysFolderId,
+          roleId: outsiderRoleId,
+          canView: "1",
+          canClaim: "1",
+          canReview: "0",
+          canAdmin: "0",
+        }),
+      );
+      assert.equal(claim.ok, false);
+      const stored = await prisma.folderRole.findUnique({
+        where: {
+          folderId_roleId: { folderId: alwaysFolderId, roleId: outsiderRoleId },
+        },
+      });
+      assert.equal(stored?.canClaim ?? false, false);
+    });
+
+    it("r9-5. restrict confirmation names descendant losers and re-prompts when losers change", async () => {
+      sessionToken = ownerToken;
+      const parent = await prisma.folder.create({
+        data: { workspaceId, name: `${stamp}-confirm-parent` },
+      });
+      await prisma.folder.create({
+        data: {
+          workspaceId,
+          parentId: parent.id,
+          name: `${stamp}-confirm-child`,
+          hideFromUnauthorized: true,
+          requiredRoles: {
+            create: {
+              roleId: outsiderRoleId,
+              canView: true,
+              canClaim: false,
+              canReview: true,
+              canAdmin: false,
+            },
+          },
+        },
+      });
+      const asked = await setFolderRolesAction(
+        null,
+        form({
+          workspaceId,
+          folderId: parent.id,
+          access: "roles",
+          hideFromUnauthorized: "1",
+        }),
+      );
+      // legacy save needs a role id
+      const askedWithRole = await setFolderRolesAction(
+        null,
+        (() => {
+          const fd = form({
+            workspaceId,
+            folderId: parent.id,
+            access: "roles",
+            hideFromUnauthorized: "1",
+          });
+          fd.append("roleId", folderAdminRoleId);
+          return fd;
+        })(),
+      );
+      assert.equal(asked.ok, false);
+      assert.equal(askedWithRole.ok, false);
+      if (!askedWithRole.ok) {
+        assert.equal(askedWithRole.needsConfirm, true);
+        assert.match(askedWithRole.error, new RegExp(`${stamp}-outsider`));
+        assert.match(askedWithRole.error, new RegExp(unroledUsername));
+        assert.match(askedWithRole.error, new RegExp(`${stamp}-outsider`));
+      }
+      const reviewParent = await prisma.folder.create({
+        data: {
+          workspaceId,
+          name: `${stamp}-review-parent`,
+          hideFromUnauthorized: true,
+          requiredRoles: {
+            create: [
+              {
+                roleId: folderAdminRoleId,
+                canView: true,
+                canClaim: true,
+                canReview: true,
+                canAdmin: true,
+              },
+              {
+                roleId: outsiderRoleId,
+                canView: true,
+                canClaim: false,
+                canReview: true,
+                canAdmin: false,
+              },
+            ],
+          },
+        },
+      });
+      await prisma.folder.create({
+        data: {
+          workspaceId,
+          parentId: reviewParent.id,
+          name: `${stamp}-review-child`,
+          hideFromUnauthorized: true,
+          requiredRoles: {
+            create: {
+              roleId: outsiderRoleId,
+              canView: true,
+              canClaim: false,
+              canReview: true,
+              canAdmin: false,
+            },
+          },
+        },
+      });
+      const reviewAsk = await setFolderRolesAction(
+        null,
+        (() => {
+          const fd = form({
+            workspaceId,
+            folderId: reviewParent.id,
+            access: "roles",
+            hideFromUnauthorized: "1",
+          });
+          fd.append("roleId", folderAdminRoleId);
+          return fd;
+        })(),
+      );
+      assert.equal(reviewAsk.ok, false);
+      if (!reviewAsk.ok) {
+        assert.match(reviewAsk.error, /review/);
+        assert.match(reviewAsk.error, new RegExp(`${stamp}-outsider`));
+      }
+
+      await prisma.membership.deleteMany({
+        where: {
+          workspaceId,
+          user: { username: unroledUsername },
+        },
+      });
+      const stale = form({
+        workspaceId,
+        folderId: parent.id,
+        access: "roles",
+        hideFromUnauthorized: "1",
+      });
+      stale.append("roleId", folderAdminRoleId);
+      if (!askedWithRole.ok) stale.set("confirmRestrict", askedWithRole.confirmKey ?? "");
+      const again = await setFolderRolesAction(null, stale);
+      assert.equal(again.ok, false);
+      if (!again.ok) assert.equal(again.needsConfirm, true);
     });
   },
 );

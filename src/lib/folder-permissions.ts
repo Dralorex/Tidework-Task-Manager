@@ -235,7 +235,10 @@ export function planMatrixGrantChange(opts: {
       ? OPEN_FOLDER_GRANT
       : (grants.get(roleId) ?? NO_FOLDER_GRANT);
     return (
-      (before.canView && !after.canView) || (before.canClaim && !after.canClaim)
+      (before.canView && !after.canView) ||
+      (before.canClaim && !after.canClaim) ||
+      (before.canReview && !after.canReview) ||
+      (before.canAdmin && !after.canAdmin)
     );
   });
 
@@ -324,7 +327,10 @@ export function planLegacyFolderGrantChange(opts: {
       ? OPEN_FOLDER_GRANT
       : (grants.get(roleId) ?? NO_FOLDER_GRANT);
     return (
-      (before.canView && !after.canView) || (before.canClaim && !after.canClaim)
+      (before.canView && !after.canView) ||
+      (before.canClaim && !after.canClaim) ||
+      (before.canReview && !after.canReview) ||
+      (before.canAdmin && !after.canAdmin)
     );
   });
 
