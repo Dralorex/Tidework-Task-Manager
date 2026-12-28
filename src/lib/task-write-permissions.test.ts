@@ -2471,4 +2471,43 @@ describe("task create/edit permission matrix", { skip: skipDb ? "Needs a local o
     const stored = await prisma.task.findUniqueOrThrow({ where: { id: locked.id } });
     assert.equal(stored.name, locked.name);
   });
+
+  it("comment notify retry does not create a second mention", async () => {
+    asActor(owner);
+    const task = await prisma.task.create({
+      data: {
+        workspaceId,
+        folderId: openFolderId,
+        name: `${stamp}-mention-retry`,
+        createdById: owner.userId,
+      },
+    });
+    const body = "please look @everyone";
+    const first = await postTaskCommentAction(
+      null,
+      form({ taskId: task.id, body }),
+    );
+    assert.equal(first.ok, true, first.ok ? "" : first.error);
+    const retry = await postTaskCommentAction(
+      null,
+      form({ taskId: task.id, body }),
+    );
+    assert.equal(retry.ok, true, retry.ok ? "" : retry.error);
+    assert.equal(
+      await prisma.taskComment.count({
+        where: { taskId: task.id, body, deletedAt: null },
+      }),
+      1,
+    );
+    assert.equal(
+      await prisma.notification.count({
+        where: {
+          userId: memberClaim.userId,
+          type: "TASK_MENTION",
+          meta: { contains: task.id },
+        },
+      }),
+      1,
+    );
+  });
 });

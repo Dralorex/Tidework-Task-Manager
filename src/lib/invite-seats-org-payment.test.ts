@@ -63,9 +63,12 @@ type InviteMemberAction =
   typeof import("../app/actions/workspaces").inviteMemberAction;
 type SaveBillingLocationAction =
   typeof import("../app/actions/billing").saveBillingLocationAction;
+type DeclineInviteAction =
+  typeof import("../app/actions/workspaces").declineInviteAction;
 
 let inviteMemberAction: InviteMemberAction;
 let saveBillingLocationAction: SaveBillingLocationAction;
+let declineInviteAction: DeclineInviteAction;
 
 let ownerToken = "";
 let ownerId = "";
@@ -120,6 +123,7 @@ describe(
     before(async () => {
       ({ inviteMemberAction } = await import("../app/actions/workspaces"));
       ({ saveBillingLocationAction } = await import("../app/actions/billing"));
+      ({ declineInviteAction } = await import("../app/actions/workspaces"));
 
       const owner = await makeUser("owner");
       ownerId = owner.id;
@@ -569,6 +573,53 @@ describe(
         where: { workspaceId: masterWorkspaceId },
       });
       assert.equal(afterReject.billingCountry, "CA");
+    });
+
+    it("open-link decline is limited to the intended actor", async () => {
+      const invite = await prisma.invite.create({
+        data: {
+          workspaceId: bumpWorkspaceId,
+          token: `${stamp}-open-link`,
+          role: "MEMBER",
+          status: "PENDING",
+          invitedById: ownerId,
+          expiresAt: new Date(Date.now() + 60 * 60 * 1000),
+        },
+      });
+      const stranger = await makeUser("open-stranger");
+      const strangerToken = await makeSession(stranger.id);
+      sessionToken = strangerToken;
+      const denied = await declineInviteAction(
+        null,
+        form({ token: invite.token }),
+      );
+      assert.equal(denied.ok, false);
+      const stillPending = await prisma.invite.findUniqueOrThrow({
+        where: { id: invite.id },
+      });
+      assert.equal(stillPending.status, "PENDING");
+
+      const intended = await makeUser("open-intended");
+      const intendedToken = await makeSession(intended.id);
+      await prisma.notification.create({
+        data: {
+          userId: intended.id,
+          type: "WORKSPACE_INVITE",
+          title: "Invite",
+          body: "Join",
+          meta: JSON.stringify({ token: invite.token }),
+        },
+      });
+      sessionToken = intendedToken;
+      const declined = await declineInviteAction(
+        null,
+        form({ token: invite.token }),
+      );
+      assert.equal(declined.ok, true, declined.ok ? "" : declined.error);
+      const after = await prisma.invite.findUniqueOrThrow({
+        where: { id: invite.id },
+      });
+      assert.equal(after.status, "DECLINED");
     });
   },
 );

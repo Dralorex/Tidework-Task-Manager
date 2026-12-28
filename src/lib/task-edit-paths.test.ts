@@ -1302,4 +1302,157 @@ describe("secondary task edit paths", { skip: skipDb ? "Needs a local or test-na
     });
     assert.equal(roleStored.name, roleTask.name);
   });
+
+  it("destination grant flip between check and write does not land the move", async () => {
+    const dest = await prisma.folder.create({
+      data: {
+        workspaceId,
+        name: `${stamp}-dest-race`,
+        hideFromUnauthorized: true,
+        requiredRoles: {
+          create: {
+            roleId: (
+              await prisma.workspaceRole.findFirstOrThrow({
+                where: { workspaceId, name: `${stamp}-claim` },
+              })
+            ).id,
+            canView: true,
+            canClaim: true,
+            canReview: false,
+            canAdmin: false,
+          },
+        },
+      },
+    });
+    const task = await makeTask({
+      folderId: openFolderId,
+      createdById: claimMember.userId,
+    });
+    asActor(claimMember);
+    const original = prisma.$transaction.bind(prisma);
+    prisma.$transaction = (async (arg: unknown, opts?: unknown) => {
+      await prisma.folderRole.deleteMany({ where: { folderId: dest.id } });
+      await prisma.folder.update({
+        where: { id: dest.id },
+        data: { hideFromUnauthorized: true, updatedAt: new Date() },
+      });
+      return original(arg as never, opts as never);
+    }) as typeof prisma.$transaction;
+    try {
+      const moved = await moveTaskToFolderAction(
+        null,
+        form({
+          workspaceId,
+          taskId: task.id,
+          folderId: dest.id,
+        }),
+      );
+      assert.equal(moved.ok, false);
+    } finally {
+      prisma.$transaction = original;
+    }
+    const stored = await prisma.task.findUniqueOrThrow({ where: { id: task.id } });
+    assert.equal(stored.folderId, openFolderId);
+  });
+
+  it("DONE or deleted next occurrence is not recreated", async () => {
+    const { spawnNextRecurringTask, nextDueDate } = await import("./recurrence");
+    const due = new Date("2026-12-20T12:00:00.000Z");
+    const nextDue = nextDueDate(due, "daily", [0, 1, 2, 3, 4, 5, 6], []);
+    const task = await prisma.task.create({
+      data: {
+        workspaceId,
+        folderId: openFolderId,
+        name: `${stamp}-done-slot`,
+        createdById: claimMember.userId,
+        status: "DONE",
+        completedAt: new Date(),
+        dueDate: due,
+        recurrenceCadence: "daily",
+        recurrenceSpawnMode: "complete",
+        recurrenceWeekDays: "0,1,2,3,4,5,6",
+      },
+    });
+    await prisma.task.update({
+      where: { id: task.id },
+      data: { recurrenceSeriesId: task.id },
+    });
+    await prisma.task.create({
+      data: {
+        workspaceId,
+        folderId: openFolderId,
+        name: `${stamp}-done-next`,
+        createdById: claimMember.userId,
+        status: "DONE",
+        completedAt: new Date(),
+        dueDate: nextDue,
+        recurrenceSeriesId: task.id,
+        recurrenceCadence: "daily",
+        recurrenceSpawnMode: "complete",
+      },
+    });
+    const spawnedDone = await spawnNextRecurringTask(task.id, "complete");
+    assert.equal(spawnedDone, null);
+    assert.equal(
+      await prisma.task.count({
+        where: {
+          workspaceId,
+          recurrenceSeriesId: task.id,
+          id: { not: task.id },
+          deletedAt: null,
+          status: { not: "DONE" },
+        },
+      }),
+      0,
+    );
+
+    const deletedParent = await prisma.task.create({
+      data: {
+        workspaceId,
+        folderId: openFolderId,
+        name: `${stamp}-deleted-slot`,
+        createdById: claimMember.userId,
+        status: "DONE",
+        completedAt: new Date(),
+        dueDate: due,
+        recurrenceCadence: "daily",
+        recurrenceSpawnMode: "complete",
+        recurrenceWeekDays: "0,1,2,3,4,5,6",
+      },
+    });
+    await prisma.task.update({
+      where: { id: deletedParent.id },
+      data: { recurrenceSeriesId: deletedParent.id },
+    });
+    await prisma.task.create({
+      data: {
+        workspaceId,
+        folderId: openFolderId,
+        name: `${stamp}-deleted-next`,
+        createdById: claimMember.userId,
+        status: "OPEN",
+        dueDate: nextDue,
+        deletedAt: new Date(),
+        recurrenceSeriesId: deletedParent.id,
+        recurrenceCadence: "daily",
+        recurrenceSpawnMode: "complete",
+      },
+    });
+    const spawnedDeleted = await spawnNextRecurringTask(
+      deletedParent.id,
+      "complete",
+    );
+    assert.equal(spawnedDeleted, null);
+    assert.equal(
+      await prisma.task.count({
+        where: {
+          workspaceId,
+          recurrenceSeriesId: deletedParent.id,
+          id: { not: deletedParent.id },
+          deletedAt: null,
+        },
+      }),
+      0,
+    );
+  });
 });

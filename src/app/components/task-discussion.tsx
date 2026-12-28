@@ -55,7 +55,7 @@ export function TaskDiscussion({
     setError(null);
     startTransition(async () => {
       const result = await loadOlderTaskCommentsAction(taskId, olderCursor);
-      if (!result.ok) {
+      if (!result || !result.ok) {
           setError(result?.error ?? "Could not save that comment. Try again.");
         return;
       }

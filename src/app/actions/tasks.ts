@@ -1116,11 +1116,45 @@ export async function moveTaskToFolderAction(
   }
 
   if (!(await membershipStillCurrent(membership))) return TASK_CHANGED;
-  const moved = await prisma.task.updateMany({
-    where: await taskWriteGuard(task, folderUpdatedAt, membership),
-    data: { folderId },
+  const destUpdatedAt = dest.updatedAt;
+  const moved = await prisma.$transaction(async (tx) => {
+    await tx.$executeRaw`SELECT id FROM "Task" WHERE id = ${task.id} FOR UPDATE`;
+    await tx.$executeRaw`SELECT id FROM "Folder" WHERE id = ${task.folderId} FOR UPDATE`;
+    await tx.$executeRaw`SELECT id FROM "Folder" WHERE id = ${folderId} FOR UPDATE`;
+    await tx.$executeRaw`SELECT id FROM "FolderRole" WHERE "folderId" = ${task.folderId} FOR UPDATE`;
+    await tx.$executeRaw`SELECT id FROM "FolderRole" WHERE "folderId" = ${folderId} FOR UPDATE`;
+    await tx.$executeRaw`SELECT id FROM "Membership" WHERE id = ${membership.id} FOR UPDATE`;
+    const destFresh = await tx.folder.findFirst({
+      where: { id: folderId, workspaceId, updatedAt: destUpdatedAt },
+    });
+    if (!destFresh || isArchived(destFresh)) return 0;
+    const destAccessNow = await loadMembershipFolderAccess({
+      workspaceId,
+      membershipId: membership.id,
+      membershipRole: membership.role,
+    });
+    if (
+      !destAccessNow.byId.has(folderId) ||
+      !canAccessFolder(folderId, destAccessNow.byId, destAccessNow.userRoleIds, {
+        membershipRole: destAccessNow.membershipRole,
+      }) ||
+      !canFolderPermission(
+        folderId,
+        destAccessNow.byId,
+        destAccessNow.userRoleIds,
+        "claim",
+        { membershipRole: destAccessNow.membershipRole },
+      )
+    ) {
+      return 0;
+    }
+    const updated = await tx.task.updateMany({
+      where: await taskWriteGuard(task, folderUpdatedAt, membership),
+      data: { folderId },
+    });
+    return updated.count;
   });
-  if (moved.count !== 1) {
+  if (moved !== 1) {
     return { ok: false, error: "This task changed. Reload and try again." };
   }
 

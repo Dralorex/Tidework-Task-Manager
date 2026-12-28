@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 import {
   FREE_INCLUDED_SEAT_UPSELL,
@@ -7,10 +6,6 @@ import {
   reservedSeatCount,
   seatUsageLabel,
 } from "./invite-seats";
-
-function read(path: string) {
-  return readFileSync(path, "utf8");
-}
 
 const freeFive = {
   plan: "FREE" as const,
@@ -54,27 +49,22 @@ describe("invite seat warning", () => {
   });
 
   it("keeps the accept-time upsell and counts pending invites when inviting", () => {
-    const workspaces = read("src/app/actions/workspaces.ts");
-    assert.match(workspaces, /status: "PENDING"/);
-    assert.match(
-      workspaces,
-      /assertCanAddMember\(\s*workspaceId,\s*alreadyReserved \? Math\.max\(0, reservedCount - 1\) : reservedCount,\s*tx,?\s*\)/,
+    assert.equal(reservedSeatCount(1, 4), 5);
+    assert.equal(
+      inviteSeatWarning({
+        ...freeFive,
+        memberCount: 1,
+        pendingInviteCount: 4,
+      }),
+      FREE_INCLUDED_SEAT_UPSELL,
     );
-    assert.match(
-      workspaces,
-      /assertCanAddMember\(invite\.workspaceId, undefined, tx\)/,
+    assert.equal(
+      inviteSeatWarning({
+        ...freeFive,
+        memberCount: 4,
+        pendingInviteCount: 0,
+      }),
+      null,
     );
-
-    const entitlements = read("src/lib/entitlements.ts");
-    assert.match(entitlements, /FREE_INCLUDED_SEAT_UPSELL/);
-
-    const page = read("src/app/app/w/[workspaceId]/page.tsx");
-    assert.match(page, /inviteSeatWarning/);
-    assert.match(page, /seatUsageLabel/);
-    assert.match(page, /seatUsage=\{seatUsage\}/);
-
-    const members = read("src/app/components/workspace-members-panel.tsx");
-    assert.match(members, /seatUsage/);
-    assert.match(members, /seatWarning/);
   });
 });

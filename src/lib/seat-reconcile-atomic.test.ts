@@ -2796,6 +2796,78 @@ describe(
           where: { workspaceId: workspace.id, status: "PENDING" },
         }));
       assert.equal(billing.seatQuantity, occupied);
+      failNextStripeWrite = false;
+      await prisma.workspace.delete({ where: { id: workspace.id } });
+    });
+
+    it("FREE seat stored in stripeBaseItemId is kept when a stale seat id points elsewhere", async () => {
+      failNextStripeWrite = false;
+      const owner = await prisma.workspace.findUniqueOrThrow({
+        where: { id: capWorkspaceId },
+      });
+      const workspace = await prisma.workspace.create({
+        data: { name: `${stamp}-free-base-seat`, ownerId: owner.ownerId },
+      });
+      await prisma.membership.create({
+        data: { workspaceId: workspace.id, userId: owner.ownerId, role: "OWNER" },
+      });
+      await fillMembers(workspace.id, 6, "free-base-seat");
+      const sub = `${stamp}-free-base-seat-sub`;
+      stripeState.subscriptions.set(sub, { id: sub, metadata: { seats: "7" } });
+      const seatPrice = {
+        id: "price_free_base_seat",
+        unit_amount: 500,
+        active: true,
+        product: "prod_pending",
+        recurring: { interval: "month" },
+        metadata: { seats: "7" },
+      };
+      const stalePrice = {
+        id: "price_free_stale_seat",
+        unit_amount: 500,
+        active: true,
+        product: "prod_pending",
+        recurring: { interval: "month" },
+        metadata: { seats: "7" },
+      };
+      stripeState.prices.set(seatPrice.id, seatPrice);
+      stripeState.prices.set(stalePrice.id, stalePrice);
+      stripeState.items.set("si_free_real_seat", {
+        id: "si_free_real_seat",
+        subscription: sub,
+        price: seatPrice.id,
+        quantity: 1,
+      });
+      stripeState.items.set("si_free_stale_seat", {
+        id: "si_free_stale_seat",
+        subscription: sub,
+        price: stalePrice.id,
+        quantity: 1,
+      });
+      await prisma.workspaceBilling.create({
+        data: {
+          workspaceId: workspace.id,
+          plan: "FREE",
+          status: "ACTIVE",
+          interval: "MONTHLY",
+          seatQuantity: 7,
+          stripeSubscriptionId: sub,
+          stripeBaseItemId: "si_free_real_seat",
+          stripeSeatItemId: "si_free_stale_seat",
+        },
+      });
+      await reconcileSubscriptionSeatsToDb(workspace.id);
+      const billing = await prisma.workspaceBilling.findUniqueOrThrow({
+        where: { workspaceId: workspace.id },
+      });
+      const live = seatItemsFor(sub);
+      assert.equal(
+        live.some((item) => item.id === "si_free_real_seat"),
+        true,
+      );
+      assert.equal(billing.stripeSeatItemId, "si_free_real_seat");
+      assert.equal(billing.stripeBaseItemId, null);
+      assert.equal(stripeSeats(sub), 7);
       await prisma.workspace.delete({ where: { id: workspace.id } });
     });
   },

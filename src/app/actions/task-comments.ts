@@ -81,6 +81,7 @@ async function notifyMentions(opts: {
   folderId: string;
   taskName: string;
   authorLabel: string;
+  commentId: string;
 }) {
   const mentions = parseMentions(opts.body);
   if (mentions.length === 0) return;
@@ -109,7 +110,17 @@ async function notifyMentions(opts: {
   }
 
   if (mentioned.size === 0) return;
-  const userIds = [...mentioned];
+  const already = await prisma.notification.findMany({
+    where: {
+      userId: { in: [...mentioned] },
+      type: "TASK_MENTION",
+      meta: { contains: opts.commentId },
+    },
+    select: { userId: true },
+  });
+  const notified = new Set(already.map((row) => row.userId));
+  const userIds = [...mentioned].filter((userId) => !notified.has(userId));
+  if (userIds.length === 0) return;
   await prisma.notification.createMany({
     data: userIds.map((userId) => ({
       userId,
@@ -120,6 +131,7 @@ async function notifyMentions(opts: {
         workspaceId: opts.workspaceId,
         taskId: opts.taskId,
         folderId: opts.folderId,
+        commentId: opts.commentId,
       }),
     })),
   });
@@ -156,15 +168,17 @@ export async function postTaskCommentAction(
     return { ok: false, error: "Task storage is full. Free up some storage before adding comments." };
   }
 
-  const existing = await prisma.taskComment.findFirst({
-    where: { taskId, authorId: user.id, body, deletedAt: null },
-    orderBy: { createdAt: "desc" },
-  });
-  if (!existing) {
-    await prisma.taskComment.create({
+  const comment = await prisma.$transaction(async (tx) => {
+    await tx.$executeRaw`SELECT id FROM "Task" WHERE id = ${taskId} FOR UPDATE`;
+    const existing = await tx.taskComment.findFirst({
+      where: { taskId, authorId: user.id, body, deletedAt: null },
+      orderBy: { createdAt: "desc" },
+    });
+    if (existing) return existing;
+    return tx.taskComment.create({
       data: { taskId, authorId: user.id, body },
     });
-  }
+  });
   await prisma.taskCommentRead.upsert({
     where: { userId_taskId: { userId: user.id, taskId } },
     create: { userId: user.id, taskId, lastReadAt: new Date() },
@@ -179,6 +193,7 @@ export async function postTaskCommentAction(
       folderId: access.task.folderId,
       taskName: access.task.name,
       authorLabel: personLabel(user),
+      commentId: comment.id,
     });
   } catch {
     // Comment is stored. Retrying the same body reuses the existing row.
@@ -219,11 +234,13 @@ export async function editTaskCommentAction(
     }
   }
 
-  const edited = await prisma.taskComment.updateMany({
-    where: { id: comment.id, deletedAt: null, body: comment.body },
-    data: { body },
-  });
-  if (edited.count !== 1) return { ok: false, error: "Task not found." };
+  if (comment.body !== body) {
+    const edited = await prisma.taskComment.updateMany({
+      where: { id: comment.id, deletedAt: null, body: comment.body },
+      data: { body },
+    });
+    if (edited.count !== 1) return { ok: false, error: "Task not found." };
+  }
   try {
     await notifyMentions({
       body,
@@ -233,6 +250,7 @@ export async function editTaskCommentAction(
       folderId: access.task.folderId,
       taskName: access.task.name,
       authorLabel: personLabel(user),
+      commentId: comment.id,
     });
   } catch {
     // The comment is already saved. A retry must not write or notify again.

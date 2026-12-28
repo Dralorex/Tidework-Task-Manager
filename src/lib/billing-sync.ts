@@ -898,19 +898,32 @@ async function syncStripeSeatsFromBilling(opts: {
     latest.stripeBaseItemId !== existingSeatItemId &&
     latest.stripeBaseItemId !== latest.stripeSeatItemId
   ) {
-    await fenceCurrentSeatOp(opts.billingWorkspaceId);
-    try {
-      await stripe.subscriptionItems.del(
-        latest.stripeBaseItemId,
-        { proration_behavior: "none" },
-        { idempotencyKey: `${idempotencyKey}:free-base-del` },
-      );
-    } catch (error) {
-      if (!stripeItemConfirmedMissing(error)) throw error;
+    const baseIsSeat = await liveItemIsSeat(
+      stripe,
+      latest.stripeBaseItemId,
+      seatProductId,
+    );
+    if (baseIsSeat) {
+      await writeBillingIfFence(opts.billingWorkspaceId, opts.fence, {
+        stripeSeatItemId: latest.stripeBaseItemId,
+        stripeBaseItemId: null,
+      });
+      existingSeatItemId = latest.stripeBaseItemId;
+    } else {
+      await fenceCurrentSeatOp(opts.billingWorkspaceId);
+      try {
+        await stripe.subscriptionItems.del(
+          latest.stripeBaseItemId,
+          { proration_behavior: "none" },
+          { idempotencyKey: `${idempotencyKey}:free-base-del` },
+        );
+      } catch (error) {
+        if (!stripeItemConfirmedMissing(error)) throw error;
+      }
+      await writeBillingIfFence(opts.billingWorkspaceId, opts.fence, {
+        stripeBaseItemId: null,
+      });
     }
-    await writeBillingIfFence(opts.billingWorkspaceId, opts.fence, {
-      stripeBaseItemId: null,
-    });
   } else if (
     latest.plan === "FREE" &&
     latest.stripeBaseItemId &&
@@ -1607,6 +1620,25 @@ async function priceForAmount(
       ),
     },
   );
+}
+
+async function liveItemIsSeat(
+  stripe: Stripe,
+  itemId: string,
+  seatProductId: string,
+) {
+  try {
+    const item = await stripe.subscriptionItems.retrieve(itemId);
+    const priceId = typeof item.price === "string" ? item.price : item.price?.id;
+    if (!priceId) return false;
+    const price = await stripe.prices.retrieve(priceId);
+    const product =
+      typeof price.product === "string" ? price.product : price.product?.id;
+    return product === seatProductId || Boolean(price.metadata?.seats);
+  } catch (error) {
+    if (!stripeItemConfirmedMissing(error)) throw error;
+    return false;
+  }
 }
 
 async function adoptLiveSeatItem(opts: {
