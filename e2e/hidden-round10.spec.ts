@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 import {
   canSeedTestDatabase,
   clearFixtureAuth,
@@ -26,6 +26,28 @@ function runTsx(script: string, args: string[] = []): string {
     encoding: "utf8",
     env: { ...process.env },
   }).trim();
+}
+
+async function visit(page: Page, url: string) {
+  let navigationStatus: number | undefined;
+  const onResponse = (response: {
+    request: () => { isNavigationRequest: () => boolean };
+    status: () => number;
+  }) => {
+    if (response.request().isNavigationRequest()) {
+      navigationStatus = response.status();
+    }
+  };
+  page.on("response", onResponse);
+  try {
+    const response = await page.goto(url, { waitUntil: "load" });
+    const status = response?.status() ?? navigationStatus;
+    const body =
+      (await response?.text().catch(() => null)) ?? (await page.content());
+    return { status, url: page.url(), body };
+  } finally {
+    page.off("response", onResponse);
+  }
 }
 
 test.describe("hidden folder payload", () => {
@@ -108,17 +130,21 @@ test.describe("hidden folder payload", () => {
       await editorPage.goto(`/app/w/${fixture.workspaceId}/completed/delete`);
       await expect(editorPage.getByRole("main").getByText(/1 completed tasks/).first()).toBeVisible();
       await expect(editorPage.getByText(fixture.hiddenFolderName)).toHaveCount(0);
-      const hiddenVisit = await editorPage.goto(
+      const hiddenVisit = await visit(
+        editorPage,
         `/app/w/${fixture.workspaceId}?folder=${fixture.hiddenFolderId}`,
       );
-      const hiddenUrl = editorPage.url();
-      const hiddenBody = (await hiddenVisit?.text()) ?? "";
-      const missingVisit = await editorPage.goto(
+      const hiddenUrl = hiddenVisit.url;
+      const hiddenBody = hiddenVisit.body;
+      const missingVisit = await visit(
+        editorPage,
         `/app/w/${fixture.workspaceId}?folder=missing-folder-id`,
       );
-      const missingUrl = editorPage.url();
-      const missingBody = (await missingVisit?.text()) ?? "";
-      expect(hiddenVisit?.status()).toBe(missingVisit?.status());
+      const missingUrl = missingVisit.url;
+      const missingBody = missingVisit.body;
+      expect(hiddenVisit.status).toEqual(expect.any(Number));
+      expect(missingVisit.status).toEqual(expect.any(Number));
+      expect(hiddenVisit.status).toBe(missingVisit.status);
       expect(hiddenUrl.replace(fixture.hiddenFolderId, "FOLDER")).toBe(
         missingUrl.replace("missing-folder-id", "FOLDER"),
       );
@@ -130,7 +156,11 @@ test.describe("hidden folder payload", () => {
       expect(hiddenBody.includes("not found") || hiddenBody.includes("Not Found")).toBe(
         missingBody.includes("not found") || missingBody.includes("Not Found"),
       );
-      await editorPage.goto("/app/notifications");
+      try {
+        await editorPage.goto("/app/notifications", { waitUntil: "load" });
+      } catch {
+        await editorPage.goto("/app/notifications", { waitUntil: "domcontentloaded" });
+      }
       await expect(editorPage.getByText("Task update").first()).toBeVisible();
       await expect(
         editorPage.getByText("This task is no longer available.").first(),
