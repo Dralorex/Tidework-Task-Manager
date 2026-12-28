@@ -84,6 +84,40 @@ async function main() {
         name: "Open board",
       },
     });
+    const alwaysChild = await prisma.folder.create({
+      data: {
+        workspaceId: workspace.id,
+        parentId: always.id,
+        name: "AA child review",
+        hideFromUnauthorized: true,
+        requiredRoles: {
+          create: {
+            roleId: role.id,
+            canView: true,
+            canClaim: true,
+            canReview: true,
+            canAdmin: false,
+          },
+        },
+      },
+    });
+    const openChild = await prisma.folder.create({
+      data: {
+        workspaceId: workspace.id,
+        parentId: open.id,
+        name: "Open child review",
+        hideFromUnauthorized: true,
+        requiredRoles: {
+          create: {
+            roleId: role.id,
+            canView: true,
+            canClaim: true,
+            canReview: true,
+            canAdmin: false,
+          },
+        },
+      },
+    });
 
     const token = nanoid(48);
     const expiresAt = new Date();
@@ -104,6 +138,8 @@ async function main() {
         roleName: role.name,
         alwaysFolder: always.name,
         openFolder: open.name,
+        alwaysChildFolder: alwaysChild.name,
+        openChildFolder: openChild.name,
         unroledUsername: unroled.username,
       }),
     );

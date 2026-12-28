@@ -220,6 +220,19 @@ export async function filterTasksByFolderPermission<
   );
 }
 
+/** Private tags always load for the signed-in viewer, including during preview. */
+export async function loadPrivateTagsForViewer(
+  workspaceId: string,
+  viewerUserId: string,
+) {
+  const { privateTagWhere } = await import("@/lib/folder-preview");
+  return prisma.tag.findMany({
+    where: privateTagWhere(workspaceId, viewerUserId),
+    orderBy: { name: "asc" },
+    select: { name: true, creatorId: true },
+  });
+}
+
 export async function filterTasksByFolderView<
   T extends { workspaceId: string; folderId: string },
 >(userId: string, tasks: T[]): Promise<T[]> {

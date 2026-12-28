@@ -202,6 +202,19 @@ export function seriesDragApplies(opts: {
   return opts.confirmed;
 }
 
+/** Confirm a series drag, then run the real move. Cancel writes nothing. */
+export async function commitCalendarSeriesDrag<T>(opts: {
+  recurring: boolean;
+  confirm: () => boolean;
+  apply: () => Promise<T>;
+}): Promise<{ applied: false } | { applied: true; value: T }> {
+  const confirmed = opts.recurring ? opts.confirm() : true;
+  if (!seriesDragApplies({ recurring: opts.recurring, confirmed })) {
+    return { applied: false };
+  }
+  return { applied: true, value: await opts.apply() };
+}
+
 export function expandEventOccurrences<
   T extends CalendarSpanInput & { id: string },
 >(

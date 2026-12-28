@@ -51,9 +51,17 @@ const stripeState = {
   products: [] as Array<{ id: string; active: boolean; metadata: Record<string, string>; tax_code: string }>,
   prices: new Map<string, MockPrice>(),
   items: new Map<string, MockItem>(),
-  subscriptions: new Map<string, { id: string; metadata: Record<string, string> }>(),
+  subscriptions: new Map<
+    string,
+    { id: string; metadata: Record<string, string>; couponId?: string | null }
+  >(),
+  coupons: new Map<
+    string,
+    { id: string; percent_off: number; duration: string; metadata: Record<string, string> }
+  >(),
   createdItemCount: 0,
   createdPriceCount: 0,
+  createdCouponCount: 0,
   archivedPriceCount: 0,
 };
 
@@ -62,8 +70,10 @@ function resetStripe() {
   stripeState.prices.clear();
   stripeState.items.clear();
   stripeState.subscriptions.clear();
+  stripeState.coupons.clear();
   stripeState.createdItemCount = 0;
   stripeState.createdPriceCount = 0;
+  stripeState.createdCouponCount = 0;
   stripeState.archivedPriceCount = 0;
   idempotency.clear();
   failNextStripeWrite = false;
@@ -225,12 +235,16 @@ const stripeMock = {
     },
     update: async (
       id: string,
-      data: { metadata: Record<string, string> },
+      data: {
+        metadata?: Record<string, string>;
+        discounts?: Array<{ coupon: string }>;
+      },
       opts?: { idempotencyKey?: string },
     ) => {
       const current = replay(opts?.idempotencyKey, { id, ...data }, () => {
         const row = stripeState.subscriptions.get(id) ?? { id, metadata: {} };
-        row.metadata = data.metadata;
+        if (data.metadata) row.metadata = data.metadata;
+        if (data.discounts?.[0]?.coupon) row.couponId = data.discounts[0].coupon;
         stripeState.subscriptions.set(id, row);
         return row;
       });
@@ -239,6 +253,33 @@ const stripeMock = {
         throw new Error("forced Stripe failure after metadata");
       }
       return current;
+    },
+  },
+  coupons: {
+    create: async (
+      data: {
+        percent_off: number;
+        duration: string;
+        duration_in_months?: number;
+        metadata: Record<string, string>;
+      },
+      opts?: { idempotencyKey?: string },
+    ) => {
+      if (failNextStripeWrite) {
+        failNextStripeWrite = false;
+        throw new Error("forced Stripe failure");
+      }
+      return replay(opts?.idempotencyKey, data, () => {
+        stripeState.createdCouponCount += 1;
+        const coupon = {
+          id: `co_${stripeState.createdCouponCount}`,
+          percent_off: data.percent_off,
+          duration: data.duration,
+          metadata: data.metadata,
+        };
+        stripeState.coupons.set(coupon.id, coupon);
+        return coupon;
+      });
     },
   },
 };
@@ -2570,6 +2611,116 @@ describe(
       });
       assert.equal(pending, 1);
       await prisma.workspace.delete({ where: { id: workspace.id } });
+    });
+
+    it("a different coupon is not poisoned by the prior coupon key", async () => {
+      const owner = await prisma.workspace.findUniqueOrThrow({
+        where: { id: capWorkspaceId },
+      });
+      const first = await prisma.workspace.create({
+        data: { name: `${stamp}-coupon-a`, ownerId: owner.ownerId },
+      });
+      const second = await prisma.workspace.create({
+        data: { name: `${stamp}-coupon-b`, ownerId: owner.ownerId },
+      });
+      await prisma.membership.create({
+        data: { workspaceId: first.id, userId: owner.ownerId, role: "OWNER" },
+      });
+      await prisma.membership.create({
+        data: { workspaceId: second.id, userId: owner.ownerId, role: "OWNER" },
+      });
+      const subA = `${stamp}-coupon-a-sub`;
+      const subB = `${stamp}-coupon-b-sub`;
+      stripeState.subscriptions.set(subA, { id: subA, metadata: { seats: "5" } });
+      stripeState.subscriptions.set(subB, { id: subB, metadata: { seats: "5" } });
+      await prisma.workspaceBilling.create({
+        data: {
+          workspaceId: first.id,
+          plan: "TEAM",
+          status: "ACTIVE",
+          interval: "MONTHLY",
+          seatQuantity: 5,
+          stripeSubscriptionId: subA,
+        },
+      });
+      await prisma.workspaceBilling.create({
+        data: {
+          workspaceId: second.id,
+          plan: "TEAM",
+          status: "ACTIVE",
+          interval: "MONTHLY",
+          seatQuantity: 5,
+          stripeSubscriptionId: subB,
+        },
+      });
+      const { createDiscountCode } = await import("./promo-codes");
+      const suffix = String(Date.now()).slice(-8);
+      const codeA = await createDiscountCode({
+        createdById: owner.ownerId,
+        code: `CA${suffix}`,
+        discountPercent: 10,
+        maxRedemptions: 1,
+        maxPerUser: 1,
+        durationMonths: 1,
+        expiresAt: null,
+      });
+      const codeB = await createDiscountCode({
+        createdById: owner.ownerId,
+        code: `CB${suffix}`,
+        discountPercent: 25,
+        maxRedemptions: 1,
+        maxPerUser: 1,
+        durationMonths: 2,
+        expiresAt: null,
+      });
+      assert.equal(codeA.ok, true, codeA.ok ? "" : codeA.error);
+      assert.equal(codeB.ok, true, codeB.ok ? "" : codeB.error);
+      if (!codeA.ok || !codeB.ok) return;
+      const token = await makeSession(owner.ownerId);
+      const { redeemPlanCodeAction } = await import("../app/actions/billing");
+      failNextStripeWrite = true;
+      const failed = await sessionStore.run(token, () =>
+        redeemPlanCodeAction(
+          null,
+          form({ workspaceId: first.id, code: codeA.code }),
+        ),
+      );
+      assert.equal(failed.ok, true, failed.ok ? "" : failed.error);
+      const appliedA = await sessionStore.run(token, () =>
+        redeemPlanCodeAction(
+          null,
+          form({ workspaceId: first.id, code: codeA.code }),
+        ),
+      );
+      assert.equal(appliedA.ok, false);
+      const appliedB = await sessionStore.run(token, () =>
+        redeemPlanCodeAction(
+          null,
+          form({ workspaceId: second.id, code: codeB.code }),
+        ),
+      );
+      assert.equal(appliedB.ok, true, appliedB.ok ? "" : appliedB.error);
+      const billingA = await prisma.workspaceBilling.findUniqueOrThrow({
+        where: { workspaceId: first.id },
+      });
+      const billingB = await prisma.workspaceBilling.findUniqueOrThrow({
+        where: { workspaceId: second.id },
+      });
+      assert.equal(billingA.discountPercent, 10);
+      assert.equal(billingB.discountPercent, 25);
+      assert.ok(billingB.stripeCouponId);
+      assert.notEqual(billingA.stripeCouponId, billingB.stripeCouponId);
+      assert.equal(
+        stripeState.subscriptions.get(subB)?.couponId,
+        billingB.stripeCouponId,
+      );
+      assert.equal(
+        stripeState.coupons.get(billingB.stripeCouponId!)?.percent_off,
+        25,
+      );
+      await prisma.workspace.deleteMany({
+        where: { id: { in: [first.id, second.id] } },
+      });
     });
 
     it("expiry retries a failed seat release and then frees the seat", async () => {

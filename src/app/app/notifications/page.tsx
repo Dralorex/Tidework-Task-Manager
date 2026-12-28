@@ -27,6 +27,7 @@ import {
 import {
   HIDDEN_TASK_NOTIFICATION_BODY,
   HIDDEN_TASK_NOTIFICATION_TITLE,
+  notificationNeedsTaskCopyCheck,
   notificationShowsTaskCopy,
 } from "@/lib/notification-task-copy";
 import { resolveUserTimeZone } from "@/lib/user-timezone";
@@ -181,19 +182,14 @@ export default async function NotificationsPage() {
       task &&
         accessibleByWorkspace.get(task.workspaceId)?.has(task.folderId),
     );
-    const taskAlert =
-      notification.type === "TASK_ASSIGNED" ||
-      notification.type === "DEADLINE_SOON" ||
-      notification.type === "TASK_REVIEW" ||
-      notification.type === "TASK_APPROVED" ||
-      notification.type === "TASK_REOPENED" ||
-      notification.type === "TASK_MENTION";
-    const showCopy = taskAlert
+    const showCopy = notificationNeedsTaskCopyCheck({
+      type: notification.type,
+      taskId: meta.taskId,
+    })
       ? notificationShowsTaskCopy({
           taskId: meta.taskId,
           task,
           canSeeFolder,
-          taskAlert,
         })
       : true;
     showTaskCopyByNotification.set(notification.id, showCopy);

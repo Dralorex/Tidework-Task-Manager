@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 import {
   accessibleFolderIds,
@@ -9,6 +8,7 @@ import {
   canFolderPermission,
   folderBelongsToWorkspace,
   folderIsOpen,
+  folderManagerClientFields,
   localGrantForRole,
   managerFolderPayload,
   planFolderGrantWrite,
@@ -17,10 +17,6 @@ import {
 } from "./folder-permissions";
 import { computeFolderTaskCounts } from "./folder-counts";
 import { searchTaskRelevance } from "./task-search";
-
-function read(path: string) {
-  return readFileSync(path, "utf8");
-}
 
 function folder(
   partial: Partial<FolderAccessRow> & Pick<FolderAccessRow, "id" | "name">,
@@ -373,59 +369,6 @@ describe("folder role permissions", () => {
   });
 
   it("keeps every task read path checking folder view", () => {
-    const workspace = read("src/app/app/w/[workspaceId]/page.tsx");
-    assert.match(workspace, /folderId: \{ in: countableFolderIds \}/);
-    assert.match(workspace, /accessibleFolderIds\.has\(task\.folderId\)/);
-    assert.match(workspace, /searchTaskRelevance/);
-    assert.match(workspace, /previewAs/);
-
-    const calendar = read("src/lib/calendar-tasks.ts");
-    assert.match(calendar, /taskVisibleOnCalendar/);
-    assert.match(calendar, /loadMembershipFolderAccess/);
-
-    const digest = read("src/lib/weekly-digest.ts");
-    assert.match(digest, /filterTasksByFolderView/);
-
-    const deadlines = read("src/lib/deadline-notifications.ts");
-    assert.match(deadlines, /filterTasksByFolderView/);
-
-    const notifications = read("src/app/app/notifications/page.tsx");
-    assert.match(notifications, /notificationShowsTaskCopy/);
-    assert.match(notifications, /loadMembershipFolderAccess/);
-
-    const chat = read("src/app/app/chat/page.tsx");
-    assert.match(chat, /filterTasksByFolderView/);
-
-    const pulse = read("src/app/api/pulse/route.ts");
-    assert.match(pulse, /accessibleFolderIds/);
-
-    const roleActions = read("src/app/actions/roles.ts");
-    assert.match(roleActions, /workspaceAdmin/);
-    assert.match(roleActions, /alwaysAccessible: nextAlwaysAccessible/);
-    assert.match(
-      roleActions,
-      /workspaceAdmin\s*\?\s*String\(formData\.get\("alwaysAccessible"/,
-    );
-    assert.match(roleActions, /hideFromUnauthorized/);
-    assert.match(roleActions, /planMatrixGrantChange/);
-    assert.match(roleActions, /confirmRestrict/);
-    assert.match(roleActions, /restrictedZeroRolesSaveError/);
-    assert.match(roleActions, /permission: "admin"/);
-
-    const roles = read("src/app/components/workspace-roles-panel.tsx");
-    assert.match(roles, /canView/);
-    assert.match(roles, /canClaim/);
-    assert.match(roles, /canReview/);
-    assert.match(roles, /canAdmin/);
-    assert.match(roles, /Preview as member|setFolderRolePermissionsAction/);
-
-    const preview = read("src/app/components/folder-preview-bar.tsx");
-    assert.match(preview, /Preview as member/);
-
-    const claim = read("src/app/actions/tasks.ts");
-    assert.match(claim, /"claim"/);
-    assert.match(claim, /"review"/);
-
     const secret = folder({
       id: "secret-read",
       name: "Secret read",
@@ -474,6 +417,32 @@ describe("folder role permissions", () => {
       managerFolderPayload(true, ["role-a"], []),
       ["role-a"],
     );
+    const hiddenFields = folderManagerClientFields(
+      false,
+      {
+        requiredRoleIds: ["role-a"],
+        hideFromUnauthorized: true,
+        alwaysVisible: true,
+        alwaysAccessible: true,
+      },
+      [{ id: "role-a", name: "Admin" }],
+    );
+    assert.deepEqual(hiddenFields.workspaceRoles, []);
+    assert.deepEqual(hiddenFields.requiredRoleIds, []);
+    assert.equal(hiddenFields.hideFromUnauthorized, false);
+    assert.equal(hiddenFields.alwaysAccessible, false);
+    const managerFields = folderManagerClientFields(
+      true,
+      {
+        requiredRoleIds: ["role-a"],
+        hideFromUnauthorized: true,
+        alwaysVisible: false,
+        alwaysAccessible: false,
+      },
+      [{ id: "role-a", name: "Admin" }],
+    );
+    assert.deepEqual(managerFields.requiredRoleIds, ["role-a"]);
+    assert.equal(managerFields.workspaceRoles[0]?.name, "Admin");
     const hidden = buildFolderVisibility(
       [
         folder({

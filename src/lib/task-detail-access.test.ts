@@ -1,30 +1,59 @@
 import assert from "node:assert/strict";
-import { describe, it } from "node:test";
-import { PrismaClient } from "../generated/prisma/client";
+import { after, before, describe, it, mock } from "node:test";
 import {
   canSeedTestDatabase,
-  prismaTestDatabaseUrl,
+  randomSessionToken,
 } from "../../e2e/fixtures/guard";
-import { canAccessFolder, toFolderAccessRow } from "./folder-permissions";
-import { createPrismaAdapter } from "./prisma-adapter";
-import { hiddenFolderTaskDetail } from "./task-detail-access";
 
-describe("task detail folder access", () => {
-  it("returns nothing from a hidden-folder task on a seeded database", async (t) => {
-    if (!canSeedTestDatabase()) {
-      t.skip("Needs a local or test-named database.");
-      return;
-    }
+let sessionToken = "";
 
-    const prisma = new PrismaClient({
-      adapter: createPrismaAdapter(prismaTestDatabaseUrl()!),
-    });
-    const stamp = `sec_detail_${Date.now()}`;
-    let ownerId: string | undefined;
-    let memberId: string | undefined;
-    let workspaceId: string | undefined;
+mock.module("next/headers", {
+  namedExports: {
+    cookies: async () => ({
+      get: (name: string) =>
+        name === "rowgon_session" && sessionToken
+          ? { value: sessionToken }
+          : undefined,
+      set: () => {},
+      delete: () => {},
+    }),
+    headers: async () => new Headers(),
+  },
+});
 
-    try {
+mock.module("next/cache", {
+  namedExports: {
+    revalidatePath: () => {},
+    revalidateTag: () => {},
+  },
+});
+
+mock.module("next/navigation", {
+  namedExports: {
+    redirect: (url: string) => {
+      const error = new Error("NEXT_REDIRECT") as Error & { digest: string };
+      error.digest = `NEXT_REDIRECT;replace;${url};307;`;
+      throw error;
+    },
+  },
+});
+
+import { prisma } from "./db";
+
+const skipDb = !canSeedTestDatabase();
+const stamp = `sec_detail_${Date.now()}`;
+
+describe(
+  "task detail folder access",
+  { skip: skipDb ? "Needs a local or test-named database." : false },
+  () => {
+    let ownerId = "";
+    let memberId = "";
+    let workspaceId = "";
+    let hiddenTaskId = "";
+    let memberToken = "";
+
+    before(async () => {
       const owner = await prisma.user.create({
         data: { username: `${stamp}_owner`, passwordHash: "x" },
       });
@@ -33,6 +62,14 @@ describe("task detail folder access", () => {
         data: { username: `${stamp}_member`, passwordHash: "x" },
       });
       memberId = member.id;
+      memberToken = randomSessionToken();
+      await prisma.session.create({
+        data: {
+          token: memberToken,
+          userId: member.id,
+          expiresAt: new Date(Date.now() + 60 * 60 * 1000),
+        },
+      });
       const workspace = await prisma.workspace.create({
         data: {
           name: stamp,
@@ -65,93 +102,58 @@ describe("task detail folder access", () => {
           },
         },
       });
-      const task = await prisma.task.create({
-        data: {
-          workspaceId: workspace.id,
-          folderId: hidden.id,
-          name: "Secret checklist task",
-          createdById: owner.id,
-          checklistItems: { create: { label: "private-step", sortOrder: 0 } },
-          comments: {
-            create: { authorId: owner.id, body: "private-comment" },
-          },
-          activities: {
-            create: { actorId: owner.id, type: "created", message: "created secret" },
-          },
-        },
-      });
-
-      const memberMembership = await prisma.membership.findUniqueOrThrow({
-        where: {
-          workspaceId_userId: { workspaceId: workspace.id, userId: member.id },
-        },
-      });
-      const folders = await prisma.folder.findMany({
-        where: { workspaceId: workspace.id },
-        include: {
-          requiredRoles: {
-            select: {
-              roleId: true,
-              canView: true,
-              canClaim: true,
-              canReview: true,
-              canAdmin: true,
-              role: { select: { hideFolders: true } },
+      hiddenTaskId = (
+        await prisma.task.create({
+          data: {
+            workspaceId: workspace.id,
+            folderId: hidden.id,
+            name: "Secret checklist task",
+            createdById: owner.id,
+            checklistItems: { create: { label: "private-step", sortOrder: 0 } },
+            comments: {
+              create: { authorId: owner.id, body: "private-comment" },
+            },
+            activities: {
+              create: {
+                actorId: owner.id,
+                type: "created",
+                message: "created secret",
+              },
             },
           },
-        },
-      });
-      const byId = new Map(
-        folders.map((folder) => [folder.id, toFolderAccessRow(folder)]),
-      );
-      const memberRoleIds = new Set(
-        (
-          await prisma.membershipRole.findMany({
-            where: { membershipId: memberMembership.id },
-            select: { roleId: true },
-          })
-        ).map((row) => row.roleId),
-      );
-      const canView = canAccessFolder(hidden.id, byId, memberRoleIds, {
-        membershipRole: "MEMBER",
-      });
-      assert.equal(canView, false);
+        })
+      ).id;
+    });
 
-      const stored = await prisma.task.findUniqueOrThrow({
-        where: { id: task.id },
-        include: { checklistItems: true, comments: true, activities: true },
-      });
-      assert.equal(stored.checklistItems[0]?.label, "private-step");
-      assert.equal(stored.comments[0]?.body, "private-comment");
+    after(async () => {
+      sessionToken = "";
+      if (workspaceId) {
+        await prisma.workspace.deleteMany({ where: { id: workspaceId } });
+      }
+      if (ownerId || memberId) {
+        await prisma.user.deleteMany({
+          where: { id: { in: [ownerId, memberId].filter(Boolean) } },
+        });
+      }
+    });
 
-      const detail = canView
-        ? {
-            ok: true as const,
-            checklistItems: stored.checklistItems,
-            comments: stored.comments,
-            activities: stored.activities,
-          }
-        : hiddenFolderTaskDetail();
-      const missing = hiddenFolderTaskDetail();
+    it("returns nothing from a hidden-folder task on a seeded database", async () => {
+      const { loadTaskDetailAction } = await import("../app/actions/task-detail");
+      sessionToken = memberToken;
+      const detail = await loadTaskDetailAction(hiddenTaskId);
+      const missing = await loadTaskDetailAction("missing-task-id");
       assert.equal(detail.ok, false);
+      assert.equal(missing.ok, false);
       assert.equal("checklistItems" in detail, false);
       assert.equal("activities" in detail, false);
       assert.equal("comments" in detail, false);
       assert.equal("name" in detail, false);
       assert.equal(JSON.stringify(detail).includes("private-step"), false);
       assert.equal(JSON.stringify(detail).includes("private-comment"), false);
-      assert.equal(detail.error, missing.error);
-      assert.deepEqual(Object.keys(detail).sort(), Object.keys(missing).sort());
-    } finally {
-      if (workspaceId) {
-        await prisma.workspace.deleteMany({ where: { id: workspaceId } });
+      if (!detail.ok && !missing.ok) {
+        assert.equal(detail.error, missing.error);
+        assert.deepEqual(Object.keys(detail).sort(), Object.keys(missing).sort());
       }
-      if (ownerId || memberId) {
-        await prisma.user.deleteMany({
-          where: { id: { in: [ownerId, memberId].filter(Boolean) as string[] } },
-        });
-      }
-      await prisma.$disconnect();
-    }
-  });
-});
+    });
+  },
+);

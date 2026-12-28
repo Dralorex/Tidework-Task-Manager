@@ -13,6 +13,8 @@ type Fixture = {
   roleName: string;
   alwaysFolder: string;
   openFolder: string;
+  alwaysChildFolder: string;
+  openChildFolder: string;
   unroledUsername: string;
 };
 
@@ -56,15 +58,19 @@ test.describe("roles matrix inheritance", () => {
 
       const view = page.getByRole("checkbox", {
         name: `${fixture.roleName} canView ${fixture.alwaysFolder}`,
+        exact: true,
       });
       const claim = page.getByRole("checkbox", {
         name: `${fixture.roleName} canClaim ${fixture.alwaysFolder}`,
+        exact: true,
       });
       const review = page.getByRole("checkbox", {
         name: `${fixture.roleName} canReview ${fixture.alwaysFolder}`,
+        exact: true,
       });
       const admin = page.getByRole("checkbox", {
         name: `${fixture.roleName} canAdmin ${fixture.alwaysFolder}`,
+        exact: true,
       });
       await expect(view).toBeChecked();
       await expect(view).toBeDisabled();
@@ -75,8 +81,22 @@ test.describe("roles matrix inheritance", () => {
       await expect(review).toBeEnabled();
       await expect(admin).toBeEnabled();
 
+      const childReview = page.getByRole("checkbox", {
+        name: `${fixture.roleName} canReview ${fixture.alwaysChildFolder}`,
+        exact: true,
+      });
+      await expect(childReview).toBeChecked();
+      await expect(childReview).toBeEnabled();
+      const openChildReview = page.getByRole("checkbox", {
+        name: `${fixture.roleName} canReview ${fixture.openChildFolder}`,
+        exact: true,
+      });
+      await expect(openChildReview).toBeChecked();
+      await expect(openChildReview).toBeEnabled();
+
       const openView = page.getByRole("checkbox", {
         name: `${fixture.roleName} canView ${fixture.openFolder}`,
+        exact: true,
       });
       page.once("dialog", async (dialog) => {
         expect(dialog.message()).toMatch(new RegExp(fixture!.unroledUsername));

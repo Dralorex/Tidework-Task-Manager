@@ -1,3 +1,12 @@
+/** Task-linked alerts keep their title and body only when the live task is still visible. */
+export function notificationNeedsTaskCopyCheck(opts: {
+  type: string;
+  taskId?: string | null;
+}): boolean {
+  if (opts.taskId != null && opts.taskId !== "") return true;
+  return opts.type.startsWith("TASK_") || opts.type === "DEADLINE_SOON";
+}
+
 /** Task alerts keep their title and body only when the live task is still visible. */
 export function notificationShowsTaskCopy(opts: {
   taskId?: string | null;

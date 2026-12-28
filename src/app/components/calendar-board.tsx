@@ -26,7 +26,7 @@ import {
   eventSpanDayKeys,
   expandEventOccurrences,
   parseRecurrenceCadence,
-  seriesDragApplies,
+  commitCalendarSeriesDrag,
   seriesStartAfterOccurrenceDrag,
   shiftSpanByDays,
 } from "@/lib/calendar-span";
@@ -955,47 +955,47 @@ export function CalendarBoard({
     const recurring = Boolean(
       series && parseRecurrenceCadence(series.recurrenceCadence),
     );
-    const confirmed = recurring
-      ? window.confirm(
+    void commitCalendarSeriesDrag({
+      recurring,
+      confirm: () =>
+        window.confirm(
           "This moves the whole series. Move every occurrence by the same number of days?",
-        )
-      : true;
-    if (!seriesDragApplies({ recurring, confirmed })) {
-      return;
-    }
-
-    const prev = localEvents;
-    setDragError(null);
-    setLocalEvents((list) =>
-      list.map((e) =>
-        e.recordId === event.recordId && e.kind === event.kind
-          ? shiftEventToDay(e, seriesTo, timeZone)
-          : e,
-      ),
-    );
-
-    startDndTransition(async () => {
-      try {
-        const result = await moveCalendarItemAction(
-          event.kind as "personal" | "task" | "workspace",
-          event.recordId,
-          seriesTo,
+        ),
+      apply: async () => {
+        const prev = localEvents;
+        setDragError(null);
+        setLocalEvents((list) =>
+          list.map((e) =>
+            e.recordId === event.recordId && e.kind === event.kind
+              ? shiftEventToDay(e, seriesTo, timeZone)
+              : e,
+          ),
         );
-        if (!result.ok) {
-          setLocalEvents(prev);
-          setDragError(result.error);
-          return;
-        }
-        try {
-          router.refresh();
-        } catch {
-          setDragError("Saved. Reload if the page does not update.");
-        }
-      } catch (error) {
-        if (isNextRedirectError(error)) throw error;
-        setLocalEvents(prev);
-        setDragError("Could not move that event. Try again.");
-      }
+
+        startDndTransition(async () => {
+          try {
+            const result = await moveCalendarItemAction(
+              event.kind as "personal" | "task" | "workspace",
+              event.recordId,
+              seriesTo,
+            );
+            if (!result.ok) {
+              setLocalEvents(prev);
+              setDragError(result.error);
+              return;
+            }
+            try {
+              router.refresh();
+            } catch {
+              setDragError("Saved. Reload if the page does not update.");
+            }
+          } catch (error) {
+            if (isNextRedirectError(error)) throw error;
+            setLocalEvents(prev);
+            setDragError("Could not move that event. Try again.");
+          }
+        });
+      },
     });
   }
 

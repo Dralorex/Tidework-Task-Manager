@@ -10,6 +10,36 @@ export function managerFolderPayload<T>(canManage: boolean, value: T, empty: T):
   return canManage ? value : empty;
 }
 
+export function folderManagerClientFields<RoleOption>(
+  canManage: boolean,
+  row:
+    | {
+        requiredRoleIds?: string[];
+        hideFromUnauthorized?: boolean;
+        alwaysVisible?: boolean;
+        alwaysAccessible?: boolean;
+      }
+    | null
+    | undefined,
+  roleOptions: RoleOption[],
+) {
+  return {
+    workspaceRoles: managerFolderPayload(canManage, roleOptions, [] as RoleOption[]),
+    requiredRoleIds: managerFolderPayload(canManage, row?.requiredRoleIds ?? [], []),
+    hideFromUnauthorized: managerFolderPayload(
+      canManage,
+      row?.hideFromUnauthorized ?? false,
+      false,
+    ),
+    alwaysVisible: managerFolderPayload(canManage, row?.alwaysVisible ?? false, false),
+    alwaysAccessible: managerFolderPayload(
+      canManage,
+      row?.alwaysAccessible ?? false,
+      false,
+    ),
+  };
+}
+
 export type FolderGrant = {
   roleId: string;
   canView: boolean;

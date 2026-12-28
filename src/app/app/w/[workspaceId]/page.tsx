@@ -48,7 +48,11 @@ import {
   toFolderAccessRow,
   type FolderAccessRow,
 } from "@/lib/folder-access";
-import { canEditTask, managerFolderPayload } from "@/lib/folder-permissions";
+import {
+  canEditTask,
+  folderManagerClientFields,
+  managerFolderPayload,
+} from "@/lib/folder-permissions";
 import { cookies } from "next/headers";
 import {
   FOLDER_PREVIEW_COOKIE,
@@ -221,9 +225,8 @@ export default async function WorkspacePage({
   );
   const folderViewer =
     previewing && previewMembership ? previewMembership : membership;
-  const { privateTagWhere, privateTagsOwnerId } = await import(
-    "@/lib/folder-preview"
-  );
+  const { privateTagsOwnerId } = await import("@/lib/folder-preview");
+  const { loadPrivateTagsForViewer } = await import("@/lib/folder-access");
   const privateUserId = privateTagsOwnerId(membership.userId);
 
   const [folderRecordsAll, userRoleIds, adminRoleIds, workspaceRoles] = await Promise.all([
@@ -468,11 +471,7 @@ export default async function WorkspacePage({
           orderBy: { name: "asc" },
           select: { name: true },
         }),
-    prisma.tag.findMany({
-      where: privateTagWhere(workspaceId, membership.userId),
-      orderBy: { name: "asc" },
-      select: { name: true },
-    }),
+    loadPrivateTagsForViewer(workspaceId, membership.userId),
   ]);
 
   const publicTagOptions = publicTagsInScope.map((t) => t.name);
@@ -840,27 +839,7 @@ export default async function WorkspacePage({
       folderId,
       folderName,
       canManageRoles,
-      workspaceRoles: managerFolderPayload(canManageRoles, roleOptions, []),
-      requiredRoleIds: managerFolderPayload(
-        canManageRoles,
-        row?.requiredRoleIds ?? [],
-        [],
-      ),
-      hideFromUnauthorized: managerFolderPayload(
-        canManageRoles,
-        row?.hideFromUnauthorized ?? false,
-        false,
-      ),
-      alwaysVisible: managerFolderPayload(
-        canManageRoles,
-        row?.alwaysVisible ?? false,
-        false,
-      ),
-      alwaysAccessible: managerFolderPayload(
-        canManageRoles,
-        row?.alwaysAccessible ?? false,
-        false,
-      ),
+      ...folderManagerClientFields(canManageRoles, row, roleOptions),
       currentParentId: row?.parentId ?? null,
       moveOptions: buildNestedFolderOptions(moveableFolders, {
         excludeIds: exclude,

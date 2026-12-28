@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { notificationShowsTaskCopy } from "./notification-task-copy";
+import {
+  notificationNeedsTaskCopyCheck,
+  notificationShowsTaskCopy,
+} from "./notification-task-copy";
 
 describe("notification task copy", () => {
   it("hides title and body when folder access fails even if meta has a folder id", () => {
@@ -79,6 +82,36 @@ describe("notification task copy", () => {
         task: null,
         canSeeFolder: true,
         taskAlert: true,
+      }),
+      false,
+    );
+  });
+
+  it("checks task copy for task types even when taskAlert is omitted", () => {
+    assert.equal(
+      notificationNeedsTaskCopyCheck({ type: "TASK_ASSIGNED" }),
+      true,
+    );
+    assert.equal(
+      notificationNeedsTaskCopyCheck({
+        type: "TASK_UPDATED",
+        taskId: undefined,
+      }),
+      true,
+    );
+    assert.equal(
+      notificationNeedsTaskCopyCheck({ type: "DEADLINE_SOON", taskId: null }),
+      true,
+    );
+    assert.equal(
+      notificationNeedsTaskCopyCheck({ type: "FRIEND_REQUEST" }),
+      false,
+    );
+    assert.equal(
+      notificationShowsTaskCopy({
+        taskId: undefined,
+        task: null,
+        canSeeFolder: true,
       }),
       false,
     );

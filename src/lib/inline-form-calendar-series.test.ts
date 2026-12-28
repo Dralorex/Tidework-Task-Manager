@@ -7,7 +7,7 @@ import {
 import { dateOnlyKey, parseDateOnly } from "./calendar-date";
 import {
   expandEventOccurrences,
-  seriesDragApplies,
+  commitCalendarSeriesDrag,
   seriesStartAfterOccurrenceDrag,
 } from "./calendar-span";
 import { isNextRedirectError } from "./next-redirect";
@@ -217,17 +217,26 @@ describe("inline form redirect and recurring series", { skip: skipDb ? "Needs a 
     const before = await prisma.personalCalendarEvent.findUniqueOrThrow({
       where: { id: eventId },
     });
-    if (seriesDragApplies({ recurring: true, confirmed: false })) {
-      await moveCalendarItemAction("personal", eventId, seriesTo);
-    }
+    const cancelled = await commitCalendarSeriesDrag({
+      recurring: true,
+      confirm: () => false,
+      apply: () => moveCalendarItemAction("personal", eventId, seriesTo),
+    });
+    assert.equal(cancelled.applied, false);
     const afterCancel = await prisma.personalCalendarEvent.findUniqueOrThrow({
       where: { id: eventId },
     });
     assert.equal(dateOnlyKey(afterCancel.date), dateOnlyKey(before.date));
 
-    assert.equal(seriesDragApplies({ recurring: true, confirmed: true }), true);
-    const moved = await moveCalendarItemAction("personal", eventId, seriesTo);
-    assert.equal(moved.ok, true, moved.ok ? "" : moved.error);
+    const moved = await commitCalendarSeriesDrag({
+      recurring: true,
+      confirm: () => true,
+      apply: () => moveCalendarItemAction("personal", eventId, seriesTo),
+    });
+    assert.equal(moved.applied, true);
+    if (moved.applied) {
+      assert.equal(moved.value.ok, true, moved.value.ok ? "" : moved.value.error);
+    }
     const afterMove = await prisma.personalCalendarEvent.findUniqueOrThrow({
       where: { id: eventId },
     });
