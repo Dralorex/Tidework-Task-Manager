@@ -3538,6 +3538,31 @@ describe(
         });
       }
 
+      it("leaving and being removed do not lower bought seats", async () => {
+        const ws = await paidWorkspace({ plan: "TEAM", seats: 20, members: 2 });
+        const leaver = await invite(ws, `${ws.tag}-leave`);
+        await accept(leaver);
+        const removed = await invite(ws, `${ws.tag}-kick`);
+        await accept(removed);
+        const { leaveWorkspaceAction, kickMemberAction } = await import(
+          "../app/actions/workspaces"
+        );
+        sessionToken = leaver.session;
+        const left = await leaveWorkspaceAction(null, form({ workspaceId: ws.workspaceId }));
+        assert.equal(left.ok, true);
+        sessionToken = ws.ownerSession;
+        const kicked = await kickMemberAction(
+          null,
+          form({ workspaceId: ws.workspaceId, memberUserId: removed.person.id }),
+        );
+        assert.equal(kicked.ok, true);
+        assert.equal(
+          await prisma.membership.count({ where: { workspaceId: ws.workspaceId } }),
+          2,
+        );
+        await expectSeats(ws.workspaceId, 20, "after leave and remove");
+      });
+
       it("accept keeps the added seat, even after the member leaves and another invite is declined", async () => {
         const ws = await paidWorkspace({ plan: "TEAM", seats: 6, members: 6 });
         const added = await invite(ws, `${ws.tag}-inv1`);

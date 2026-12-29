@@ -104,6 +104,7 @@ describe("alwaysAccessible is a view floor for the creator too", { skip: skipDb 
         assigneeId: person.id,
         tags: { create: { tagId: tag.id } },
         checklistItems: { create: { label: "step" } },
+        activities: { create: { type: "note", message: "earlier", actorId: person.id } },
         comments: { create: { authorId: person.id, body: "mine" } },
         ...task,
       },
@@ -125,6 +126,7 @@ describe("alwaysAccessible is a view floor for the creator too", { skip: skipDb 
         include: {
           comments: true,
           checklistItems: true,
+          activities: true,
           tags: { orderBy: { tagId: "asc" } },
         },
       }),
@@ -195,6 +197,25 @@ describe("alwaysAccessible is a view floor for the creator too", { skip: skipDb 
       assert.deepEqual(got, []);
     });
   }
+
+  it("a creator with review and admin grants gets the writes that need them", async () => {
+    const needsMore = ["delete", "undo delete", "undo complete", "reopen completed", "review", "delete completed", "delete completed history"];
+    const refused: string[] = [];
+    for (const current of cases.filter((c) => needsMore.includes(c.name))) {
+      const target = await scene(holder, false, current.task ?? {});
+      await prisma.folderRole.updateMany({
+        where: { folderId: target.folderId, roleId },
+        data: { canReview: true, canAdmin: true },
+      });
+      const before = await snapshot(target);
+      session.token = holder.token;
+      const result = await outcome(() => current.run(target));
+      if ((await snapshot(target)) === before) {
+        refused.push(`${current.name}: ${JSON.stringify(result)}`);
+      }
+    }
+    assert.deepEqual(refused, []);
+  });
 
   it("a creator who holds a grant still gets the writes the grant allows", async () => {
     // These need review or folder-admin here, which a claim grant does not give.
