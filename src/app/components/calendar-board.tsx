@@ -32,7 +32,6 @@ import {
 } from "@/lib/calendar-span";
 import {
   createContext,
-  useActionState,
   useContext,
   useEffect,
   useMemo,
@@ -427,23 +426,56 @@ function QuickActionForm({
   danger?: boolean;
 }) {
   const router = useRouter();
-  const [state, formAction] = useActionState(
-    async (previous: ActionResult | null, formData: FormData) => {
-      const result = await action(previous, formData);
-      if (result.ok) router.refresh();
-      return result;
-    },
-    null,
-  );
+  const [state, setState] = useState<ActionResult | null>(null);
+  const [savedNote, setSavedNote] = useState<string | null>(null);
+  const [pending, startTransition] = useTransition();
+  const submitLock = useRef(false);
+  // Saved, but the page has not caught up: a second press only refreshes.
+  const saved = useRef(false);
+
+  function onSubmit(formEvent: React.FormEvent<HTMLFormElement>) {
+    formEvent.preventDefault();
+    if (submitLock.current) return;
+    submitLock.current = true;
+    const formData = new FormData(formEvent.currentTarget);
+    startTransition(async () => {
+      try {
+        if (!saved.current) {
+          let result: ActionResult;
+          try {
+            result = await action(null, formData);
+          } catch (error) {
+            if (isNextRedirectError(error)) throw error;
+            setState({ ok: false, error: "Something went wrong. Try again." });
+            return;
+          }
+          setState(result);
+          if (!result.ok) return;
+          saved.current = true;
+        }
+        try {
+          router.refresh();
+          saved.current = false;
+          setSavedNote(null);
+        } catch (refreshError) {
+          if (isNextRedirectError(refreshError)) throw refreshError;
+          setSavedNote("Saved. Reload if the page does not update.");
+        }
+      } finally {
+        submitLock.current = false;
+      }
+    });
+  }
 
   return (
-    <form action={formAction}>
+    <form onSubmit={onSubmit}>
       <input type="hidden" name="eventId" value={eventId} />
       {hidden !== undefined ? (
         <input type="hidden" name="hidden" value={String(hidden)} />
       ) : null}
       <button
         type="submit"
+        disabled={pending}
         className={
           danger
             ? "text-sm font-semibold text-[#9b2f22]"
@@ -454,6 +486,9 @@ function QuickActionForm({
       </button>
       {state && !state.ok ? (
         <p className="mt-1 text-xs text-[#9b2f22]">{state.error}</p>
+      ) : null}
+      {savedNote ? (
+        <p className="mt-1 text-xs text-[#0A3D45]/75">{savedNote}</p>
       ) : null}
     </form>
   );
@@ -519,37 +554,46 @@ function PersonalFilters({
   const [birthdayValue, setBirthdayValue] = useState(showBirthdays);
   const [error, setError] = useState<string | null>(null);
 
+  const [savedNote, setSavedNote] = useState<string | null>(null);
+
+  function saveFilter(action: EventAction, formData: FormData) {
+    setError(null);
+    setSavedNote(null);
+    startTransition(async () => {
+      let result: ActionResult;
+      try {
+        result = await action(null, formData);
+      } catch (error) {
+        if (isNextRedirectError(error)) throw error;
+        setError("Could not save that filter. Try again.");
+        return;
+      }
+      if (!result || !result.ok) {
+        setError(result?.error ?? "Could not save that filter. Try again.");
+        return;
+      }
+      try {
+        router.refresh();
+      } catch (refreshError) {
+        if (isNextRedirectError(refreshError)) throw refreshError;
+        setSavedNote("Saved. Reload if the page does not update.");
+      }
+    });
+  }
+
   function updateWorkspace(workspaceId: string, enabled: boolean) {
     setWorkspaceValues((current) => ({ ...current, [workspaceId]: enabled }));
-    setError(null);
     const formData = new FormData();
     formData.set("workspaceId", workspaceId);
     formData.set("enabled", String(enabled));
-    startTransition(() => {
-      void setCalendarWorkspaceFilterAction(null, formData).then((result) => {
-        if (!result || !result.ok) {
-          setError(result?.error ?? "Could not save that filter. Try again.");
-          return;
-        }
-        router.refresh();
-      });
-    });
+    saveFilter(setCalendarWorkspaceFilterAction, formData);
   }
 
   function updateBirthdays(show: boolean) {
     setBirthdayValue(show);
-    setError(null);
     const formData = new FormData();
     formData.set("show", String(show));
-    startTransition(() => {
-      void setShowBirthdaysAction(null, formData).then((result) => {
-        if (!result || !result.ok) {
-          setError(result?.error ?? "Could not save that filter. Try again.");
-          return;
-        }
-        router.refresh();
-      });
-    });
+    saveFilter(setShowBirthdaysAction, formData);
   }
 
   return (
@@ -591,6 +635,9 @@ function PersonalFilters({
           </label>
         </div>
         {error ? <p className="text-xs text-[#9b2f22]">{error}</p> : null}
+        {savedNote ? (
+          <p className="text-xs text-[#0A3D45]/75">{savedNote}</p>
+        ) : null}
       </div>
     </details>
   );

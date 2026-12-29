@@ -5,7 +5,12 @@ import { installDom } from "./dom";
 
 /** The request-scoped pieces of Next that actions and pages read. */
 export const session = { token: "" };
-export const router = { refreshes: 0, pushes: [] as string[], failRefresh: false };
+export const router = {
+  refreshes: 0,
+  pushes: [] as string[],
+  failRefresh: false,
+  redirectRefresh: false,
+};
 
 export function mockNext() {
   mock.module("server-only", { namedExports: {} });
@@ -44,6 +49,7 @@ export function mockNext() {
       useRouter: () => ({
         refresh: () => {
           if (router.failRefresh) throw new Error("refresh failed");
+          if (router.redirectRefresh) fail("NEXT_REDIRECT;replace;/login;307;")();
           router.refreshes += 1;
         },
         push: (url: string) => void router.pushes.push(url),

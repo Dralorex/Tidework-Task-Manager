@@ -337,6 +337,250 @@ describe("stale UI", { skip: skipDb }, async () => {
     }
   });
 
+  /** Catches what React would hand to Next's redirect boundary. */
+  async function catching(child: import("react").ReactElement) {
+    const { Component } = await import("react");
+    const caught: unknown[] = [];
+    class Boundary extends Component<{ children: import("react").ReactNode }, { failed: boolean }> {
+      state = { failed: false };
+      static getDerivedStateFromError() {
+        return { failed: true };
+      }
+      componentDidCatch(error: unknown) {
+        caught.push(error);
+      }
+      render() {
+        return this.state.failed ? "redirected" : this.props.children;
+      }
+    }
+    return { caught, tree: createElement(Boundary, null, child) };
+  }
+
+  const folderActions = async (folder: { id: string; name: string }, moveTo: string[] = []) => {
+    const { FolderActions } = await import("../app/components/folder-actions");
+    const rows = await prisma.folder.findMany({ where: { id: { in: moveTo } } });
+    return createElement(FolderActions, {
+      workspaceId,
+      folderId: folder.id,
+      folderName: folder.name,
+      workspaceRoles: [],
+      requiredRoleIds: [],
+      moveOptions: [
+        { id: null, label: "Top level" },
+        ...rows.map((row) => ({ id: row.id, label: row.name })),
+      ],
+    });
+  };
+
+  async function watchingAlerts(run: (alerts: string[]) => Promise<void>) {
+    const alerts: string[] = [];
+    const original = globalThis.alert;
+    globalThis.alert = (message: string) => void alerts.push(message);
+    try {
+      await run(alerts);
+    } finally {
+      router.failRefresh = false;
+      router.redirectRefresh = false;
+      globalThis.alert = original;
+    }
+  }
+
+  it("keeps the saved name after a failed refresh, through reopen, cancel and resubmit", async () => {
+    const folder = await prisma.folder.create({ data: { workspaceId, name: "Old name" } });
+    const view = await mount(await folderActions(folder));
+    const input = () => view.host.querySelector<HTMLInputElement>("form input")!;
+    const reopen = async () => {
+      await view.click("Folder options");
+      await view.click("Rename");
+    };
+    await watchingAlerts(async (alerts) => {
+      try {
+        session.token = owner.token;
+        router.failRefresh = true;
+        await reopen();
+        await view.type("form input", "New name");
+        await view.click("Save");
+        await view.until(() => alerts.length === 1);
+        await reopen();
+        assert.equal(input().value, "New name");
+        await view.type("form input", "Discarded");
+        await view.click("Cancel");
+        await reopen();
+        assert.equal(input().value, "New name");
+        await view.type("form input", "Newer name");
+        await view.click("Save");
+        await view.until(() => alerts.length === 2);
+        assert.deepEqual(alerts, Array(2).fill("Saved. Reload if the page does not update."));
+        const rows = await prisma.folder.findMany({ where: { id: folder.id } });
+        assert.deepEqual(rows.map((row) => row.name), ["Newer name"]);
+      } finally {
+        await view.unmount();
+      }
+    });
+  });
+
+  it("shows the saved destination after a failed refresh, and can move again", async () => {
+    const folder = await prisma.folder.create({ data: { workspaceId, name: "Mover" } });
+    const target = await prisma.folder.create({ data: { workspaceId, name: "Target" } });
+    const view = await mount(await folderActions(folder, [target.id]));
+    const select = () => document.body.querySelector<HTMLSelectElement>("select")!;
+    const choose = async (value: string) => {
+      const { act } = await import("react");
+      await act(async () => {
+        select().value = value;
+        select().dispatchEvent(new window.Event("change", { bubbles: true }));
+      });
+    };
+    const reopen = async () => {
+      await view.click("Folder options");
+      await view.click("Move…");
+    };
+    const parent = async () =>
+      (await prisma.folder.findUniqueOrThrow({ where: { id: folder.id } })).parentId;
+    await watchingAlerts(async (alerts) => {
+      try {
+        session.token = owner.token;
+        router.failRefresh = true;
+        await reopen();
+        await choose(target.id);
+        await view.click("Move");
+        await view.until(() => alerts.length === 1);
+        assert.equal(await parent(), target.id);
+        await reopen();
+        assert.equal(select().value, target.id, "not the stale destination");
+        await choose("");
+        await view.click("Move");
+        await view.until(() => alerts.length === 2);
+        assert.equal(await parent(), null);
+        assert.deepEqual(alerts, Array(2).fill("Saved. Reload if the page does not update."));
+      } finally {
+        await view.unmount();
+      }
+    });
+  });
+
+  it("leaves a redirect to Next instead of reporting a failed rename", async () => {
+    const folder = await prisma.folder.create({ data: { workspaceId, name: "Signed out" } });
+    const { caught, tree } = await catching(await folderActions(folder));
+    const view = await mount(tree);
+    await watchingAlerts(async (alerts) => {
+      try {
+        session.token = owner.token;
+        router.redirectRefresh = true;
+        await view.click("Folder options");
+        await view.click("Rename");
+        await view.type("form input", "Renamed");
+        await view.click("Save");
+        await view.until(() => caught.length > 0);
+        assert.match(String((caught[0] as { digest?: string }).digest), /^NEXT_REDIRECT/);
+        assert.equal(caught.length, 1);
+        assert.deepEqual(alerts, []);
+      } finally {
+        await view.unmount();
+      }
+    });
+  });
+
+  const calendar = async (events: unknown[], workspaces: unknown[] = []) => {
+    const { CalendarBoard } = await import("../app/components/calendar-board");
+    return createElement(CalendarBoard, {
+      events: [],
+      hiddenEvents: events as never,
+      initialScope: "personal",
+      initialView: "month",
+      selectedWorkspaceId: null,
+      showBirthdays: false,
+      workspaces: workspaces as never,
+      timeZone: "UTC",
+    });
+  };
+  const signals = (text: string) => text.split("Saved. Reload").length - 1;
+
+  it("keeps a calendar quick action usable after a failed refresh, writing once", async () => {
+    session.token = owner.token;
+    const row = await prisma.personalCalendarEvent.create({
+      data: {
+        userId: owner.id,
+        title: "Tucked away",
+        hidden: true,
+        date: new Date("2027-03-02T12:00:00Z"),
+      },
+    });
+    const view = await mount(
+      await calendar([
+        {
+          id: row.id,
+          recordId: row.id,
+          kind: "personal",
+          title: row.title,
+          description: "",
+          date: "2027-03-02",
+          allDay: true,
+          startAt: null,
+          endAt: null,
+          sourceLabel: "Personal",
+        },
+      ]),
+    );
+    const read = () => prisma.personalCalendarEvent.findUniqueOrThrow({ where: { id: row.id } });
+    const idle = () => !(view.button("Unhide") as HTMLButtonElement).disabled;
+    try {
+      router.failRefresh = true;
+      await view.click("Unhide");
+      await view.until(async () => signals(view.text()) === 1 && idle());
+      const written = await read();
+      assert.equal(written.hidden, false);
+      await view.click("Unhide");
+      await view.until(idle);
+      assert.equal(signals(view.text()), 1);
+      assert.equal((await read()).updatedAt.getTime(), written.updatedAt.getTime());
+      router.failRefresh = false;
+      await view.click("Unhide");
+      await view.until(async () => signals(view.text()) === 0 && idle());
+      assert.doesNotMatch(view.text(), /Something went wrong|Event not found/);
+    } finally {
+      router.failRefresh = false;
+      await prisma.personalCalendarEvent.deleteMany({ where: { id: row.id } });
+      await view.unmount();
+    }
+  });
+
+  it("keeps the calendar filters usable after a failed refresh", async () => {
+    session.token = owner.token;
+    const view = await mount(
+      await calendar([], [{ id: workspaceId, name: "Filtered", filterEnabled: true }]),
+    );
+    const boxes = () =>
+      [...view.host.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')];
+    const toggle = async (index: number) => {
+      const { act } = await import("react");
+      await act(async () => boxes()[index]!.click());
+    };
+    const filter = () =>
+      prisma.calendarWorkspaceFilter.findUnique({
+        where: { userId_workspaceId: { userId: owner.id, workspaceId } },
+      });
+    const birthdays = async () =>
+      (await prisma.user.findUniqueOrThrow({ where: { id: owner.id } })).showBirthdaysOnCalendar;
+    try {
+      router.failRefresh = true;
+      for (const [index, check] of [
+        [0, async () => (await filter())?.enabled === false],
+        [1, async () => (await birthdays()) === true],
+        [0, async () => (await filter())?.enabled === true],
+      ] as const) {
+        await toggle(index);
+        await view.until(async () => (await check()) && signals(view.text()) === 1 && !boxes()[index]!.disabled);
+      }
+      assert.doesNotMatch(view.text(), /Could not save|Something went wrong/);
+      assert.equal(await prisma.calendarWorkspaceFilter.count({ where: { userId: owner.id } }), 1);
+    } finally {
+      router.failRefresh = false;
+      await prisma.calendarWorkspaceFilter.deleteMany({ where: { userId: owner.id } });
+      await view.unmount();
+    }
+  });
+
   it("keeps the calendar event form usable after a failed refresh", async () => {
     const { CalendarBoard } = await import("../app/components/calendar-board");
     session.token = owner.token;
