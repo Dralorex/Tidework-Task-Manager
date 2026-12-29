@@ -20,16 +20,12 @@ import { RoleActivityNotices } from "@/app/components/role-activity-notices";
 import { WeeklyDigestPanel } from "@/app/components/weekly-digest-panel";
 import { requireUser } from "@/lib/auth";
 import { prisma } from "@/lib/db";
-import {
-  getRoleActivityUnread,
-  loadMembershipFolderAccess,
-} from "@/lib/folder-access";
+import { getRoleActivityUnread } from "@/lib/folder-access";
 import {
   HIDDEN_TASK_NOTIFICATION_BODY,
   HIDDEN_TASK_NOTIFICATION_TITLE,
-  notificationNeedsTaskCopyCheck,
-  notificationShowsTaskCopy,
 } from "@/lib/notification-task-copy";
+import { taskCopyVisibility } from "@/lib/notification-visibility";
 import { resolveUserTimeZone } from "@/lib/user-timezone";
 import { buildWeeklyDigest } from "@/lib/weekly-digest";
 
@@ -123,79 +119,11 @@ export default async function NotificationsPage() {
     orderBy: { createdAt: "desc" },
     take: 50,
   });
-  const notificationMetas = notificationRows.map((notification) =>
-    parseMeta(notification.meta),
+  const { showTaskCopyByNotification, taskById } = await taskCopyVisibility(
+    user.id,
+    notificationRows,
   );
-  const taskIds = [
-    ...new Set(
-      notificationMetas
-        .map((meta) => meta.taskId)
-        .filter((id): id is string => Boolean(id)),
-    ),
-  ];
-  const tasksForAlerts =
-    taskIds.length === 0
-      ? []
-      : await prisma.task.findMany({
-          where: { id: { in: taskIds } },
-          select: {
-            id: true,
-            workspaceId: true,
-            folderId: true,
-            deletedAt: true,
-          },
-        });
-  const taskById = new Map(tasksForAlerts.map((task) => [task.id, task]));
-  const workspaceIdsForAlerts = [
-    ...new Set(tasksForAlerts.map((task) => task.workspaceId)),
-  ];
-  const membershipsForAlerts =
-    workspaceIdsForAlerts.length === 0
-      ? []
-      : await prisma.membership.findMany({
-          where: {
-            userId: user.id,
-            workspaceId: { in: workspaceIdsForAlerts },
-          },
-          select: { id: true, workspaceId: true, role: true },
-        });
-  const accessibleByWorkspace = new Map<string, Set<string>>();
-  await Promise.all(
-    membershipsForAlerts.map(async (membership) => {
-      const access = await loadMembershipFolderAccess({
-        workspaceId: membership.workspaceId,
-        membershipId: membership.id,
-        membershipRole: membership.role,
-      });
-      accessibleByWorkspace.set(
-        membership.workspaceId,
-        access.accessibleFolderIds,
-      );
-    }),
-  );
-  const showTaskCopyByNotification = new Map<string, boolean>();
-  const notifications: typeof notificationRows = [];
-  for (const [index, notification] of notificationRows.entries()) {
-    const meta = notificationMetas[index] ?? {};
-    const task = meta.taskId ? (taskById.get(meta.taskId) ?? null) : null;
-    const canSeeFolder = Boolean(
-      task &&
-        accessibleByWorkspace.get(task.workspaceId)?.has(task.folderId),
-    );
-    const showCopy = notificationNeedsTaskCopyCheck({
-      type: notification.type,
-      taskId: meta.taskId,
-      carriesTaskCopy: Object.prototype.hasOwnProperty.call(meta, "taskId"),
-    })
-      ? notificationShowsTaskCopy({
-          taskId: meta.taskId,
-          task,
-          canSeeFolder,
-        })
-      : true;
-    showTaskCopyByNotification.set(notification.id, showCopy);
-    notifications.push(notification);
-  }
+  const notifications = notificationRows;
 
   const hasUnread = notifications.some((n) => !n.read);
 

@@ -290,4 +290,65 @@ describe("hidden and missing ids answer identically", { skip: skipDb }, async ()
       }
     });
   }
+
+  const alerts = [
+    ["TASK_ASSIGNED", "with its task id"],
+    ["TASK_APPROVED", "with its task id"],
+    ["DEADLINE_SOON", "with its task id"],
+    ["TASK_REOPENED", "legacy, no task id"],
+    ["TASK_MENTION", "legacy, no meta"],
+    ["WEEKLY_DIGEST", "carrying a task id under another type"],
+  ] as const;
+
+  async function alert(userId: string, type: string, shape: string, taskId: string) {
+    await prisma.notification.create({
+      data: {
+        userId,
+        type: type as "TASK_ASSIGNED",
+        title: "secret title",
+        body: "secret body",
+        meta:
+          shape === "legacy, no meta"
+            ? null
+            : JSON.stringify(
+                shape === "legacy, no task id" ? { workspaceId } : { workspaceId, taskId },
+              ),
+      },
+    });
+  }
+
+  it("the dashboard answers hidden like missing", async () => {
+    const { default: Dashboard } = await import("../app/app/page");
+    const real = await hidden();
+    for (const [who, user] of outsiders) {
+      session.token = user.token;
+      for (const [type, shape] of alerts) {
+        const load = async (taskId: string) => {
+          await prisma.notification.deleteMany({ where: { userId: user.id } });
+          await alert(user.id, type, shape, taskId);
+          const text = pageText(await Dashboard());
+          assert.match(text, /Task update/, `${who} ${type}`);
+          // Row ids and timestamps differ between loads; nothing else may.
+          return text
+            .replaceAll(/c[a-z0-9]{24}/g, "<id>")
+            .replaceAll(/\d{4}-\d\d-\d\dT[\d:.]+Z/g, "<time>");
+        };
+        const forHidden = await load(real.taskId);
+        assert.doesNotMatch(forHidden, /secret/i, `${who} ${type} ${shape}`);
+        assert.equal(forHidden, await load(MISSING), `${who} ${type} ${shape}`);
+      }
+      await prisma.notification.deleteMany({ where: { userId: user.id } });
+    }
+  });
+
+  it("the dashboard does show the copy to someone who can see the folder", async () => {
+    const { default: Dashboard } = await import("../app/app/page");
+    const real = await hidden();
+    session.token = owner.token;
+    await alert(owner.id, "TASK_ASSIGNED", "with its task id", real.taskId);
+    const text = pageText(await Dashboard());
+    assert.match(text, /secret title/);
+    assert.match(text, /secret body/);
+    await prisma.notification.deleteMany({ where: { userId: owner.id } });
+  });
 });
