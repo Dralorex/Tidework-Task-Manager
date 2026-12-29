@@ -1432,7 +1432,11 @@ export async function enqueueSeatSyncRetry(workspaceId: string, error: unknown) 
 }
 
 export async function retryPendingSeatSyncs() {
-  const rows = await prisma.seatSyncOutbox.findMany({ take: 50 });
+  // Least recently tried first, so failing rows cannot starve the rest.
+  const rows = await prisma.seatSyncOutbox.findMany({
+    orderBy: { updatedAt: "asc" },
+    take: 50,
+  });
   let processed = 0;
   for (const row of rows) {
     try {

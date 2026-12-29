@@ -643,7 +643,8 @@ export async function declineInviteAction(
 
   const declined = await prisma.invite.updateMany({
     where: { id: invite.id, status: "PENDING" },
-    data: { status: "DECLINED" },
+    // The release intent lands with the decline, so a later failure is retried.
+    data: { status: "DECLINED", seatReleasePendingAt: new Date() },
   });
   if (declined.count !== 1) {
     return { ok: false, error: "Invite is invalid or expired." };

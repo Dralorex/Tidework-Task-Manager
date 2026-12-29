@@ -23,7 +23,17 @@ export async function releaseInviteSeat(inviteId: string, workspaceId: string) {
     where: { workspaceId: billingWorkspaceId },
     select: { id: true },
   });
-  if (!exists) return;
+  const settle = (client: Pick<typeof prisma, "invite">) =>
+    client.invite.updateMany({
+      where: { id: inviteId },
+      data: { seatReleasePendingAt: null },
+    });
+  if (!exists) {
+    await settle(prisma);
+    return;
+  }
+  // The queued Stripe sync this release wrote, if it lowered anything.
+  let queued: { id: string; updatedAt: Date } | null = null;
   await withBillingSeatSerialization(billingWorkspaceId, async () => {
     await fenceCurrentSeatOp(billingWorkspaceId);
     const fence = currentSeatOp()?.fence;
@@ -32,14 +42,17 @@ export async function releaseInviteSeat(inviteId: string, workspaceId: string) {
       await tx.$executeRaw`SELECT id FROM "WorkspaceBilling" WHERE "workspaceId" = ${billingWorkspaceId} FOR UPDATE`;
       const billing = await tx.workspaceBilling.findUniqueOrThrow({
         where: { workspaceId: billingWorkspaceId },
-        select: { seatQuantity: true },
+        select: { seatQuantity: true, stripeSubscriptionId: true, compAllPlans: true },
       });
       const outstanding = await tx.seatBump.aggregate({
         where: { workspaceId: billingWorkspaceId, compensatedAt: null },
         _sum: { amount: true },
       });
       const above = outstanding._sum.amount ?? 0;
-      if (above === 0) return;
+      if (above === 0) {
+        await settle(tx);
+        return;
+      }
       const entitlements = await getWorkspaceEntitlements(workspaceId, tx);
       const occupied =
         entitlements.memberCount + (await countOrgPendingInvites(workspaceId, tx));
@@ -58,12 +71,21 @@ export async function releaseInviteSeat(inviteId: string, workspaceId: string) {
           above - (billing.seatQuantity - next),
           tx,
         );
+        if (billing.stripeSubscriptionId && !billing.compAllPlans) {
+          // Written with the shrink: Stripe catches up even if nothing below runs.
+          queued = await tx.seatSyncOutbox.upsert({
+            where: { workspaceId: billingWorkspaceId },
+            create: { workspaceId: billingWorkspaceId },
+            update: { attempts: 0, lastError: null },
+          });
+        }
       }
       // What another reservation still needs is no longer this invite's.
       await tx.seatBump.updateMany({
         where: { inviteId, compensatedAt: null },
         data: { inviteId: null },
       });
+      await settle(tx);
     });
   });
   const billing = await prisma.workspaceBilling.findUnique({
@@ -74,9 +96,16 @@ export async function releaseInviteSeat(inviteId: string, workspaceId: string) {
     try {
       await reconcileSubscriptionSeatsToDb(billingWorkspaceId);
     } catch (error) {
-      await enqueueSeatSyncRetry(billingWorkspaceId, error);
+      await enqueueSeatSyncRetry(billingWorkspaceId, error).catch(() => {});
       throw error;
     }
+  }
+  const sent = queued as { id: string; updatedAt: Date } | null;
+  if (sent) {
+    // A newer change re-stamps the row, and then it stays queued.
+    await prisma.seatSyncOutbox.deleteMany({
+      where: { id: sent.id, updatedAt: sent.updatedAt },
+    });
   }
 }
 
@@ -93,7 +122,9 @@ export async function expirePendingInvites() {
     where: {
       OR: [
         { status: "PENDING", expiresAt: { lte: new Date() } },
-        // A release that failed leaves its bump on the invite. Try it again.
+        // A release that never finished, whether or not the invite holds a bump.
+        { status: { in: ["EXPIRED", "DECLINED"] }, seatReleasePendingAt: { not: null } },
+        // Rows from before that marker: the bump is still on the invite.
         { status: { in: ["EXPIRED", "DECLINED"] }, id: { in: failedReleaseIds } },
       ],
     },
@@ -102,6 +133,12 @@ export async function expirePendingInvites() {
   let released = 0;
   for (const invite of expired) {
     try {
+      if (invite.status === "PENDING") {
+        await prisma.invite.updateMany({
+          where: { id: invite.id, status: "PENDING" },
+          data: { seatReleasePendingAt: new Date() },
+        });
+      }
       try {
         await releaseInviteSeat(invite.id, invite.workspaceId);
       } catch (firstError) {

@@ -3666,6 +3666,134 @@ describe(
         await expectSeats(ws.workspaceId, 6, "nobody needs it");
       });
 
+      const queuedFor = (workspaceId: string) =>
+        prisma.seatSyncOutbox.count({ where: { workspaceId } });
+      const pendingRelease = (id: string) =>
+        prisma.invite
+          .findUniqueOrThrow({ where: { id } })
+          .then((row) => row.seatReleasePendingAt !== null);
+
+      /** One cron pass, then another that must not move anything. */
+      async function convergeOnce(workspaceId: string, seats: number) {
+        const { expirePendingInvites } = await import("./invite-expiry");
+        await expirePendingInvites();
+        await retryPendingSeatSyncs();
+        await expectSeats(workspaceId, seats, "converged");
+        assert.equal(await queuedFor(workspaceId), 0, "nothing left queued");
+        const changes = stripeState.itemChanges.length;
+        await expirePendingInvites();
+        await retryPendingSeatSyncs();
+        await expectSeats(workspaceId, seats, "second pass");
+        assert.equal(stripeState.itemChanges.length, changes, "no second Stripe change");
+      }
+
+      async function withMethod<T>(
+        target: object,
+        name: string,
+        replacement: (original: (args: unknown) => Promise<unknown>) => (args: unknown) => unknown,
+        run: () => Promise<T>,
+      ) {
+        const holder = target as Record<string, (args: unknown) => Promise<unknown>>;
+        const original = holder[name]!;
+        holder[name] = replacement(original.bind(target)) as typeof original;
+        try {
+          return await run();
+        } finally {
+          holder[name] = original;
+        }
+      }
+
+      for (const how of ["decline", "expiry"] as const) {
+        it(`retries the second ${how} for one person after its bump was detached`, async () => {
+          const ws = await paidWorkspace({ plan: "TEAM", seats: 6, members: 6 });
+          const byName = await invite(ws, `${ws.tag}-person`);
+          const row = await prisma.invite.create({
+            data: {
+              workspaceId: ws.workspaceId,
+              token: `${stamp}-${ws.tag}-mail`,
+              targetEmail: byName.person.email,
+              role: "MEMBER",
+              invitedById: byName.invitedById,
+              expiresAt: new Date(Date.now() + day),
+            },
+          });
+          const byEmail = { ...byName, ...row };
+          await decline(byName);
+          await expectSeats(ws.workspaceId, 7, "the sibling still needs it");
+          assert.equal(await prisma.seatBump.count({ where: { inviteId: byEmail.id } }), 0);
+          // Expiry tries twice in one run, so both have to fail.
+          const attempts = how === "expiry" ? 2 : 1;
+          let failed = 0;
+          await withMethod(
+            prisma,
+            "$transaction",
+            (original) => (args) => {
+              if (failed < attempts && typeof args === "function" && String(args).includes("seatBump")) {
+                failed += 1;
+                return Promise.reject(new Error("database went away"));
+              }
+              return original(args);
+            },
+            async () => {
+              if (how === "decline") await decline(byEmail);
+              else await expire(byEmail);
+            },
+          );
+          assert.equal(failed, attempts);
+          assert.equal(await pendingRelease(byEmail.id), true);
+          await expectSeats(ws.workspaceId, 7, "release failed");
+          await convergeOnce(ws.workspaceId, 6);
+          assert.equal(await pendingRelease(byEmail.id), false);
+        });
+      }
+
+      it("converges when the re-read after the shrink fails", async () => {
+        const ws = await paidWorkspace({ plan: "TEAM", seats: 6, members: 6 });
+        const sent = await invite(ws, `${ws.tag}-inv1`);
+        let failed = false;
+        await withMethod(
+          prisma.workspaceBilling,
+          "findUnique",
+          (original) => (args) => {
+            const select = (args as { select?: object }).select;
+            if (!failed && select && Object.keys(select).join() === "stripeSubscriptionId,compAllPlans") {
+              failed = true;
+              return Promise.reject(new Error("database went away"));
+            }
+            return original(args);
+          },
+          () => decline(sent),
+        );
+        assert.equal(failed, true);
+        assert.equal(stripeSeats(ws.sub), 7, "Stripe not told yet");
+        assert.equal(await queuedFor(ws.workspaceId), 1);
+        await convergeOnce(ws.workspaceId, 6);
+      });
+
+      it("converges when Stripe fails and the retry cannot be queued again", async () => {
+        const ws = await paidWorkspace({ plan: "TEAM", seats: 6, members: 6 });
+        const sent = await invite(ws, `${ws.tag}-inv1`);
+        let failed = false;
+        stripeWritesDown = true;
+        try {
+          await withMethod(
+            prisma.seatSyncOutbox,
+            "upsert",
+            () => () => {
+              failed = true;
+              return Promise.reject(new Error("database went away"));
+            },
+            () => decline(sent),
+          );
+        } finally {
+          stripeWritesDown = false;
+        }
+        assert.equal(failed, true);
+        assert.equal(stripeSeats(ws.sub), 7);
+        assert.equal(await queuedFor(ws.workspaceId), 1);
+        await convergeOnce(ws.workspaceId, 6);
+      });
+
       it("keeps the org's bought seats when a child workspace invite ends", async () => {
         const master = await paidWorkspace({ plan: "BUSINESS", seats: 20, members: 2 });
         const { ownerId } = await prisma.workspace.findUniqueOrThrow({

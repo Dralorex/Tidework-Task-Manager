@@ -397,6 +397,8 @@ model Invite {
   token           String       @unique
   createdAt       DateTime     @default(now())
   expiresAt       DateTime
+  /// Set while a declined or expired invite still has a seat release to finish.
+  seatReleasePendingAt DateTime?
 
   workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
   invitedBy User      @relation("InvitesSent", fields: [invitedById], references: [id])
