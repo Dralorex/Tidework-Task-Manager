@@ -30,13 +30,12 @@ Next.js (App Router) · Prisma · Neon Postgres · bcrypt sessions · Tailwind C
 cp .env.example .env
 npm install
 npx prisma migrate deploy
-npm run db:seed
 npm run dev
 ```
 
 Open [http://localhost:3000](http://localhost:3000).
 
-Demo login after seeding: **`rowgon_demo` / `password123`**
+There is no demo account. Create one from the sign-up page.
 
 ## Deploy to Vercel
 
@@ -51,7 +50,7 @@ Demo login after seeding: **`rowgon_demo` / `password123`**
    - `APP_URL` — `https://rowgon.com`
    - `EMAIL_FROM` — e.g. `Rowgon <noreply@rowgon.com>` (after verifying the domain in Resend)
 5. Point the Vercel project’s production domain to **rowgon.com** (and `www` if you use it).
-6. Redeploy. The build runs `prisma migrate deploy`, seeds the demo user, then `next build`.
+6. Redeploy. The build runs `prisma migrate deploy`, then `next build`.
 
 If the build says the connection URL is empty, the env vars were not applied to that environment — open the failed deployment → **Environment**, confirm `rowgon_storage_DATABASE_URL` is present, then **Redeploy**. Older `ROWGON_DATABASE_URL*` / `TheHollowCrown_DATABASE_URL*` names are still accepted as fallbacks.
 
@@ -61,8 +60,7 @@ If the build says the connection URL is empty, the env vars were not applied to 
 |---------|-------------|
 | `npm run dev` | Dev server |
 | `npm run build` | Production build (no migrate) |
-| `npm run vercel-build` | Migrate, seed, and build (used on Vercel) |
-| `npm run db:seed` | Seed demo user + sample workspace |
+| `npm run vercel-build` | Migrate and build (used on Vercel) |
 | `npm run prune:previews` | Delete oldest Vercel Preview deploys (keep 5) |
 | `npx prisma migrate deploy` | Apply migrations |
 | `npx prisma studio` | Browse data |
