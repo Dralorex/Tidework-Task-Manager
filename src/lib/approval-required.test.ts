@@ -201,6 +201,26 @@ describe("workspace approval rules", () => {
         assert.equal(member.mustSendApproval, true);
       });
 
+      it("refuses to overwrite an approval setting that changed since the form loaded", async () => {
+        sessionToken = ownerToken;
+        const membership = await prisma.membership.findUniqueOrThrow({
+          where: { workspaceId_userId: { workspaceId, userId: memberId } },
+        });
+        // The form was drawn with the opposite of what is stored now.
+        const stale = form({ workspaceId }, [], [memberId], [membership.id]);
+        stale.append(
+          "expectedMustSendApproval",
+          membership.mustSendApproval ? "0" : "1",
+        );
+        const result = await updateApprovalRequiredAction(null, stale);
+        assert.equal(result.ok, false);
+        if (!result.ok) assert.match(result.error, /out of date/);
+        const stored = await prisma.membership.findUniqueOrThrow({
+          where: { id: membership.id },
+        });
+        assert.equal(stored.mustSendApproval, membership.mustSendApproval);
+      });
+
       it("surfaces a same-member approval conflict instead of saving stale memberships", async () => {
         sessionToken = ownerToken;
         const memberMembership = await prisma.membership.findUniqueOrThrow({

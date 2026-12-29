@@ -2547,6 +2547,93 @@ describe(
       await prisma.workspace.delete({ where: { id: workspace.id } });
     });
 
+    it("stops a billing write that another writer has overtaken", async () => {
+      const { fenceCurrentSeatOp } = await import("./billing-sync");
+      await withBillingSeatSerialization(reconcileWorkspaceId, async () => {
+        await fenceCurrentSeatOp(reconcileWorkspaceId);
+        await prisma.workspaceBilling.update({
+          where: { workspaceId: reconcileWorkspaceId },
+          data: { seatSyncFence: { increment: 1 } },
+        });
+        await assert.rejects(
+          () => fenceCurrentSeatOp(reconcileWorkspaceId),
+          /overtaken/,
+        );
+      });
+    });
+
+    it("expiry lowers seats to the people left even when no seat bump was recorded", async () => {
+      const cap = await prisma.workspace.findUniqueOrThrow({
+        where: { id: capWorkspaceId },
+      });
+      const workspace = await prisma.workspace.create({
+        data: { name: `${stamp}-no-bump`, ownerId: cap.ownerId },
+      });
+      await prisma.membership.create({
+        data: { workspaceId: workspace.id, userId: cap.ownerId, role: "OWNER" },
+      });
+      await prisma.workspaceBilling.create({
+        data: {
+          workspaceId: workspace.id,
+          plan: "FREE",
+          status: "ACTIVE",
+          interval: "MONTHLY",
+          seatQuantity: 4,
+        },
+      });
+      await prisma.invite.create({
+        data: {
+          workspaceId: workspace.id,
+          token: `${stamp}-no-bump`,
+          targetUsername: `${stamp}-nobody`,
+          role: "MEMBER",
+          invitedById: cap.ownerId,
+          expiresAt: new Date(Date.now() - 1000),
+        },
+      });
+      const { expirePendingInvites } = await import("./invite-expiry");
+      await expirePendingInvites();
+      const billing = await prisma.workspaceBilling.findUniqueOrThrow({
+        where: { workspaceId: workspace.id },
+      });
+      assert.equal(billing.seatQuantity, 1);
+      await prisma.workspace.delete({ where: { id: workspace.id } });
+    });
+
+    it("counts one person invited by name and by email once", async () => {
+      const cap = await prisma.workspace.findUniqueOrThrow({
+        where: { id: capWorkspaceId },
+      });
+      const workspace = await prisma.workspace.create({
+        data: { name: `${stamp}-one-person`, ownerId: cap.ownerId },
+      });
+      const person = await prisma.user.create({
+        data: {
+          username: `${stamp}-twice`,
+          email: `${stamp}-twice@example.com`,
+          passwordHash: "test-hash",
+        },
+      });
+      for (const [index, target] of [
+        { targetUsername: person.username },
+        { targetEmail: person.email },
+      ].entries()) {
+        await prisma.invite.create({
+          data: {
+            workspaceId: workspace.id,
+            token: `${stamp}-twice-${index}`,
+            role: "MEMBER",
+            invitedById: cap.ownerId,
+            expiresAt: new Date(Date.now() + 60_000),
+            ...target,
+          },
+        });
+      }
+      const { countOrgPendingInvites } = await import("./entitlements");
+      assert.equal(await countOrgPendingInvites(workspace.id), 1);
+      await prisma.workspace.delete({ where: { id: workspace.id } });
+    });
+
     it("accept and expiry keep DB and Stripe seats exact below 5", async () => {
       sessionToken = ownerToken;
       const owner = await prisma.workspace.findUniqueOrThrow({
@@ -3261,7 +3348,8 @@ describe(
       stripeMock.subscriptionItems.update = (async (...args: unknown[]) => {
         await prisma.workspaceBilling.update({
           where: { workspaceId: workspace.id },
-          data: { taxUse: "business" },
+          // Another writer restores the old tax choice and turns auto-close on.
+          data: { taxUse: "business", autoCloseEmptySeats: true },
         });
         throw new Error("forced Stripe failure after concurrent tax write");
       }) as typeof originalUpdate;
@@ -3288,6 +3376,7 @@ describe(
         where: { workspaceId: workspace.id },
       });
       assert.equal(billing.taxUse, "business");
+      assert.equal(billing.autoCloseEmptySeats, true);
       await prisma.workspace.delete({ where: { id: workspace.id } });
     });
   },

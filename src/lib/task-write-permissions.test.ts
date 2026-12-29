@@ -2380,6 +2380,51 @@ describe("task create/edit permission matrix", { skip: skipDb ? "Needs a local o
     });
   });
 
+  it("completed-delete undo is denied once the task is out of the actor's reach", async () => {
+    const { deleteCompletedTasksAction, undoBatchAction } = await import(
+      "../app/actions/plan-remainder"
+    );
+    const done = await prisma.task.create({
+      data: {
+        workspaceId,
+        folderId: openFolderId,
+        name: `${stamp}-undo-reach`,
+        createdById: editorClaim.userId,
+        status: "DONE",
+        completedAt: new Date(),
+      },
+    });
+    asActor(editorClaim);
+    const deleted = await deleteCompletedTasksAction(
+      null,
+      form({ workspaceId, folderId: openFolderId }),
+    );
+    assert.equal(deleted.ok, true, deleted.ok ? "" : deleted.error);
+    const batch = await prisma.undoBatch.findFirstOrThrow({
+      where: { workspaceId, actorId: editorClaim.userId, kind: "completed_tasks" },
+      orderBy: { createdAt: "desc" },
+    });
+    const role = await prisma.workspaceRole.create({
+      data: { workspaceId, name: `${stamp}-nobody` },
+    });
+    const locked = await prisma.folder.create({
+      data: {
+        workspaceId,
+        name: `${stamp}-out-of-reach`,
+        hideFromUnauthorized: true,
+        requiredRoles: { create: { roleId: role.id, canView: true } },
+      },
+    });
+    await prisma.task.update({
+      where: { id: done.id },
+      data: { folderId: locked.id, createdById: owner.userId },
+    });
+    const undone = await undoBatchAction(null, form({ undoId: batch.id }));
+    assert.equal(undone.ok, false);
+    const stored = await prisma.task.findUniqueOrThrow({ where: { id: done.id } });
+    assert.ok(stored.deletedAt);
+  });
+
   it("comment edit/delete, undoBatch, and completed-batch stay indistinguishable", async () => {
     asActor(owner);
     const comment = await prisma.taskComment.create({

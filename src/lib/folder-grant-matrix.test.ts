@@ -888,6 +888,104 @@ describe("roles matrix open-folder grants", { skip: skipDb ? "Needs a local or t
     assert.equal(stored.requiredRoles[0]?.canClaim, true);
   });
 
+  it("accepts a confirm token only once", async () => {
+    const { consumeFolderGrantConfirm } = await import("./folder-grant-confirm");
+    const token = `${Date.now() + 60_000}.0.${stamp}.once`;
+    assert.equal(await consumeFolderGrantConfirm(token), true);
+    assert.equal(await consumeFolderGrantConfirm(token), false);
+  });
+
+  it("refuses a stale save that needs no confirmation", async () => {
+    sessionToken = ownerToken;
+    const folder = await prisma.folder.create({
+      data: {
+        workspaceId,
+        name: `${stamp}-stale-add`,
+        hideFromUnauthorized: true,
+        requiredRoles: { create: { roleId: roleA, canView: true, canClaim: false } },
+      },
+    });
+    const expectedUpdatedAt = folder.updatedAt.toISOString();
+    await prisma.folder.update({
+      where: { id: folder.id },
+      data: { updatedAt: new Date(folder.updatedAt.getTime() + 1000) },
+    });
+    // Only adds a permission, so nothing but the stamp can refuse it.
+    const result = await setFolderRolePermissionsAction(
+      null,
+      form({
+        workspaceId,
+        folderId: folder.id,
+        roleId: roleA,
+        canView: "1",
+        canClaim: "1",
+        canReview: "0",
+        canAdmin: "0",
+        expectedUpdatedAt,
+      }),
+    );
+    assert.equal(result.ok, false);
+    if (!result.ok) assert.match(result.error, /This folder changed/);
+    const stored = await folderState(folder.id);
+    assert.equal(stored.requiredRoles[0]?.canClaim, false);
+  });
+
+  it("keeps the old grants when a later write in the same save fails", async () => {
+    sessionToken = ownerToken;
+    const folder = await prisma.folder.create({
+      data: {
+        workspaceId,
+        name: `${stamp}-mid-write`,
+        hideFromUnauthorized: true,
+        requiredRoles: { create: { roleId: roleA, canView: true, canClaim: false } },
+      },
+    });
+    const original = prisma.$transaction.bind(prisma);
+    let reached = false;
+    // Real transaction; only the folder update after the grant rows fails.
+    prisma.$transaction = ((run: (tx: object) => Promise<unknown>) =>
+      original((tx) =>
+        run(
+          new Proxy(tx, {
+            get(target, key) {
+              if (key !== "folder") return Reflect.get(target, key);
+              return new Proxy(target.folder, {
+                get(model, method) {
+                  if (method !== "update") return Reflect.get(model, method);
+                  return async () => {
+                    reached = true;
+                    throw new Error("forced mid-write failure");
+                  };
+                },
+              });
+            },
+          }),
+        ),
+      )) as typeof prisma.$transaction;
+    try {
+      const result = await setFolderRolePermissionsAction(
+        null,
+        form({
+          workspaceId,
+          folderId: folder.id,
+          roleId: roleA,
+          canView: "1",
+          canClaim: "1",
+          canReview: "0",
+          canAdmin: "0",
+          expectedUpdatedAt: folder.updatedAt.toISOString(),
+        }),
+      );
+      assert.equal(result.ok, false);
+    } finally {
+      prisma.$transaction = original;
+    }
+    assert.equal(reached, true);
+    const stored = await folderState(folder.id);
+    assert.equal(stored.requiredRoles.length, 1);
+    assert.equal(stored.requiredRoles[0]?.canClaim, false);
+  });
+
   it("rejects a forged or replayed confirm token", async () => {
     sessionToken = ownerToken;
     const folder = await prisma.folder.create({
