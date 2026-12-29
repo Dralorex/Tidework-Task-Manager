@@ -111,7 +111,7 @@ function resetStripe() {
 
 const stripeMock = {
   customers: {
-    create: async () => ({ id: "cus_new" }),
+    create: async () => ({ id: `cus_${randomSessionToken()}` }),
     retrieve: async (id: string) => ({ id }),
   },
   checkout: {
@@ -3869,6 +3869,19 @@ describe(
           0,
         );
         assert.equal(cents, got.due);
+      });
+
+      it("labels a paid plan moving to Free with extra seats by the checkout it opens", async () => {
+        const ws = await paidWorkspace({ plan: "TEAM", seats: 8, members: 2 });
+        const got = await quoteThenApply(ws, "FREE", 8);
+        assert.equal(got.sessions.length, 1, "Stripe opens a payment page");
+        assert.equal(got.label, "Due today");
+        const cents = got.sessions[0]!.line_items!.reduce(
+          (sum, line) => sum + (line.price_data?.unit_amount ?? 0) * line.quantity,
+          0,
+        );
+        assert.equal(got.due, cents);
+        assert.equal(got.prorated.length, 0);
       });
 
       it("says nothing is due when a change adds nothing", async () => {

@@ -437,9 +437,17 @@ export async function previewBillingChangeAction(input: {
     periodStart: billing?.currentPeriodStart ?? null,
     periodEnd: billing?.currentPeriodEnd ?? null,
   });
-  let dueTodayCents = quote.dueTodayCents;
+  // Moving a paid subscription to Free with extra seats goes through checkout,
+  // which collects the new monthly price at once.
+  const freeCheckout =
+    Boolean(billing?.stripeSubscriptionId) &&
+    input.plan === "FREE" &&
+    billing?.plan !== "FREE" &&
+    seatPortionCents(seats) > 0;
+  const hasSubscription = Boolean(billing?.stripeSubscriptionId) && !freeCheckout;
+  let dueTodayCents = freeCheckout ? quote.nextRenewalCents : quote.dueTodayCents;
   let nextRenewalCents = quote.nextRenewalCents;
-  let deferredNote = quote.deferredNote;
+  let deferredNote = freeCheckout ? null : quote.deferredNote;
   if (percentDiscountActive(billing)) {
     const forever = !billing?.discountEndsAt;
     const months = forever ? 0 : discountMonthsLeft(billing?.discountEndsAt ?? null);
@@ -463,10 +471,10 @@ export async function previewBillingChangeAction(input: {
     dueTodayCents,
     // Only a first checkout charges at once. Changes to a live subscription
     // are prorated onto its next invoice.
-    billedNow: !billing?.stripeSubscriptionId,
+    billedNow: !hasSubscription,
     charge: billingChargeTiming({
       dueCents: dueTodayCents,
-      hasSubscription: Boolean(billing?.stripeSubscriptionId),
+      hasSubscription,
       covered: false,
       nextPlan: input.plan,
       nextSeats: seats,
