@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 import { canSeedTestDatabase } from "../../e2e/fixtures/guard";
-import { form, makeUser, mockNext, session } from "./test-support/server";
+import { form, makeUser, mockNext, pageText, session } from "./test-support/server";
 
 mockNext();
 const skipDb = canSeedTestDatabase() ? false : "Needs a local or test-named database.";
@@ -250,6 +250,44 @@ describe("hidden and missing ids answer identically", { skip: skipDb }, async ()
         assert.equal(await snapshot(real), before, `${current.name} changed hidden data`);
       }
       assert.deepEqual(failures, []);
+    });
+  }
+
+  // Pages read ids from the address bar, so a typed id must not reveal anything.
+  const pageLoads: Array<[string, "folder" | "task", "workspace" | "completed"]> = [
+    ["workspace page ?folder=", "folder", "workspace"],
+    ["workspace page ?task=", "task", "workspace"],
+    ["completed delete page ?folder=", "folder", "completed"],
+  ];
+  for (const [name, param, which] of pageLoads) {
+    it(`${name} answers hidden like missing`, async () => {
+      const { default: Page } =
+        which === "workspace"
+          ? await import("../app/app/w/[workspaceId]/page")
+          : await import("../app/app/w/[workspaceId]/completed/delete/page");
+      const real = await hidden({ status: "DONE", completedAt: new Date() });
+      const id = param === "folder" ? real.folderId : real.taskId;
+      const load = async (value: string) => {
+        const result = await answer(async () =>
+          pageText(
+            await Page({
+              params: Promise.resolve({ workspaceId }),
+              searchParams: Promise.resolve({ [param]: value }),
+            }),
+          ),
+        );
+        // The typed id may be echoed back and each render stamps its own time.
+        // Nothing else may differ.
+        return JSON.stringify(result)
+          .replaceAll(value, "<typed id>")
+          .replace(/(listVersion[^0-9]*)[0-9]+/g, "$1<time>");
+      };
+      for (const [who, user] of outsiders) {
+        session.token = user.token;
+        const forHidden = await load(id);
+        assert.equal(forHidden, await load(MISSING), who);
+        assert.doesNotMatch(forHidden, /secret/i, who);
+      }
     });
   }
 });
