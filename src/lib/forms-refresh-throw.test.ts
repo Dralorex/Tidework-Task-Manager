@@ -87,7 +87,7 @@ describe("commit-then-refresh forms", () => {
       refreshThrew: true,
     });
     assert.equal(refreshThrow.ok, true);
-    assert.equal(refreshThrow.locked, true);
+    assert.equal(refreshThrow.locked, false);
     assert.equal(refreshThrow.saved, false);
   });
 
@@ -298,7 +298,7 @@ describe(
           result: first,
           refreshThrew: true,
         });
-        assert.equal(refreshThrow.locked, true);
+        assert.equal(refreshThrow.locked, false);
         assert.equal(refreshThrow.saved, false);
         if (entry.name === "task-row update" || entry.name === "folder-actions") {
           const retry = await entry.run();

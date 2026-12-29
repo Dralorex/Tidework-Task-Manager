@@ -132,20 +132,13 @@ export function InlineActionForm({
         onSuccess?.();
         router.refresh();
       } catch (refreshError) {
-        const lockedSuccess = inlineFormSignals({
-          result,
-          successMessage,
-          refreshThrew: true,
-        });
-        // The save happened. Stay locked so it cannot be sent twice.
-        hold = true;
-        setPending(false);
-        setLocked(true);
-        setState({ ok: true });
-        setRefreshNote(lockedSuccess.note ?? "Saved. Reload if the page does not update.");
         if (isNextRedirectError(refreshError)) throw refreshError;
+        // The save happened. Say so once (the toast, or else the note) and
+        // leave the form usable.
+        setRefreshNote(
+          inlineFormSignals({ result, successMessage, refreshThrew: true }).note ?? null,
+        );
         console.error("Refresh after save failed.", refreshError);
-        return;
       }
       submitLock.current = false;
       setPending(false);

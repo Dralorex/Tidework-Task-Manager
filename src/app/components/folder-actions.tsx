@@ -1,5 +1,7 @@
 "use client";
 
+import { isNextRedirectError } from "@/lib/next-redirect";
+
 import { useEffect, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import {
@@ -78,6 +80,16 @@ export function FolderActions({
     setAlwaysAccess(alwaysAccessible);
   }, [requiredRoleIds, hideFromUnauthorized, alwaysVisible, alwaysAccessible]);
 
+  /** The change is already saved, so a failed refresh is not a failed change. */
+  function refreshAfterSave() {
+    try {
+      router.refresh();
+    } catch (error) {
+      if (isNextRedirectError(error)) throw error;
+      alert("Saved. Reload if the page does not update.");
+    }
+  }
+
   async function saveRename(e: React.FormEvent) {
     e.preventDefault();
     e.stopPropagation();
@@ -90,7 +102,7 @@ export function FolderActions({
       if (result?.ok) {
         setRenaming(false);
         setOpen(false);
-        router.refresh();
+        refreshAfterSave();
       } else {
         alert(result?.error ?? "Could not rename that folder.");
       }
@@ -111,7 +123,7 @@ export function FolderActions({
       setOpen(false);
       if (result?.ok) {
         if (result.resetUrl) router.push(result.resetUrl);
-        else router.refresh();
+        else refreshAfterSave();
       } else alert(result?.error ?? "Could not delete that folder.");
     } catch {
       setOpen(false);
@@ -149,7 +161,7 @@ export function FolderActions({
       }
       setOpen(false);
       setPanel("menu");
-      router.refresh();
+      refreshAfterSave();
     });
   }
 
@@ -179,7 +191,7 @@ export function FolderActions({
           return;
         }
         close();
-        router.refresh();
+        refreshAfterSave();
       } catch {
         setError("Could not move that folder.");
       }

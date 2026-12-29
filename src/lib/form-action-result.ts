@@ -43,8 +43,8 @@ export function inlineFormSignals(opts: {
       error: null as string | null,
       toast: opts.successMessage ?? null,
       saved: false,
-      locked: true,
-      note: "Saved. Reload if the page does not update.",
+      locked: false,
+      note: opts.successMessage ? null : "Saved. Reload if the page does not update.",
     };
   }
   return {

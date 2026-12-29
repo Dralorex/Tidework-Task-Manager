@@ -5,7 +5,7 @@ import { installDom } from "./dom";
 
 /** The request-scoped pieces of Next that actions and pages read. */
 export const session = { token: "" };
-export const router = { refreshes: 0, pushes: [] as string[] };
+export const router = { refreshes: 0, pushes: [] as string[], failRefresh: false };
 
 export function mockNext() {
   mock.module("server-only", { namedExports: {} });
@@ -42,7 +42,10 @@ export function mockNext() {
       redirect: (url: string) => fail(`NEXT_REDIRECT;replace;${url};307;`)(),
       notFound: fail("NEXT_NOT_FOUND"),
       useRouter: () => ({
-        refresh: () => void (router.refreshes += 1),
+        refresh: () => {
+          if (router.failRefresh) throw new Error("refresh failed");
+          router.refreshes += 1;
+        },
         push: (url: string) => void router.pushes.push(url),
         replace: () => {},
       }),

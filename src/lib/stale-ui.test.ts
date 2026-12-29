@@ -197,30 +197,138 @@ describe("stale UI", { skip: skipDb }, async () => {
     }
   });
 
-  it("stays saved and locked when the page refresh fails after a save", async () => {
-    const { InlineActionForm } = await import("../app/components/forms");
-    let saves = 0;
+  for (const successMessage of [undefined, "Tag added."]) {
+    it(`stays usable after a failed refresh, with one signal (${successMessage ? "toast" : "note"})`, async () => {
+      const { InlineActionForm } = await import("../app/components/forms");
+      const { AppToastHost } = await import("../app/components/app-toast");
+      const { addPublicTagAction } = await import("../app/actions/tasks");
+      const task = await prisma.task.create({
+        data: { workspaceId, folderId, name: "Refresh fails", createdById: owner.id },
+      });
+      const name = `reuse-${successMessage ? "toast" : "note"}`;
+      let calls = 0;
+      let refreshFails = true;
+      const view = await mount(
+        createElement(
+          Fragment,
+          null,
+          createElement(AppToastHost),
+          createElement(InlineActionForm, {
+            action: async (prev, data) => {
+              calls += 1;
+              data.set("workspaceId", workspaceId);
+              data.set("taskId", task.id);
+              data.set("name", name);
+              return addPublicTagAction(prev, data);
+            },
+            submitLabel: "Add",
+            successMessage,
+            onSuccess: () => {
+              if (refreshFails) throw new Error("refresh failed");
+            },
+            children: null,
+          }),
+        ),
+      );
+      const links = () => prisma.taskTag.count({ where: { taskId: task.id } });
+      const shown = () => ({
+        note: view.text().split("Saved. Reload").length - 1,
+        toast: successMessage ? view.text().split(successMessage).length - 1 : 0,
+        saved: (view.text().match(/Saved\.(?! Reload)/g) ?? []).length,
+      });
+      const enabled = () => !view.host.querySelector("button")!.disabled;
+      try {
+        session.token = owner.token;
+        await view.click("Add");
+        await view.until(async () => (await links()) === 1 && enabled());
+        assert.deepEqual(shown(), {
+          note: successMessage ? 0 : 1,
+          toast: successMessage ? 1 : 0,
+          saved: 0,
+        });
+        assert.doesNotMatch(view.text(), /Something went wrong/);
+
+        refreshFails = false;
+        await view.click("Add");
+        await view.until(() => calls === 2 && enabled());
+        assert.equal(await links(), 1);
+        assert.doesNotMatch(view.text(), /Saved\. Reload|Something went wrong/);
+      } finally {
+        await view.unmount();
+      }
+    });
+  }
+
+  it("does not call a saved rename failed when the refresh fails", async () => {
+    const { FolderActions } = await import("../app/components/folder-actions");
+    const folder = await prisma.folder.create({ data: { workspaceId, name: "Before" } });
+    const alerts: string[] = [];
+    globalThis.alert = (message: string) => void alerts.push(message);
     const view = await mount(
-      createElement(InlineActionForm, {
-        action: async () => {
-          saves += 1;
-          return { ok: true as const };
-        },
-        submitLabel: "Add",
-        onSuccess: () => {
-          throw new Error("refresh failed");
-        },
-        children: createElement("input", { name: "name" }),
+      createElement(FolderActions, {
+        workspaceId,
+        folderId: folder.id,
+        folderName: "Before",
+        // The page passes these; fresh default arrays would re-render forever.
+        workspaceRoles: [],
+        requiredRoleIds: [],
+        moveOptions: [],
       }),
     );
     try {
-      await view.click("Add");
-      await view.until(() => view.text().includes("Saved. Reload"));
-      await view.click("Add");
-      assert.equal(saves, 1);
-      assert.doesNotMatch(view.text(), /Something went wrong/);
-      assert.equal(view.host.querySelector("button")!.disabled, true);
+      session.token = owner.token;
+      router.failRefresh = true;
+      await view.click("Folder options");
+      await view.click("Rename");
+      await view.type("form input", "After");
+      await view.click("Save");
+      await view.until(() => alerts.length > 0);
+      assert.deepEqual(alerts, ["Saved. Reload if the page does not update."]);
+      const stored = await prisma.folder.findUniqueOrThrow({ where: { id: folder.id } });
+      assert.equal(stored.name, "After");
     } finally {
+      router.failRefresh = false;
+      await view.unmount();
+    }
+  });
+
+  it("keeps the calendar event form usable after a failed refresh", async () => {
+    const { CalendarBoard } = await import("../app/components/calendar-board");
+    session.token = owner.token;
+    const view = await mount(
+      createElement(CalendarBoard, {
+        events: [],
+        initialScope: "personal",
+        initialView: "month",
+        selectedWorkspaceId: null,
+        showBirthdays: false,
+        workspaces: [],
+        timeZone: "UTC",
+      }),
+    );
+    const count = (title: string) =>
+      prisma.personalCalendarEvent.count({ where: { userId: owner.id, title } });
+    const enabled = () =>
+      ![...view.host.querySelectorAll("button")].some((b) => b.textContent === "Working…");
+    const add = async (title: string) => {
+      await view.type('input[name="title"]', title);
+      await view.type('input[name="date"]', "2027-03-01");
+      await view.click("Add event");
+      await view.until(async () => (await count(title)) > 0 && enabled());
+    };
+    try {
+      router.failRefresh = true;
+      await add(`${stamp} first`);
+      assert.equal(view.text().split("Saved. Reload").length - 1, 1);
+      assert.doesNotMatch(view.text(), /Something went wrong/);
+      router.failRefresh = false;
+      await add(`${stamp} second`);
+      assert.equal(await count(`${stamp} first`), 1);
+      assert.equal(await count(`${stamp} second`), 1);
+      assert.doesNotMatch(view.text(), /Saved\. Reload/);
+    } finally {
+      router.failRefresh = false;
+      await prisma.personalCalendarEvent.deleteMany({ where: { userId: owner.id } });
       await view.unmount();
     }
   });
