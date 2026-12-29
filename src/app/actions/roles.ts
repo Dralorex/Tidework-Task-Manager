@@ -91,7 +91,28 @@ export async function deleteWorkspaceRoleAction(
   });
   if (!role) return { ok: false, error: "Role not found." };
 
-  await prisma.workspaceRole.delete({ where: { id: roleId } });
+  await prisma.$transaction(async (tx) => {
+    const now = new Date();
+    // Writes already past their checks compare these stamps and stop.
+    await tx.membership.updateMany({
+      where: { workspaceId, customRoles: { some: { roleId } } },
+      data: { updatedAt: now },
+    });
+    await tx.folder.updateMany({
+      where: { workspaceId, requiredRoles: { some: { roleId } } },
+      data: { updatedAt: now },
+    });
+    // A folder with no grants and not marked restricted is open to everyone.
+    // Losing its only role must not do that.
+    await tx.folder.updateMany({
+      where: {
+        workspaceId,
+        requiredRoles: { some: { roleId }, every: { roleId } },
+      },
+      data: { hideFromUnauthorized: true },
+    });
+    await tx.workspaceRole.delete({ where: { id: roleId } });
+  });
   touched(workspaceId);
   return { ok: true };
 }
