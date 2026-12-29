@@ -65,10 +65,31 @@ export async function loadUserCustomRoleIds(
   return new Set(rows.map((r) => r.roleId));
 }
 
+export async function folderTreeAlwaysAccessible(
+  folderId: string,
+  db: FolderDb = prisma,
+) {
+  let currentId: string | null = folderId;
+  const seen = new Set<string>();
+  while (currentId && !seen.has(currentId)) {
+    seen.add(currentId);
+    const folder: { alwaysAccessible: boolean; parentId: string | null } | null =
+      await db.folder.findUnique({
+        where: { id: currentId },
+        select: { alwaysAccessible: true, parentId: true },
+      });
+    if (!folder) return false;
+    if (folder.alwaysAccessible) return true;
+    currentId = folder.parentId;
+  }
+  return false;
+}
+
 export async function loadMembershipFolderAccess(opts: {
   workspaceId: string;
   membershipId: string;
   membershipRole?: Role | null;
+  db?: FolderDb;
 }): Promise<{
   folders: FolderAccessRow[];
   byId: Map<string, FolderAccessRow>;
@@ -76,18 +97,19 @@ export async function loadMembershipFolderAccess(opts: {
   membershipRole: Role | null;
   accessibleFolderIds: Set<string>;
 }> {
+  const db = opts.db ?? prisma;
   const membershipRole =
     opts.membershipRole ??
     (
-      await prisma.membership.findUnique({
+      await db.membership.findUnique({
         where: { id: opts.membershipId },
         select: { role: true },
       })
     )?.role ??
     null;
   const [folders, userRoleIds] = await Promise.all([
-    loadFolderAccessRows(opts.workspaceId),
-    loadUserCustomRoleIds(opts.membershipId),
+    loadFolderAccessRows(opts.workspaceId, db),
+    loadUserCustomRoleIds(opts.membershipId, db),
   ]);
   const byId = new Map(folders.map((folder) => [folder.id, folder]));
   return {
@@ -161,20 +183,38 @@ export function failNextFolderClamp(folderId: string) {
 }
 
 export async function clampFolderTreeToParent(
-  _workspaceId: string,
+  workspaceId: string,
   folderId: string,
+  db: FolderDb = prisma,
 ) {
   if (clampFailureFolderId === folderId) {
     clampFailureFolderId = null;
     throw new Error("Could not clamp folder grants after the move.");
   }
+  const folder = await db.folder.findFirst({
+    where: { id: folderId, workspaceId },
+    select: { id: true, parentId: true },
+  });
+  if (!folder) throw new Error("Folder not found.");
+  if (folder.parentId) {
+    const parent = await db.folder.findFirst({
+      where: { id: folder.parentId, workspaceId },
+      select: { id: true },
+    });
+    if (!parent) throw new Error("Destination folder not found.");
+  }
 }
 
 export async function cascadeFolderRestrictions(
-  _workspaceId: string,
-  _folderId: string,
+  workspaceId: string,
+  folderId: string,
+  db: FolderDb = prisma,
 ) {
-  return;
+  const folder = await db.folder.findFirst({
+    where: { id: folderId, workspaceId },
+    select: { id: true },
+  });
+  if (!folder) throw new Error("Folder not found.");
 }
 
 export async function filterTasksByFolderPermission<

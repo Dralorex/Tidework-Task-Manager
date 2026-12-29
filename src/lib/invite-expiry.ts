@@ -25,12 +25,23 @@ export async function releaseInviteSeat(inviteId: string, workspaceId: string) {
   const occupied = entitlements.memberCount + pending;
   const billedSeats = occupied;
   if (billing.seatQuantity > billedSeats) {
-    await prisma.workspaceBilling.updateMany({
-      where: {
-        workspaceId: billingWorkspaceId,
-        seatQuantity: billing.seatQuantity,
-      },
-      data: { seatQuantity: billedSeats },
+    const { fenceCurrentSeatOp, currentSeatOp, withBillingSeatSerialization } =
+      await import("@/lib/billing-sync");
+    await withBillingSeatSerialization(billingWorkspaceId, async () => {
+      await fenceCurrentSeatOp(billingWorkspaceId);
+      const fence = currentSeatOp()?.fence;
+      if (fence == null) throw new Error("Seat change is missing its billing lock.");
+      const shrunk = await prisma.workspaceBilling.updateMany({
+        where: {
+          workspaceId: billingWorkspaceId,
+          seatQuantity: billing.seatQuantity,
+          seatSyncFence: fence,
+        },
+        data: { seatQuantity: billedSeats },
+      });
+      if (shrunk.count === 0) {
+        throw new Error("Seat shrink was overtaken.");
+      }
     });
   }
   if (billing.stripeSubscriptionId && !billing.compAllPlans) {
@@ -62,7 +73,13 @@ export async function expirePendingInvites() {
   let released = 0;
   for (const invite of expired) {
     try {
-      await releaseInviteSeat(invite.id, invite.workspaceId);
+      try {
+        await releaseInviteSeat(invite.id, invite.workspaceId);
+      } catch (firstError) {
+        await releaseInviteSeat(invite.id, invite.workspaceId).catch(() => {
+          throw firstError;
+        });
+      }
       if (invite.status === "PENDING") {
         const updated = await prisma.invite.updateMany({
           where: { id: invite.id, status: "PENDING" },

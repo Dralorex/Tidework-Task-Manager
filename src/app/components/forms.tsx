@@ -104,7 +104,7 @@ export function InlineActionForm({
 
   async function onSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (submitLock.current || pending || locked) return;
+    if (submitLock.current || pending) return;
     submitLock.current = true;
     const form = event.currentTarget;
     const formData = new FormData(form);
@@ -137,8 +137,6 @@ export function InlineActionForm({
           successMessage,
           refreshThrew: true,
         });
-        hold = true;
-        setLocked(true);
         setPending(false);
         setState({ ok: true });
         setRefreshNote(lockedSuccess.note ?? "Saved. Reload if the page does not update.");

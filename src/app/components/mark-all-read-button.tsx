@@ -16,7 +16,8 @@ export function MarkAllReadButton({ hasUnread }: { hasUnread: boolean }) {
       className="tide-btn-secondary text-sm disabled:opacity-60"
       onClick={() => {
         startTransition(() => {
-          void markAllNotificationsReadAction().then(() => {
+          void markAllNotificationsReadAction().then((result) => {
+            if (!result?.ok) return;
             setDone(true);
             router.refresh();
           });

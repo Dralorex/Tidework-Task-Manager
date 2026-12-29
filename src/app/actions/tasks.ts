@@ -558,6 +558,8 @@ export async function createFolderAction(
           canAdmin: String(formData.get("grantAdmin") ?? "") === "1",
         }));
 
+  let confirmRequired = false;
+  let confirmLosers: string[] = [];
   if (
     parent &&
     adminExplicitAccess &&
@@ -575,7 +577,16 @@ export async function createFolderAction(
         const secret =
           store.get("rowgon_session")?.value ??
           store.get("tidework_session")?.value ??
+          process.env.SESSION_SECRET ??
+          process.env.AUTH_SECRET ??
           "";
+        if (!secret) {
+          return {
+            ok: false,
+            error: "Could not confirm this folder change. Sign in again.",
+          };
+        }
+        confirmRequired = true;
         const confirmInput = {
           workspaceId,
           actorId: user.id,
@@ -663,11 +674,21 @@ export async function createFolderAction(
       const losers = affected
         .map((row) => row.user.username)
         .sort((a, b) => a.localeCompare(b));
+      confirmLosers = losers;
       const store = await cookies();
       const secret =
         store.get("rowgon_session")?.value ??
         store.get("tidework_session")?.value ??
+        process.env.SESSION_SECRET ??
+        process.env.AUTH_SECRET ??
         "";
+      if (!secret) {
+        return {
+          ok: false,
+          error: "Could not confirm this folder change. Sign in again.",
+        };
+      }
+      confirmRequired = true;
       const confirmInput = {
         workspaceId,
         actorId: user.id,
@@ -704,23 +725,71 @@ export async function createFolderAction(
     }
   }
 
-  await prisma.folder.create({
-    data: {
-      workspaceId,
-      parentId,
-      name,
-      hideFromUnauthorized,
-      alwaysVisible,
-      alwaysAccessible,
-      ...(createdGrants.length > 0
-        ? {
-            requiredRoles: {
-              create: createdGrants,
+  const confirmToken = String(formData.get("confirmRestrict") ?? "").trim();
+  try {
+  await prisma.$transaction(async (tx) => {
+    if (parentId) {
+      await tx.$executeRaw`SELECT id FROM "Folder" WHERE id = ${parentId} FOR UPDATE`;
+      const lockedParent = await tx.folder.findFirst({
+        where: { id: parentId, workspaceId },
+      });
+      if (!lockedParent) throw new Error("Parent folder not found.");
+      if (confirmRequired) {
+        if (!confirmToken) {
+          throw new Error("Could not confirm this folder change. Sign in again.");
+        }
+        const { consumeFolderGrantConfirm } = await import(
+          "@/lib/folder-grant-confirm"
+        );
+        const consumed = await consumeFolderGrantConfirm(confirmToken, tx);
+        if (!consumed) throw new Error("Could not confirm this folder change. Sign in again.");
+        const liveLosers = (
+          await tx.membership.findMany({
+            where: {
+              workspaceId,
+              role: { in: ["EDITOR", "MEMBER"] },
+              user: { deletedAt: null },
+              customRoles: {
+                some: { roleId: { in: createdGrants.map((grant) => grant.roleId) } },
+              },
             },
-          }
-        : {}),
-    },
+            select: { user: { select: { username: true } } },
+          })
+        )
+          .map((row) => row.user.username)
+          .sort((a, b) => a.localeCompare(b));
+        if (liveLosers.join("\0") !== confirmLosers.join("\0")) {
+          throw new Error("Could not confirm this folder change. Sign in again.");
+        }
+      }
+      await tx.folder.update({
+        where: { id: parentId },
+        data: { updatedAt: new Date() },
+      });
+    }
+    await tx.folder.create({
+      data: {
+        workspaceId,
+        parentId,
+        name,
+        hideFromUnauthorized,
+        alwaysVisible,
+        alwaysAccessible,
+        ...(createdGrants.length > 0
+          ? {
+              requiredRoles: {
+                create: createdGrants,
+              },
+            }
+          : {}),
+      },
+    });
   });
+  } catch (error) {
+    const message =
+      error instanceof Error ? error.message : "Could not create that folder.";
+    return { ok: false, error: message };
+  }
 
   touched(workspaceId);
   return { ok: true };
@@ -983,6 +1052,29 @@ export async function moveFolderAction(
       });
       if (!dest) throw new Error("Destination folder not found.");
     }
+    if (!lockedAdmin && !newParentId) {
+      const { loadFolderAccessRows } = await import("@/lib/folder-access");
+      const liveTree = await loadFolderAccessRows(workspaceId, tx);
+      let current = locked.parentId
+        ? liveTree.find((row) => row.id === locked.parentId)
+        : undefined;
+      const seen = new Set<string>();
+      while (current) {
+        if (seen.has(current.id)) break;
+        seen.add(current.id);
+        if (
+          !current.alwaysAccessible &&
+          (!folderIsOpen(current) || current.hideFromUnauthorized)
+        ) {
+          throw new Error(
+            "Only workspace admins can move a folder out from under a restricted ancestor.",
+          );
+        }
+        current = current.parentId
+          ? liveTree.find((row) => row.id === current?.parentId)
+          : undefined;
+      }
+    }
     await tx.folder.update({
       where: { id: folderId },
       data: { parentId: newParentId, updatedAt: new Date() },
@@ -994,7 +1086,7 @@ export async function moveFolderAction(
       });
     }
     const { clampFolderTreeToParent } = await import("@/lib/folder-access");
-    await clampFolderTreeToParent(workspaceId, folderId);
+    await clampFolderTreeToParent(workspaceId, folderId, tx);
   });
   } catch (error) {
     const message =
@@ -1128,10 +1220,16 @@ export async function moveTaskToFolderAction(
       where: { id: folderId, workspaceId, updatedAt: destUpdatedAt },
     });
     if (!destFresh || isArchived(destFresh)) return 0;
+    const actorNow = await tx.membership.findUnique({
+      where: { id: membership.id },
+      select: { role: true, userId: true, updatedAt: true },
+    });
+    if (!actorNow || actorNow.userId !== user.id) return 0;
     const destAccessNow = await loadMembershipFolderAccess({
       workspaceId,
       membershipId: membership.id,
-      membershipRole: membership.role,
+      membershipRole: actorNow.role,
+      db: tx,
     });
     if (
       !destAccessNow.byId.has(folderId) ||
@@ -1544,16 +1642,53 @@ export async function assignTaskAction(
   ) {
     return TASK_CHANGED;
   }
-  const assigned = await writeTaskIfUnchanged(
+  const assigned = await mutateIfTaskUnchanged(
     task,
-    {
-      assigneeId: targetMembership.userId,
-      status: "OPEN",
-      ...CLEARED_COMPLETION_STATE,
-    },
     task.folder.updatedAt,
+    async (tx) => {
+      await tx.$executeRaw`SELECT id FROM "Membership" WHERE id = ${targetMembership.id} FOR UPDATE`;
+      const targetNow = await tx.membership.findUnique({
+        where: { id: targetMembership.id },
+        select: { updatedAt: true, role: true, userId: true, workspaceId: true },
+      });
+      if (
+        !targetNow ||
+        targetNow.userId !== targetMembership.userId ||
+        targetNow.workspaceId !== workspaceId ||
+        targetNow.updatedAt.getTime() !== targetStamp.getTime()
+      ) {
+        throw new Error("TASK_CHANGED");
+      }
+      const { loadMembershipFolderAccess } = await import("@/lib/folder-access");
+      const targetAccessNow = await loadMembershipFolderAccess({
+        workspaceId,
+        membershipId: targetMembership.id,
+        membershipRole: targetNow.role,
+        db: tx,
+      });
+      if (
+        !canFolderPermission(
+          task.folderId,
+          targetAccessNow.byId,
+          targetAccessNow.userRoleIds,
+          "claim",
+          { membershipRole: targetNow.role },
+        )
+      ) {
+        throw new Error("TASK_CHANGED");
+      }
+      const wrote = await tx.task.updateMany({
+        where: await taskWriteGuard(task, task.folder.updatedAt, membership),
+        data: {
+          assigneeId: targetMembership.userId,
+          status: "OPEN",
+          ...CLEARED_COMPLETION_STATE,
+        },
+      });
+      if (wrote.count !== 1) throw new Error("TASK_CHANGED");
+    },
     membership,
-  );
+  ).catch(() => false);
   if (!assigned) return TASK_CHANGED;
 
   await recordTaskActivity({
@@ -2823,10 +2958,11 @@ async function toggleChecklistItemCore(formData: FormData): Promise<ActionResult
     task,
     task.folder.updatedAt,
     async (tx) => {
-      await tx.taskChecklistItem.update({
-        where: { id: itemId },
+      const toggled = await tx.taskChecklistItem.updateMany({
+        where: { id: itemId, taskId, done: item.done },
         data: { done: !item.done },
       });
+      if (toggled.count !== 1) throw new Error("TASK_CHANGED");
     },
     membership,
   );
@@ -3096,7 +3232,7 @@ export async function removeTaskTagAction(
       membership.role,
       "claim",
     );
-    if (claimDenied && !canEditContent(membership.role) && link.task.createdById !== user.id) {
+    if (claimDenied) {
       return { ok: false, error: "You can’t remove tags on this task." };
     }
   } else if (link.task.assigneeId !== user.id && link.tag.creatorId !== user.id) {

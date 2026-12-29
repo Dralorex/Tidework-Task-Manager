@@ -203,7 +203,10 @@ export async function deletePersonalEventAction(
   });
   if (!event) return { ok: false, error: "Event not found." };
 
-  await prisma.personalCalendarEvent.delete({ where: { id: eventId } });
+  const removed = await prisma.personalCalendarEvent.deleteMany({
+    where: { id: eventId, userId: user.id, updatedAt: event.updatedAt },
+  });
+  if (removed.count !== 1) return { ok: false, error: "Event not found." };
   revalidatePath("/app/calendar");
   return { ok: true };
 }
@@ -260,17 +263,34 @@ export async function updateWorkspaceEventAction(
   );
   if (!parsed.ok) return { ok: false, error: parsed.error };
 
-  const updated = await prisma.workspaceCalendarEvent.updateMany({
-    where: {
-      id: eventId,
-      workspaceId: event.workspaceId,
-      updatedAt: event.updatedAt,
-    },
-    data: {
-      ...eventWriteData(parsed),
-    },
+  const updated = await prisma.$transaction(async (tx) => {
+    await tx.$executeRaw`SELECT id FROM "Membership" WHERE id = ${membership.id} FOR UPDATE`;
+    const actor = await tx.membership.findUnique({
+      where: { id: membership.id },
+      select: { role: true, userId: true, updatedAt: true },
+    });
+    if (
+      !actor ||
+      actor.userId !== user.id ||
+      actor.updatedAt.getTime() !== membership.updatedAt.getTime() ||
+      !canEditContent(actor.role)
+    ) {
+      return 0;
+    }
+    return (
+      await tx.workspaceCalendarEvent.updateMany({
+        where: {
+          id: eventId,
+          workspaceId: event.workspaceId,
+          updatedAt: event.updatedAt,
+        },
+        data: {
+          ...eventWriteData(parsed),
+        },
+      })
+    ).count;
   });
-  if (updated.count !== 1) {
+  if (updated !== 1) {
     return { ok: false, error: "This event changed. Reload and try again." };
   }
 
@@ -294,7 +314,14 @@ export async function deleteWorkspaceEventAction(
     return { ok: false, error: "Only editors and above can delete workspace events." };
   }
 
-  await prisma.workspaceCalendarEvent.delete({ where: { id: eventId } });
+  const removed = await prisma.workspaceCalendarEvent.deleteMany({
+    where: {
+      id: eventId,
+      workspaceId: event.workspaceId,
+      updatedAt: event.updatedAt,
+    },
+  });
+  if (removed.count !== 1) return { ok: false, error: "Event not found." };
   revalidatePath("/app/calendar");
   return { ok: true };
 }

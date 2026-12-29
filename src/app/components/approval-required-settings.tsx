@@ -106,6 +106,10 @@ export function ApprovalRequiredSettings({
         fd.append("memberId", userId);
         const member = members.find((row) => row.userId === userId);
         if (member) fd.append("membershipId", member.membershipId);
+        fd.append(
+          "expectedMustSendApproval",
+          serverSelected.has(userId) ? "1" : "0",
+        );
       }
       for (const userId of changed) {
         if (selected.has(userId)) fd.append("mustSendApproval", userId);

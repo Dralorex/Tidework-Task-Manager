@@ -119,13 +119,6 @@ export async function undoBatchAction(
       return { ok: false, error: "That undo is no longer available." };
     }
   }
-  const claimed = await prisma.undoBatch.updateMany({
-    where: { id: batch.id, undoneAt: null, expiresAt: { gt: new Date() } },
-    data: { undoneAt: new Date() },
-  });
-  if (claimed.count !== 1) {
-    return { ok: false, error: "That undo is no longer available." };
-  }
   const freshMembership = await prisma.membership.findUnique({
     where: { id: membership.id },
     select: { role: true, userId: true, workspaceId: true },
@@ -137,19 +130,55 @@ export async function undoBatchAction(
   ) {
     return { ok: false, error: "That undo is no longer available." };
   }
+  if (batch.kind === "completed_history" || batch.kind === "completed_tasks") {
+    const { canUndoCompletedBatch } = await import("@/lib/completed-delete");
+    const stillAllowed = await canUndoCompletedBatch({
+      workspaceId: batch.workspaceId,
+      payload: batch.payload,
+      kind: batch.kind,
+      actor: {
+        userId: user.id,
+        membershipId: membership.id,
+        role: freshMembership.role,
+      },
+    });
+    if (!stillAllowed) {
+      return { ok: false, error: "That undo is no longer available." };
+    }
+  }
+  const claimed = await prisma.undoBatch.updateMany({
+    where: { id: batch.id, undoneAt: null, expiresAt: { gt: new Date() } },
+    data: { undoneAt: new Date() },
+  });
+  if (claimed.count !== 1) {
+    return { ok: false, error: "That undo is no longer available." };
+  }
   try {
     if (batch.kind === "completed_history") await undoCompletedHistory(batch.payload);
-    else if (batch.kind === "completed_tasks") await undoCompletedTasks(batch.payload);
+    else if (batch.kind === "completed_tasks") {
+      await undoCompletedTasks(batch.payload, {
+        workspaceId: batch.workspaceId,
+        actor: {
+          userId: user.id,
+          membershipId: membership.id,
+          role: freshMembership.role,
+        },
+      });
+    }
     else if (batch.kind === "workspace_nest") await undoWorkspaceNest(batch.payload);
     else if (batch.kind === "workspace_delete") {
       if (!canManagePeople(freshMembership.role)) {
-        return { ok: false, error: "That undo is no longer available." };
+        throw new Error("That undo is no longer available.");
       }
       await undoWorkspaceDelete(batch.payload);
     } else {
-      return { ok: false, error: "That undo is no longer available." };
+      throw new Error("That undo is no longer available.");
     }
   } catch {
+    await prisma.undoBatch.updateMany({
+      where: { id: batch.id, undoneAt: { not: null } },
+      data: { undoneAt: null },
+    });
     return { ok: false, error: "That undo is no longer available." };
   }
   revalidatePath(`/app/w/${batch.workspaceId}`);

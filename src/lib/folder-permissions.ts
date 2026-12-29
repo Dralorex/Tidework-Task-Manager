@@ -596,11 +596,19 @@ export function canFolderPermission(
   return Boolean(foldersById.get(folderId));
 }
 
-function folderIsAlwaysAccessibleViewFloor(
+export function folderIsAlwaysAccessibleViewFloor(
   folderId: string,
   foldersById: Map<string, FolderAccessRow>,
 ) {
-  return Boolean(foldersById.get(folderId)?.alwaysAccessible);
+  let current = foldersById.get(folderId);
+  const seen = new Set<string>();
+  while (current) {
+    if (seen.has(current.id)) break;
+    seen.add(current.id);
+    if (current.alwaysAccessible) return true;
+    current = current.parentId ? foldersById.get(current.parentId) : undefined;
+  }
+  return false;
 }
 
 /**

@@ -1,6 +1,43 @@
 import assert from "node:assert/strict";
-import { after, before, describe, it } from "node:test";
-import { canSeedTestDatabase } from "../../e2e/fixtures/guard";
+import { after, before, describe, it, mock } from "node:test";
+import {
+  canSeedTestDatabase,
+  randomSessionToken,
+} from "../../e2e/fixtures/guard";
+
+let sessionToken = "";
+
+mock.module("next/headers", {
+  namedExports: {
+    cookies: async () => ({
+      get: (name: string) =>
+        name === "rowgon_session" && sessionToken
+          ? { value: sessionToken }
+          : undefined,
+      set: () => {},
+      delete: () => {},
+    }),
+    headers: async () => new Headers(),
+  },
+});
+
+mock.module("next/cache", {
+  namedExports: {
+    revalidatePath: () => {},
+    revalidateTag: () => {},
+  },
+});
+
+mock.module("next/navigation", {
+  namedExports: {
+    redirect: (url: string) => {
+      const error = new Error("NEXT_REDIRECT") as Error & { digest: string };
+      error.digest = `NEXT_REDIRECT;replace;${url};307;`;
+      throw error;
+    },
+  },
+});
+
 import { prisma } from "./db";
 import { syncWorkspaceGroupMembers } from "./workspace-group-chats";
 
@@ -12,12 +49,21 @@ describe("workspace group sync", { skip: skipDb ? "Needs a local or test-named d
   let memberId = "";
   let workspaceId = "";
   let groupId = "";
+  let ownerToken = "";
 
   before(async () => {
     const owner = await prisma.user.create({
       data: { username: `${stamp}-owner`, passwordHash: "test-hash" },
     });
     ownerId = owner.id;
+    ownerToken = randomSessionToken();
+    await prisma.session.create({
+      data: {
+        token: ownerToken,
+        userId: owner.id,
+        expiresAt: new Date(Date.now() + 60 * 60 * 1000),
+      },
+    });
     const member = await prisma.user.create({
       data: { username: `${stamp}-member`, passwordHash: "test-hash" },
     });
@@ -53,13 +99,20 @@ describe("workspace group sync", { skip: skipDb ? "Needs a local or test-named d
   });
 
   it("does not re-add a kicked member after a stale sync", async () => {
-    await prisma.membership.deleteMany({
-      where: { workspaceId, userId: memberId },
-    });
+    sessionToken = ownerToken;
+    const { kickMemberAction } = await import("../app/actions/workspaces");
+    const form = new FormData();
+    form.set("workspaceId", workspaceId);
+    form.set("memberUserId", memberId);
     await Promise.all([
+      kickMemberAction(null, form),
       syncWorkspaceGroupMembers(workspaceId),
       syncWorkspaceGroupMembers(workspaceId),
     ]);
+    const membership = await prisma.membership.findUnique({
+      where: { workspaceId_userId: { workspaceId, userId: memberId } },
+    });
+    assert.equal(membership, null);
     const members = await prisma.chatMember.findMany({
       where: { groupId },
       select: { userId: true },

@@ -141,6 +141,31 @@ describe(
       ({ setFolderRolePermissionsAction, setFolderRolesAction } = await import(
         "../app/actions/roles"
       ));
+      const stampFolderWrite = async (
+        action: typeof setFolderRolesAction,
+        prev: Parameters<typeof setFolderRolesAction>[0],
+        fd: FormData,
+      ) => {
+        const folderId = String(fd.get("folderId") ?? "");
+        if (folderId && !String(fd.get("expectedUpdatedAt") ?? "").trim()) {
+          const folder = await prisma.folder.findUnique({
+            where: { id: folderId },
+            select: { updatedAt: true },
+          });
+          if (folder) fd.set("expectedUpdatedAt", folder.updatedAt.toISOString());
+        }
+        return action(prev, fd);
+      };
+      const rawRoles = setFolderRolesAction;
+      const rawPerms = setFolderRolePermissionsAction;
+      setFolderRolesAction = ((prev, fd) =>
+        stampFolderWrite(rawRoles, prev, fd)) as typeof setFolderRolesAction;
+      setFolderRolePermissionsAction = ((prev, fd) =>
+        stampFolderWrite(
+          rawPerms as typeof setFolderRolesAction,
+          prev,
+          fd,
+        )) as typeof setFolderRolePermissionsAction;
 
       const owner = await makeUser("owner");
       ownerToken = await makeSession(owner.id);
@@ -898,6 +923,53 @@ describe(
         where: { workspaceId, name: `${stamp}-beyond-child` },
       });
       assert.equal(createdCount, 0);
+
+      const emptyConfirm = await createFolderAction(
+        null,
+        form({
+          workspaceId,
+          parentId: parentFolderId,
+          name: `${stamp}-beyond-child`,
+          roles: beyondRole.name,
+          confirmRestrict: "",
+        }),
+      );
+      assert.equal(emptyConfirm.ok, false);
+      assert.equal(
+        await prisma.folder.count({
+          where: { workspaceId, name: `${stamp}-beyond-child` },
+        }),
+        0,
+      );
+
+      const confirmed = await createFolderAction(
+        null,
+        form({
+          workspaceId,
+          parentId: parentFolderId,
+          name: `${stamp}-beyond-child`,
+          roles: beyondRole.name,
+          confirmRestrict: asked.ok ? "" : (asked.confirmKey ?? ""),
+        }),
+      );
+      assert.equal(confirmed.ok, true, confirmed.ok ? "" : confirmed.error);
+      const replayed = await createFolderAction(
+        null,
+        form({
+          workspaceId,
+          parentId: parentFolderId,
+          name: `${stamp}-beyond-child-replay`,
+          roles: beyondRole.name,
+          confirmRestrict: asked.ok ? "" : (asked.confirmKey ?? ""),
+        }),
+      );
+      assert.equal(replayed.ok, false);
+      assert.equal(
+        await prisma.folder.count({
+          where: { workspaceId, name: `${stamp}-beyond-child-replay` },
+        }),
+        0,
+      );
 
       const claimForm = form({
         workspaceId,

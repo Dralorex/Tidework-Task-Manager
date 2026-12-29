@@ -126,7 +126,16 @@ export async function setMemberCustomRolesAction(
   });
   const validIds = new Set(validRoles.map((r) => r.id));
 
+  try {
   await prisma.$transaction(async (tx) => {
+    await tx.$executeRaw`SELECT id FROM "Membership" WHERE id = ${membership.id} FOR UPDATE`;
+    const actor = await tx.membership.findUnique({
+      where: { id: membership.id },
+      select: { role: true, userId: true },
+    });
+    if (!actor || actor.userId !== user.id || !canManagePeople(actor.role)) {
+      throw new Error("Only admins can assign roles.");
+    }
     await tx.membershipRole.deleteMany({ where: { membershipId: target.id } });
     if (validIds.size > 0) {
       await tx.membershipRole.createMany({
@@ -141,6 +150,11 @@ export async function setMemberCustomRolesAction(
       data: { updatedAt: new Date() },
     });
   });
+  } catch (error) {
+    const message =
+      error instanceof Error ? error.message : "Could not assign roles.";
+    return { ok: false, error: message };
+  }
 
   const { syncWorkspaceSideChats } = await import("@/lib/side-chats");
   await syncWorkspaceSideChats(workspaceId);
@@ -312,7 +326,11 @@ export async function setFolderRolesAction(
               ? true
               : hideRequested || planned.grants.size === 0,
       },
-      expectedUpdatedAt: folder.updatedAt,
+      expectedUpdatedAt: (() => {
+        const raw = String(formData.get("expectedUpdatedAt") ?? "").trim();
+        if (!raw) throw new Error("This folder changed. Reload and try again.");
+        return new Date(raw);
+      })(),
       revalidate: {
         workspaceAdmin,
         membershipId: membership.id,
@@ -350,7 +368,16 @@ export async function setWorkspaceRoleHideFoldersAction(
   });
   if (!role) return { ok: false, error: "Role not found." };
 
+  try {
   await prisma.$transaction(async (tx) => {
+    await tx.$executeRaw`SELECT id FROM "Membership" WHERE id = ${membership.id} FOR UPDATE`;
+    const actor = await tx.membership.findUnique({
+      where: { id: membership.id },
+      select: { role: true, userId: true },
+    });
+    if (!actor || actor.userId !== user.id || !canManagePeople(actor.role)) {
+      throw new Error("Only admins can update roles.");
+    }
     await tx.workspaceRole.update({
       where: { id: roleId },
       data: {
@@ -368,6 +395,11 @@ export async function setWorkspaceRoleHideFoldersAction(
       });
     }
   });
+  } catch (error) {
+    const message =
+      error instanceof Error ? error.message : "Could not update that role.";
+    return { ok: false, error: message };
+  }
 
   touched(workspaceId);
   return { ok: true };
@@ -806,10 +838,10 @@ async function writeFolderGrantPlan(opts: {
     const lockedFolder = await tx.folder.findUniqueOrThrow({
       where: { id: opts.folderId },
     });
-    if (
-      opts.expectedUpdatedAt &&
-      lockedFolder.updatedAt.getTime() !== opts.expectedUpdatedAt.getTime()
-    ) {
+    if (!opts.expectedUpdatedAt) {
+      throw new Error("This folder changed. Reload and try again.");
+    }
+    if (lockedFolder.updatedAt.getTime() !== opts.expectedUpdatedAt.getTime()) {
       throw new Error("This folder changed. Reload and try again.");
     }
     let grants = opts.grants;
@@ -995,7 +1027,7 @@ async function writeFolderGrantPlan(opts: {
       });
     }
     const { cascadeFolderRestrictions } = await import("@/lib/folder-access");
-    await cascadeFolderRestrictions(opts.workspaceId, opts.folderId);
+    await cascadeFolderRestrictions(opts.workspaceId, opts.folderId, tx);
   });
   const { syncWorkspaceSideChats } = await import("@/lib/side-chats");
   await syncWorkspaceSideChats(opts.workspaceId);
@@ -1148,7 +1180,8 @@ export async function setFolderRolePermissionsAction(
       },
       expectedUpdatedAt: (() => {
         const raw = String(formData.get("expectedUpdatedAt") ?? "").trim();
-        return raw ? new Date(raw) : folder.updatedAt;
+        if (!raw) throw new Error("This folder changed. Reload and try again.");
+        return new Date(raw);
       })(),
       revalidate: {
         workspaceAdmin,

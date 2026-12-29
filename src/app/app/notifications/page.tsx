@@ -185,6 +185,7 @@ export default async function NotificationsPage() {
     const showCopy = notificationNeedsTaskCopyCheck({
       type: notification.type,
       taskId: meta.taskId,
+      carriesTaskCopy: Object.prototype.hasOwnProperty.call(meta, "taskId"),
     })
       ? notificationShowsTaskCopy({
           taskId: meta.taskId,

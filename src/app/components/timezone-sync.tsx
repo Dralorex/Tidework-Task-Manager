@@ -11,7 +11,7 @@ export function TimezoneSync() {
     const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
     if (!timeZone) return;
     void saveTimeZoneAction(timeZone).then((result) => {
-      if (result.ok && result.changed) router.refresh();
+      if (result?.ok && result.changed) router.refresh();
     });
   }, [router]);
   return null;

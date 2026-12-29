@@ -27,12 +27,8 @@ export async function lockedTaskMutationDenied(opts: {
 }
 
 async function prismaFolderAlwaysAccessible(folderId: string) {
-  const { prisma } = await import("@/lib/db");
-  const folder = await prisma.folder.findUnique({
-    where: { id: folderId },
-    select: { alwaysAccessible: true },
-  });
-  return Boolean(folder?.alwaysAccessible);
+  const { folderTreeAlwaysAccessible } = await import("@/lib/folder-access");
+  return folderTreeAlwaysAccessible(folderId);
 }
 
 export async function claimedPeerMutationDenied(opts: {

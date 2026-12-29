@@ -137,10 +137,10 @@ export function WorkspaceBillingEditor({
       fd.set("region", locRegion.trim());
       void saveBillingLocationAction(null, fd).then((result) => {
         if (seq !== locationSaveSeq.current) return;
-        if (result && !result.ok) {
+        if (!result || !result.ok) {
           setNote(null);
           setCodeError(null);
-          setError(result.error);
+          setError(result?.error ?? "Could not save the billing location. Try again.");
         } else {
           setCodeError(null);
         }

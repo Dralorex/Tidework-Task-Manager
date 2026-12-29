@@ -2,8 +2,10 @@
 export function notificationNeedsTaskCopyCheck(opts: {
   type: string;
   taskId?: string | null;
+  carriesTaskCopy?: boolean;
 }): boolean {
   if (opts.taskId != null && opts.taskId !== "") return true;
+  if (opts.carriesTaskCopy) return true;
   return opts.type.startsWith("TASK_") || opts.type === "DEADLINE_SOON";
 }
 

@@ -3,7 +3,7 @@ import { after, before, describe, it } from "node:test";
 import { canSeedTestDatabase } from "../../e2e/fixtures/guard";
 import { DIGEST_MAX_PAGES, DIGEST_PAGE_SIZE } from "./digest-bounds";
 import { prisma } from "./db";
-import { buildWeeklyDigest } from "./weekly-digest";
+import { buildWeeklyDigest, weeklyDigestEmail } from "./weekly-digest";
 
 const skipDb = !canSeedTestDatabase();
 const stamp = `digest-scan-${Date.now()}`;
@@ -60,5 +60,9 @@ describe("weekly digest scan", { skip: skipDb ? "Needs a local or test-named dat
     assert.equal(digest!.truncated.dueSoon, true);
     assert.equal(digest!.truncated.inReview, true);
     assert.equal(digest!.truncated.claimedOpen, true);
+    const email = weeklyDigestEmail(digest!);
+    assert.match(email.html, /Showing first 0/);
+    assert.match(email.text, /Showing first 0/);
+    assert.doesNotMatch(email.subject, /clear seas/);
   });
 });

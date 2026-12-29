@@ -35,7 +35,7 @@ describe("e2e seed database guard", () => {
     );
     assert.equal(
       e2eDatabaseDecision({ url: local, allowFlag: FLAG_ON, nodeEnv: "production" }).ok,
-      true,
+      false,
     );
     assert.equal(
       e2eDatabaseDecision({
@@ -43,7 +43,7 @@ describe("e2e seed database guard", () => {
         allowFlag: FLAG_ON,
         nodeEnv: "production",
       }).ok,
-      true,
+      false,
     );
     assert.equal(
       e2eDatabaseDecision({
@@ -99,7 +99,7 @@ describe("e2e seed database guard", () => {
         allowFlag: FLAG_ON,
         nodeEnv: "production",
       }).ok,
-      true,
+      false,
     );
   });
 

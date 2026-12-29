@@ -78,6 +78,10 @@ export async function syncSideChatMembers(groupId: string) {
       },
     });
     if (!group?.isSideChat || !group.workspaceId || !group.parentGroup) return;
+    await tx.$executeRaw`SELECT id FROM "Workspace" WHERE id = ${group.workspaceId} FOR UPDATE`;
+    if (group.parentGroupId) {
+      await tx.$executeRaw`SELECT id FROM "ChatGroup" WHERE id = ${group.parentGroupId} FOR UPDATE`;
+    }
     const parentIds = group.parentGroup.members.map((member) => member.userId);
     let allowed = new Set(parentIds);
     if (group.folderId) {

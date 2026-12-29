@@ -230,7 +230,9 @@ async function redeemLegacyFreeCode(
   promoId: string,
   opts: { workspaceId: string; userId: string; username: string },
 ) {
-  const { workspaceId } = opts;
+  const { billingWorkspaceId: workspaceId } = await resolveBillingWorkspaceId(
+    opts.workspaceId,
+  );
   const result = await prisma.$transaction(async (tx) => {
     const promo = await tx.promoCode.findUnique({ where: { id: promoId } });
     if (!promo) return { ok: false as const, error: "That code can't be used." };
@@ -312,6 +314,16 @@ async function redeemDiscountCode(
       billing?.compAllPlans || percentDiscountActive(billing),
     );
     if (discountStillOn) {
+      const samePromo = await tx.promoRedemption.findFirst({
+        where: { workspaceId, promoCodeId: promo.id },
+        select: { id: true },
+      });
+      if (samePromo && !billing?.stripeCouponId) {
+        return {
+          ok: true as const,
+          stripeSubscriptionId: billing?.stripeSubscriptionId ?? null,
+        };
+      }
       return {
         ok: false as const,
         error: "This workspace already has a discount.",
@@ -351,8 +363,10 @@ async function redeemDiscountCode(
   let extra = "";
   const couponId = await ensureStripeCoupon(promo.id);
   if (!couponId) {
-    extra =
-      " Stripe did not save the coupon. Choose a plan below and the checkout can be tried again.";
+    return {
+      ok: false as const,
+      error: "Could not save the Stripe coupon. Try the code again.",
+    };
   } else {
     await prisma.workspaceBilling.update({
       where: { workspaceId },
@@ -364,8 +378,10 @@ async function redeemDiscountCode(
         couponId,
       );
       if (!applied) {
-        extra =
-          " The card subscription could not take the discount. Confirm the plan below so checkout can collect the card and apply it.";
+        return {
+          ok: false as const,
+          error: "Could not apply the discount to the current subscription.",
+        };
       }
     }
   }
@@ -460,7 +476,7 @@ export async function replaceExpiredCheckoutCoupon(workspaceId: string) {
       },
       {
         idempotencyKey: seatIdempotency(
-          `coupon-replace:${workspaceId}:${promo.id}:${promo.discountPercent}:${promo.durationMonths}`,
+          `coupon-replace:${workspaceId}:${promo.id}:${promo.discountPercent}:${promo.durationMonths}:${promo.maxRedemptions}:${promo.maxPerUser}`,
         ),
       },
     );
@@ -495,7 +511,7 @@ async function ensureStripeCoupon(promoId: string) {
       },
       {
         idempotencyKey: seatIdempotency(
-          `coupon:${promo.id}:${promo.discountPercent}:${promo.durationMonths}`,
+          `coupon:${promo.id}:${promo.discountPercent}:${promo.durationMonths}:${promo.maxRedemptions}:${promo.maxPerUser}`,
         ),
       },
     );
@@ -540,6 +556,8 @@ async function cancelStripeSubscription(
   if (!subscriptionId) return "";
   const stripe = getStripe();
   if (!stripe) return "";
+  const { billingWorkspaceId } = await resolveBillingWorkspaceId(workspaceId);
+  workspaceId = billingWorkspaceId;
   try {
     await fenceCurrentSeatOp(workspaceId);
     await stripe.subscriptions.cancel(subscriptionId, undefined, {

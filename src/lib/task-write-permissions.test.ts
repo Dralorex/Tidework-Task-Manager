@@ -1592,6 +1592,94 @@ describe("task create/edit permission matrix", { skip: skipDb ? "Needs a local o
     assert.equal(stored.name, `${stamp}-always-creator-task`);
   });
 
+  it("alwaysAccessible ancestor creator without a grant cannot comment or edit; holder can", async () => {
+    const parent = await prisma.folder.create({
+      data: {
+        workspaceId,
+        name: `${stamp}-aa-ancestor`,
+        hideFromUnauthorized: true,
+        alwaysAccessible: true,
+      },
+    });
+    const viewRole = await prisma.workspaceRole.findFirstOrThrow({
+      where: { workspaceId, name: `${stamp}-view` },
+    });
+    const claimRole = await prisma.workspaceRole.findFirstOrThrow({
+      where: { workspaceId, name: `${stamp}-claim` },
+    });
+    const creatorMembership = await prisma.membership.findUniqueOrThrow({
+      where: {
+        workspaceId_userId: {
+          workspaceId,
+          userId: alwaysAccessMember.userId,
+        },
+      },
+    });
+    await prisma.membershipRole.create({
+      data: { membershipId: creatorMembership.id, roleId: viewRole.id },
+    });
+    const child = await prisma.folder.create({
+      data: {
+        workspaceId,
+        parentId: parent.id,
+        name: `${stamp}-aa-ancestor-child`,
+        hideFromUnauthorized: true,
+        requiredRoles: {
+          create: [
+            {
+              roleId: viewRole.id,
+              canView: true,
+              canClaim: false,
+              canReview: false,
+              canAdmin: false,
+            },
+            {
+              roleId: claimRole.id,
+              canView: true,
+              canClaim: true,
+              canReview: false,
+              canAdmin: false,
+            },
+          ],
+        },
+      },
+    });
+    const task = await prisma.task.create({
+      data: {
+        workspaceId,
+        folderId: child.id,
+        name: `${stamp}-aa-ancestor-task`,
+        createdById: alwaysAccessMember.userId,
+      },
+    });
+    asActor(alwaysAccessMember);
+    const posted = await postTaskCommentAction(
+      null,
+      form({ taskId: task.id, body: "ancestor creator view only" }),
+    );
+    assert.equal(posted.ok, false);
+    const edited = await updateTaskAction(
+      null,
+      form({
+        workspaceId,
+        taskId: task.id,
+        name: "ancestor-creator-edit",
+        description: "",
+        priority: "MEDIUM",
+      }),
+    );
+    assert.equal(edited.ok, false);
+    const stored = await prisma.task.findUniqueOrThrow({ where: { id: task.id } });
+    assert.equal(stored.name, `${stamp}-aa-ancestor-task`);
+
+    asActor(memberClaim);
+    const holderComment = await postTaskCommentAction(
+      null,
+      form({ taskId: task.id, body: "holder comment" }),
+    );
+    assert.equal(holderComment.ok, true, holderComment.ok ? "" : holderComment.error);
+  });
+
   it("MEMBER with canClaim can remove a public tag", async () => {
     asActor(memberClaim);
     const task = await prisma.task.create({
@@ -2346,6 +2434,16 @@ describe("task create/edit permission matrix", { skip: skipDb ? "Needs a local o
     });
     assert.equal(deleted.body, "");
     assert.ok(deleted.deletedAt);
+    const detailAfterDelete = await loadTaskDetailAction(comment.taskId);
+    assert.equal(detailAfterDelete.ok, true);
+    if (detailAfterDelete.ok) {
+      const payload = JSON.stringify(detailAfterDelete);
+      assert.equal(payload.includes("secret comment"), false);
+      const deletedComment = detailAfterDelete.comments.find(
+        (row) => row.id === comment.id,
+      );
+      assert.equal(deletedComment?.body ?? "", "");
+    }
 
     const { undoBatchAction, deleteCompletedTasksAction } = await import(
       "../app/actions/plan-remainder"

@@ -44,11 +44,25 @@ async function scopeFolderIds(workspaceId: string, folderId: string | null) {
   return ids;
 }
 
+async function membershipStillMatches(actor: CompletedActor, workspaceId: string) {
+  const membership = await prisma.membership.findUnique({
+    where: { id: actor.membershipId },
+    select: { userId: true, workspaceId: true, role: true },
+  });
+  return Boolean(
+    membership &&
+      membership.userId === actor.userId &&
+      membership.workspaceId === workspaceId &&
+      membership.role === actor.role,
+  );
+}
+
 async function authorizedCompletedTasks(
   workspaceId: string,
   folderId: string | null,
   actor: CompletedActor,
 ) {
+  if (!(await membershipStillMatches(actor, workspaceId))) return [];
   const folderIds = await scopeFolderIds(workspaceId, folderId);
   const tasks = await prisma.task.findMany({
     where: {
@@ -157,8 +171,21 @@ export async function deleteCompletedTasks(opts: {
   }
   const ids = tasks.map((task) => task.id);
   const now = new Date();
-  await prisma.$transaction([
-    prisma.undoBatch.create({
+  await prisma.$transaction(async (tx) => {
+    await tx.$executeRaw`SELECT id FROM "Membership" WHERE id = ${opts.membershipId} FOR UPDATE`;
+    const live = await tx.membership.findUnique({
+      where: { id: opts.membershipId },
+      select: { userId: true, workspaceId: true, role: true },
+    });
+    if (
+      !live ||
+      live.userId !== opts.actorId ||
+      live.workspaceId !== opts.workspaceId ||
+      live.role !== opts.role
+    ) {
+      throw new Error("There are no completed tasks.");
+    }
+    await tx.undoBatch.create({
       data: {
         workspaceId: opts.workspaceId,
         actorId: opts.actorId,
@@ -167,13 +194,13 @@ export async function deleteCompletedTasks(opts: {
         payload: JSON.stringify({ taskIds: ids }),
         expiresAt: undoExpiresAt(now),
       },
-    }),
-    prisma.task.updateMany({
+    });
+    await tx.task.updateMany({
       where: { id: { in: ids } },
       data: { deletedAt: now },
-    }),
-    prisma.calendarEvent.deleteMany({ where: { taskId: { in: ids } } }),
-  ]);
+    });
+    await tx.calendarEvent.deleteMany({ where: { taskId: { in: ids } } });
+  });
   return {
     ok: true as const,
     message: `Deleted ${ids.length} completed tasks. You can undo this for 3 days.`,
@@ -270,14 +297,47 @@ export async function canUndoCompletedBatch(opts: {
   );
 }
 
-export async function undoCompletedTasks(payload: string) {
+export async function undoCompletedTasks(
+  payload: string,
+  opts: {
+    workspaceId: string;
+    actor: CompletedActor;
+  },
+) {
+  if (!(await membershipStillMatches(opts.actor, opts.workspaceId))) {
+    throw new Error("That undo is no longer available.");
+  }
   const parsed = parseUndoPayload<{ taskIds?: string[] }>(payload);
   const ids = parsed?.taskIds ?? [];
   if (ids.length === 0) return;
-  for (const id of ids) {
-    await prisma.task.updateMany({
-      where: { id, deletedAt: { not: null } },
-      data: { deletedAt: null },
-    });
+  const tasks = await prisma.task.findMany({
+    where: { id: { in: ids }, workspaceId: opts.workspaceId },
+    select: { id: true, folderId: true, createdById: true },
+  });
+  if (tasks.length !== ids.length) {
+    throw new Error("That undo is no longer available.");
   }
+  if (!canManagePeople(opts.actor.role)) {
+    const access = await loadMembershipFolderAccess({
+      workspaceId: opts.workspaceId,
+      membershipId: opts.actor.membershipId,
+      membershipRole: opts.actor.role,
+    });
+    const allowed = tasks.every((task) =>
+      canDeleteTask(task.folderId, access.byId, access.userRoleIds, {
+        membershipRole: opts.actor.role,
+        userId: opts.actor.userId,
+        createdById: task.createdById,
+      }),
+    );
+    if (!allowed) throw new Error("That undo is no longer available.");
+  }
+  await prisma.$transaction(async (tx) => {
+    for (const id of ids) {
+      await tx.task.updateMany({
+        where: { id, workspaceId: opts.workspaceId, deletedAt: { not: null } },
+        data: { deletedAt: null },
+      });
+    }
+  });
 }

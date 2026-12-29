@@ -12,7 +12,9 @@ export function MarkNotificationsSeen({ hasUnread }: { hasUnread: boolean }) {
   useEffect(() => {
     if (!hasUnread || ran.current) return;
     ran.current = true;
-    void markAllNotificationsReadAction().then(() => router.refresh());
+    void markAllNotificationsReadAction().then((result) => {
+      if (result?.ok) router.refresh();
+    });
   }, [hasUnread, router]);
 
   return null;

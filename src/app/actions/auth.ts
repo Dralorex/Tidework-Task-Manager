@@ -249,10 +249,7 @@ export async function requestPasswordResetAction(
     });
 
     if (!sent.ok) {
-      return {
-        ok: false,
-        error: sent.error || "Couldn’t send the reset email. Try again in a moment.",
-      };
+      return { ok: true, emailed: true };
     }
 
     // In local/dev without RESEND_API_KEY, surface the code so resets still work.

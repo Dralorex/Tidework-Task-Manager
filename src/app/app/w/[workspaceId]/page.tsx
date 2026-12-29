@@ -841,6 +841,7 @@ export default async function WorkspacePage({
       canManageRoles,
       ...folderManagerClientFields(canManageRoles, row, roleOptions),
       currentParentId: row?.parentId ?? null,
+      folderUpdatedAt: folders.find((folder) => folder.id === folderId)?.updatedAt.toISOString() ?? "",
       moveOptions: buildNestedFolderOptions(moveableFolders, {
         excludeIds: exclude,
         includeRoot: true,

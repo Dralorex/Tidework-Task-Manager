@@ -57,6 +57,12 @@ export function e2eDatabaseDecision(opts: {
     };
   }
   const looksSafe = local || namedTest;
+  if (opts.nodeEnv === "production") {
+    return {
+      ok: false,
+      reason: "E2E seed fixtures refuse production mode.",
+    };
+  }
   if (!opts.allowFlag || !looksSafe) {
     return {
       ok: false,
@@ -64,7 +70,6 @@ export function e2eDatabaseDecision(opts: {
         "E2E seed fixtures need E2E_ALLOW_TEST_DB=1 and a local or test-named database.",
     };
   }
-  void opts.nodeEnv;
   return { ok: true };
 }
 

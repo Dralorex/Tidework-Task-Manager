@@ -14,19 +14,24 @@ import {
 } from "@/lib/web-push-server";
 import type { ActionResult } from "@/app/actions/auth";
 
-export async function markAllNotificationsReadAction(): Promise<void> {
+export async function markAllNotificationsReadAction(): Promise<ActionResult> {
   const user = await requireUser();
-  await prisma.notification.updateMany({
-    where: {
-      userId: user.id,
-      read: false,
-      type: { notIn: ["CHAT_MESSAGE", "DM_REQUEST"] },
-    },
-    data: { read: true },
-  });
-  await pushAlertInboxForUsers([user.id]);
-  revalidatePath("/app", "layout");
-  revalidatePath("/app/notifications");
+  try {
+    await prisma.notification.updateMany({
+      where: {
+        userId: user.id,
+        read: false,
+        type: { notIn: ["CHAT_MESSAGE", "DM_REQUEST"] },
+      },
+      data: { read: true },
+    });
+    await pushAlertInboxForUsers([user.id]);
+    revalidatePath("/app", "layout");
+    revalidatePath("/app/notifications");
+    return { ok: true };
+  } catch {
+    return { ok: false, error: "Could not mark notifications read. Try again." };
+  }
 }
 
 export async function markNotificationReadAction(

@@ -246,7 +246,7 @@ function EventForm({
     try {
       const result = await action(null, formData);
       setState(result);
-      if (!result.ok) return;
+      if (!result || !result.ok) return;
       if (!event) {
         setTitle("");
         setDescription("");
@@ -534,7 +534,10 @@ function PersonalFilters({
     formData.set("enabled", String(enabled));
     startTransition(() => {
       void setCalendarWorkspaceFilterAction(null, formData).then((result) => {
-        if (!result.ok) setError(result.error);
+        if (!result || !result.ok) {
+          setError(result?.error ?? "Could not save that filter. Try again.");
+          return;
+        }
         router.refresh();
       });
     });
@@ -547,7 +550,10 @@ function PersonalFilters({
     formData.set("show", String(show));
     startTransition(() => {
       void setShowBirthdaysAction(null, formData).then((result) => {
-        if (!result.ok) setError(result.error);
+        if (!result || !result.ok) {
+          setError(result?.error ?? "Could not save that filter. Try again.");
+          return;
+        }
         router.refresh();
       });
     });

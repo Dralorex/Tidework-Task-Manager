@@ -93,6 +93,31 @@ describe("roles matrix open-folder grants", { skip: skipDb ? "Needs a local or t
     ({ setFolderRolePermissionsAction, setFolderRolesAction } = await import(
       "../app/actions/roles"
     ));
+    const stampFolderWrite = async (
+      action: typeof setFolderRolesAction,
+      prev: Parameters<typeof setFolderRolesAction>[0],
+      fd: FormData,
+    ) => {
+      const folderId = String(fd.get("folderId") ?? "");
+      if (folderId && !String(fd.get("expectedUpdatedAt") ?? "").trim()) {
+        const folder = await prisma.folder.findUnique({
+          where: { id: folderId },
+          select: { updatedAt: true },
+        });
+        if (folder) fd.set("expectedUpdatedAt", folder.updatedAt.toISOString());
+      }
+      return action(prev, fd);
+    };
+    const rawRoles = setFolderRolesAction;
+    const rawPerms = setFolderRolePermissionsAction;
+    setFolderRolesAction = ((prev, fd) =>
+      stampFolderWrite(rawRoles, prev, fd)) as typeof setFolderRolesAction;
+    setFolderRolePermissionsAction = ((prev, fd) =>
+      stampFolderWrite(
+        rawPerms as typeof setFolderRolesAction,
+        prev,
+        fd,
+      )) as typeof setFolderRolePermissionsAction;
 
     const owner = await prisma.user.create({
       data: { username: `${stamp}-owner`, passwordHash: "test-hash" },
@@ -1015,6 +1040,7 @@ describe("roles matrix open-folder grants", { skip: skipDb ? "Needs a local or t
         expectedUpdatedAt: stampAt,
       }),
     );
+    assert.equal(stale.ok, false);
     if (!stale.ok) {
       const fresh = await prisma.folder.findUniqueOrThrow({
         where: { id: folder.id },
@@ -1113,5 +1139,127 @@ describe("roles matrix open-folder grants", { skip: skipDb ? "Needs a local or t
     }
     const stored = await folderState(folder.id);
     assert.equal(stored.hideFromUnauthorized, false);
+
+    const hidden = await setFolderRolesAction(
+      null,
+      form(
+        {
+          workspaceId,
+          folderId: folder.id,
+          access: "roles",
+          hideFromUnauthorized: "1",
+        },
+        [roleA],
+      ),
+    );
+    if (!hidden.ok && hidden.needsConfirm) {
+      const confirmed = await setFolderRolesAction(
+        null,
+        form(
+          {
+            workspaceId,
+            folderId: folder.id,
+            access: "roles",
+            hideFromUnauthorized: "1",
+            confirmRestrict: hidden.confirmKey ?? "",
+          },
+          [roleA],
+        ),
+      );
+      assert.equal(confirmed.ok, true, confirmed.ok ? "" : confirmed.error);
+    } else {
+      assert.equal(hidden.ok, true, hidden.ok ? "" : hidden.error);
+    }
+    const hiddenStored = await folderState(folder.id);
+    assert.equal(hiddenStored.hideFromUnauthorized, true);
+  });
+
+  it("rejects a stale matrix save and an omitted expectedUpdatedAt", async () => {
+    sessionToken = ownerToken;
+    const folder = await prisma.folder.create({
+      data: {
+        workspaceId,
+        name: `${stamp}-stale-matrix`,
+        hideFromUnauthorized: true,
+        requiredRoles: {
+          create: {
+            roleId: roleA,
+            canView: true,
+            canClaim: true,
+            canReview: false,
+            canAdmin: false,
+          },
+        },
+      },
+    });
+    const staleStamp = folder.updatedAt.toISOString();
+    const first = await setFolderRolePermissionsAction(
+      null,
+      form({
+        workspaceId,
+        folderId: folder.id,
+        roleId: roleA,
+        canView: "1",
+        canClaim: "1",
+        canReview: "1",
+        canAdmin: "0",
+        expectedUpdatedAt: staleStamp,
+      }),
+    );
+    if (!first.ok && first.needsConfirm) {
+      const confirmed = await setFolderRolePermissionsAction(
+        null,
+        form({
+          workspaceId,
+          folderId: folder.id,
+          roleId: roleA,
+          canView: "1",
+          canClaim: "1",
+          canReview: "1",
+          canAdmin: "0",
+          expectedUpdatedAt: staleStamp,
+          confirmRestrict: first.confirmKey ?? "",
+        }),
+      );
+      assert.equal(confirmed.ok, true, confirmed.ok ? "" : confirmed.error);
+    } else {
+      assert.equal(first.ok, true, first.ok ? "" : first.error);
+    }
+    const stale = await setFolderRolePermissionsAction(
+      null,
+      form({
+        workspaceId,
+        folderId: folder.id,
+        roleId: roleA,
+        canView: "1",
+        canClaim: "0",
+        canReview: "1",
+        canAdmin: "0",
+        expectedUpdatedAt: staleStamp,
+      }),
+    );
+    assert.equal(stale.ok, false);
+    const stored = await folderState(folder.id);
+    assert.equal(
+      stored.requiredRoles.find((row) => row.roleId === roleA)?.canClaim,
+      true,
+    );
+
+    const { setFolderRolePermissionsAction: rawPerms } = await import(
+      "../app/actions/roles"
+    );
+    const omitted = await rawPerms(
+      null,
+      form({
+        workspaceId,
+        folderId: folder.id,
+        roleId: roleA,
+        canView: "1",
+        canClaim: "1",
+        canReview: "0",
+        canAdmin: "0",
+      }),
+    );
+    assert.equal(omitted.ok, false);
   });
 });

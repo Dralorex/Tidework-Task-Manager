@@ -129,6 +129,9 @@ export async function buildWeeklyDigest(
   const claimedOpen: DigestTaskLine[] = [];
   const inReview: DigestTaskLine[] = [];
   const reviewIds = new Set<string>();
+  const overdueIds = new Set<string>();
+  const dueSoonIds = new Set<string>();
+  const claimedIds = new Set<string>();
   let skip = 0;
   let pages = 0;
   let exhausted = accessibleFolderIds.size === 0;
@@ -178,10 +181,20 @@ export async function buildWeeklyDigest(
         todayKey,
         weekEndKey,
       );
-      if (bucket === "overdue") overdue.push(line);
-      else if (bucket === "dueSoon") dueSoon.push(line);
-      if (mine && (task.status === "CLAIMED" || task.status === "OPEN")) {
+      if (bucket === "overdue" && !overdueIds.has(task.id)) {
+        overdue.push(line);
+        overdueIds.add(task.id);
+      } else if (bucket === "dueSoon" && !dueSoonIds.has(task.id)) {
+        dueSoon.push(line);
+        dueSoonIds.add(task.id);
+      }
+      if (
+        mine &&
+        (task.status === "CLAIMED" || task.status === "OPEN") &&
+        !claimedIds.has(task.id)
+      ) {
         claimedOpen.push(line);
+        claimedIds.add(task.id);
       }
       if (mine && task.status === "IN_REVIEW" && !reviewIds.has(task.id)) {
         inReview.push(line);
@@ -246,7 +259,7 @@ function listHtml(
   base: string,
   truncated = false,
 ) {
-  if (items.length === 0) return "";
+  if (items.length === 0 && !truncated) return "";
   const rows = items
     .map((t) => {
       const href = `${base}/app/w/${t.workspaceId}?folder=${t.folderId}`;
@@ -269,7 +282,7 @@ function listText(
   base: string,
   truncated = false,
 ) {
-  if (items.length === 0) return "";
+  if (items.length === 0 && !truncated) return "";
   const rows = items
     .map((t) => {
       const href = `${base}/app/w/${t.workspaceId}?folder=${t.folderId}`;
@@ -283,7 +296,13 @@ function listText(
 
 export function weeklyDigestEmail(payload: WeeklyDigestPayload) {
   const base = getAppBaseUrl();
+  const truncatedAny =
+    payload.truncated.overdue ||
+    payload.truncated.dueSoon ||
+    payload.truncated.inReview ||
+    payload.truncated.claimedOpen;
   const empty =
+    !truncatedAny &&
     payload.overdue.length === 0 &&
     payload.dueSoon.length === 0 &&
     payload.inReview.length === 0 &&

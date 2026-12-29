@@ -604,7 +604,7 @@ export async function acceptInviteAction(
     if (bumpedBy > 0 && accepted?.status !== "ACCEPTED") {
       try {
         const { compensateInviteBump } = await import("@/lib/billing-sync");
-        await compensateInviteBump(invite.id);
+        await compensateInviteBump(invite.id, { required: true });
       } catch (compErr) {
         const { enqueueSeatSyncRetry } = await import("@/lib/billing-sync");
         await enqueueSeatSyncRetry(billingWorkspaceId, compErr);
@@ -657,11 +657,14 @@ export async function declineInviteAction(
     }
   }
 
+  const declined = await prisma.invite.updateMany({
+    where: { id: invite.id, status: "PENDING" },
+    data: { status: "DECLINED" },
+  });
+  if (declined.count !== 1) {
+    return { ok: false, error: "Invite is invalid or expired." };
+  }
   await prisma.$transaction([
-    prisma.invite.update({
-      where: { id: invite.id },
-      data: { status: "DECLINED" },
-    }),
     prisma.notification.updateMany({
       where: {
         userId: user.id,
@@ -832,7 +835,10 @@ export async function kickMemberAction(
     return { ok: false, error: "Admins can’t remove other admins." };
   }
 
-  await prisma.membership.delete({ where: { id: target.id } });
+  await prisma.$transaction(async (tx) => {
+    await tx.$executeRaw`SELECT id FROM "Workspace" WHERE id = ${workspaceId} FOR UPDATE`;
+    await tx.membership.delete({ where: { id: target.id } });
+  });
   const { syncWorkspaceGroupMembers } = await import("@/lib/workspace-group-chats");
   await syncWorkspaceGroupMembers(workspaceId);
   revalidatePath("/app");
@@ -872,40 +878,62 @@ export async function updateApprovalRequiredAction(
     if (membershipId) expectedMembership.set(userId, membershipId);
   });
 
-  const members = await prisma.membership.findMany({
-    where: { workspaceId, userId: { in: [...new Set(listedIds)] } },
-    select: { id: true, userId: true, role: true },
-  });
   if (listedIds.length === 0) {
-    return { ok: true };
-  }
-  if (members.length !== new Set(listedIds).size) {
     return {
       ok: false,
       error: "Those approval settings are out of date. Reload and try again.",
     };
   }
-  const stale = members.some((member) => {
-    const expected = expectedMembership.get(member.userId);
-    return Boolean(expected && expected !== member.id);
-  });
-  if (stale || expectedMembership.size !== new Set(listedIds).size) {
+  if (new Set(listedIds).size !== listedIds.length) {
     return {
       ok: false,
       error: "Those approval settings are out of date. Reload and try again.",
     };
   }
+  const expectedApproval = formData
+    .getAll("expectedMustSendApproval")
+    .map((value) => String(value).trim());
 
-  await prisma.$transaction(
-    members.map((member) =>
-      prisma.membership.update({
+  const saved = await prisma.$transaction(async (tx) => {
+    await tx.$executeRaw`SELECT id FROM "Workspace" WHERE id = ${workspaceId} FOR UPDATE`;
+    const members = await tx.membership.findMany({
+      where: { workspaceId, userId: { in: listedIds } },
+      select: { id: true, userId: true, role: true, mustSendApproval: true },
+    });
+    if (members.length !== listedIds.length) return false;
+    const stale = members.some((member, index) => {
+      const expected = expectedMembership.get(member.userId);
+      const expectedFlag = expectedApproval[listedIds.indexOf(member.userId)];
+      return (
+        Boolean(expected && expected !== member.id) ||
+        (expectedFlag != null &&
+          expectedFlag !== "" &&
+          (expectedFlag === "1") !== member.mustSendApproval)
+      );
+    });
+    if (stale || expectedMembership.size !== listedIds.length) return false;
+    for (const member of members) {
+      await tx.$executeRaw`SELECT id FROM "Membership" WHERE id = ${member.id} FOR UPDATE`;
+      const locked = await tx.membership.findUnique({
         where: { id: member.id },
-        data: {
-          mustSendApproval: requiredIds.has(member.userId),
-        },
-      }),
-    ),
-  );
+        select: { id: true, mustSendApproval: true },
+      });
+      if (!locked || locked.id !== expectedMembership.get(member.userId)) {
+        return false;
+      }
+      await tx.membership.update({
+        where: { id: member.id },
+        data: { mustSendApproval: requiredIds.has(member.userId) },
+      });
+    }
+    return true;
+  });
+  if (!saved) {
+    return {
+      ok: false,
+      error: "Those approval settings are out of date. Reload and try again.",
+    };
+  }
 
   touched(workspaceId);
   return { ok: true };

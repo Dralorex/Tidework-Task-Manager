@@ -93,18 +93,14 @@ export async function countOrgPendingInvites(
     status: "PENDING" as const,
     expiresAt: { gt: new Date() },
   };
-  if (!organizationId) {
-    const invites = await client.invite.findMany({
-      where: { workspaceId, ...pendingWhere },
-      select: { targetUsername: true, targetEmail: true },
-    });
-    return distinctInviteTargets(invites).size;
-  }
-  const workspaces = await client.workspace.findMany({
-    where: { organizationId, pendingDeleteAt: null },
-    select: { id: true },
-  });
-  const workspaceIds = workspaces.map((row) => row.id);
+  const workspaceIds = organizationId
+    ? (
+        await client.workspace.findMany({
+          where: { organizationId, pendingDeleteAt: null },
+          select: { id: true },
+        })
+      ).map((row) => row.id)
+    : [workspaceId];
   const [invites, members] = await Promise.all([
     client.invite.findMany({
       where: { workspaceId: { in: workspaceIds }, ...pendingWhere },
@@ -115,12 +111,14 @@ export async function countOrgPendingInvites(
       select: { user: { select: { username: true, email: true } } },
     }),
   ]);
-  const memberKeys = new Set<string>();
-  for (const member of members) {
-    if (member.user.username) memberKeys.add(`u:${member.user.username}`);
-    if (member.user.email) memberKeys.add(`e:${member.user.email.toLowerCase()}`);
-  }
-  const targets = distinctInviteTargets(invites);
+  const targets = await distinctInviteTargets(invites, client);
+  const memberKeys = await distinctInviteTargets(
+    members.map((member) => ({
+      targetUsername: member.user.username,
+      targetEmail: member.user.email,
+    })),
+    client,
+  );
   let extra = 0;
   for (const key of targets) {
     if (!memberKeys.has(key)) extra += 1;
@@ -128,13 +126,59 @@ export async function countOrgPendingInvites(
   return extra;
 }
 
-function distinctInviteTargets(
+async function distinctInviteTargets(
   invites: Array<{ targetUsername: string | null; targetEmail: string | null }>,
+  client: EntitlementClient,
 ) {
+  const usernames = [
+    ...new Set(
+      invites
+        .map((invite) => invite.targetUsername?.trim().toLowerCase())
+        .filter((value): value is string => Boolean(value)),
+    ),
+  ];
+  const emails = [
+    ...new Set(
+      invites
+        .map((invite) => invite.targetEmail?.trim().toLowerCase())
+        .filter((value): value is string => Boolean(value)),
+    ),
+  ];
+  const users =
+    usernames.length + emails.length === 0
+      ? []
+      : await client.user.findMany({
+          where: {
+            OR: [
+              ...(usernames.length > 0
+                ? [{ username: { in: usernames, mode: "insensitive" as const } }]
+                : []),
+              ...(emails.length > 0
+                ? [{ email: { in: emails, mode: "insensitive" as const } }]
+                : []),
+            ],
+          },
+          select: { id: true, username: true, email: true },
+        });
+  const byUsername = new Map(
+    users.map((user) => [user.username.toLowerCase(), user.id] as const),
+  );
+  const byEmail = new Map(
+    users
+      .filter((user) => user.email)
+      .map((user) => [user.email!.toLowerCase(), user.id] as const),
+  );
   const keys = new Set<string>();
   for (const invite of invites) {
-    if (invite.targetUsername) keys.add(`u:${invite.targetUsername}`);
-    else if (invite.targetEmail) keys.add(`e:${invite.targetEmail.toLowerCase()}`);
+    const username = invite.targetUsername?.trim().toLowerCase() ?? "";
+    const email = invite.targetEmail?.trim().toLowerCase() ?? "";
+    const userId =
+      (username && byUsername.get(username)) ||
+      (email && byEmail.get(email)) ||
+      null;
+    if (userId) keys.add(`id:${userId}`);
+    else if (username) keys.add(`u:${username}`);
+    else if (email) keys.add(`e:${email}`);
   }
   return keys;
 }

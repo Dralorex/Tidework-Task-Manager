@@ -65,10 +65,13 @@ type SaveBillingLocationAction =
   typeof import("../app/actions/billing").saveBillingLocationAction;
 type DeclineInviteAction =
   typeof import("../app/actions/workspaces").declineInviteAction;
+type AcceptInviteAction =
+  typeof import("../app/actions/workspaces").acceptInviteAction;
 
 let inviteMemberAction: InviteMemberAction;
 let saveBillingLocationAction: SaveBillingLocationAction;
 let declineInviteAction: DeclineInviteAction;
+let acceptInviteAction: AcceptInviteAction;
 
 let ownerToken = "";
 let ownerId = "";
@@ -123,7 +126,9 @@ describe(
     before(async () => {
       ({ inviteMemberAction } = await import("../app/actions/workspaces"));
       ({ saveBillingLocationAction } = await import("../app/actions/billing"));
-      ({ declineInviteAction } = await import("../app/actions/workspaces"));
+      ({ declineInviteAction, acceptInviteAction } = await import(
+        "../app/actions/workspaces"
+      ));
 
       const owner = await makeUser("owner");
       ownerId = owner.id;
@@ -620,6 +625,50 @@ describe(
         where: { id: invite.id },
       });
       assert.equal(after.status, "DECLINED");
+    });
+
+    it("decline after accept does not flip an accepted invite", async () => {
+      sessionToken = ownerToken;
+      const invitee = await makeUser("decline-after-accept");
+      const invited = await inviteMemberAction(
+        null,
+        form({
+          workspaceId: bumpWorkspaceId,
+          target: invitee.username,
+          role: "MEMBER",
+        }),
+      );
+      assert.equal(invited.ok, true, invited.ok ? "" : invited.error);
+      const invite = await prisma.invite.findFirstOrThrow({
+        where: {
+          workspaceId: bumpWorkspaceId,
+          targetUsername: invitee.username,
+        },
+      });
+      const token = await makeSession(invitee.id);
+      sessionToken = token;
+      await acceptInviteAction(null, form({ token: invite.token })).catch(
+        (err: unknown) => {
+          const digest =
+            err && typeof err === "object" && "digest" in err
+              ? String((err as { digest?: string }).digest ?? "")
+              : "";
+          if (!digest.startsWith("NEXT_REDIRECT")) throw err;
+        },
+      );
+      const accepted = await prisma.invite.findUniqueOrThrow({
+        where: { id: invite.id },
+      });
+      assert.equal(accepted.status, "ACCEPTED");
+      const declined = await declineInviteAction(
+        null,
+        form({ token: invite.token }),
+      );
+      assert.equal(declined.ok, false);
+      const after = await prisma.invite.findUniqueOrThrow({
+        where: { id: invite.id },
+      });
+      assert.equal(after.status, "ACCEPTED");
     });
   },
 );

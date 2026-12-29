@@ -47,11 +47,8 @@ async function requireCommentTask(taskId: string, userId: string) {
 }
 
 async function folderAlwaysAccessible(folderId: string) {
-  const folder = await prisma.folder.findUnique({
-    where: { id: folderId },
-    select: { alwaysAccessible: true },
-  });
-  return Boolean(folder?.alwaysAccessible);
+  const { folderTreeAlwaysAccessible } = await import("@/lib/folder-access");
+  return folderTreeAlwaysAccessible(folderId);
 }
 
 async function requireCommentWrite(taskId: string, userId: string) {
@@ -115,6 +112,7 @@ async function notifyMentions(opts: {
       userId: { in: [...mentioned] },
       type: "TASK_MENTION",
       meta: { contains: opts.commentId },
+      createdAt: { gte: new Date(Date.now() - 2 * 60 * 1000) },
     },
     select: { userId: true },
   });
@@ -170,15 +168,63 @@ export async function postTaskCommentAction(
 
   const comment = await prisma.$transaction(async (tx) => {
     await tx.$executeRaw`SELECT id FROM "Task" WHERE id = ${taskId} FOR UPDATE`;
+    const live = await tx.task.findFirst({
+      where: { id: taskId, deletedAt: null },
+      select: { id: true, folderId: true, createdById: true, workspaceId: true },
+    });
+    if (!live) throw new Error("Task not found.");
+    const member = await tx.membership.findUnique({
+      where: {
+        workspaceId_userId: { workspaceId: live.workspaceId, userId: user.id },
+      },
+    });
+    if (!member) throw new Error("Task not found.");
+    const { folderTreeAlwaysAccessible, loadMembershipFolderAccess, canFolderPermission } =
+      await import("@/lib/folder-access");
+    const alwaysAccessible = await folderTreeAlwaysAccessible(live.folderId, tx);
+    if (
+      !canManagePeople(member.role) &&
+      !(live.createdById === user.id && !alwaysAccessible)
+    ) {
+      const accessNow = await loadMembershipFolderAccess({
+        workspaceId: live.workspaceId,
+        membershipId: member.id,
+        membershipRole: member.role,
+        db: tx,
+      });
+      if (
+        !canFolderPermission(
+          live.folderId,
+          accessNow.byId,
+          accessNow.userRoleIds,
+          "claim",
+          { membershipRole: member.role },
+        )
+      ) {
+        throw new Error("You can’t comment on this task.");
+      }
+    }
     const existing = await tx.taskComment.findFirst({
-      where: { taskId, authorId: user.id, body, deletedAt: null },
+      where: {
+        taskId,
+        authorId: user.id,
+        body,
+        deletedAt: null,
+        createdAt: { gte: new Date(Date.now() - 2 * 60 * 1000) },
+      },
       orderBy: { createdAt: "desc" },
     });
     if (existing) return existing;
     return tx.taskComment.create({
       data: { taskId, authorId: user.id, body },
     });
+  }).catch((error: unknown) => {
+    const message = error instanceof Error ? error.message : "Task not found.";
+    return { error: message };
   });
+  if ("error" in comment) {
+    return { ok: false, error: comment.error };
+  }
   await prisma.taskCommentRead.upsert({
     where: { userId_taskId: { userId: user.id, taskId } },
     create: { userId: user.id, taskId, lastReadAt: new Date() },
@@ -235,11 +281,55 @@ export async function editTaskCommentAction(
   }
 
   if (comment.body !== body) {
-    const edited = await prisma.taskComment.updateMany({
-      where: { id: comment.id, deletedAt: null, body: comment.body },
-      data: { body },
+    const edited = await prisma.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT id FROM "Task" WHERE id = ${comment.taskId} FOR UPDATE`;
+      const live = await tx.task.findFirst({
+        where: { id: comment.taskId, deletedAt: null },
+        select: { id: true, folderId: true, createdById: true, workspaceId: true },
+      });
+      if (!live) return 0;
+      const member = await tx.membership.findUnique({
+        where: {
+          workspaceId_userId: {
+            workspaceId: live.workspaceId,
+            userId: user.id,
+          },
+        },
+      });
+      if (!member) return 0;
+      const { folderTreeAlwaysAccessible, loadMembershipFolderAccess, canFolderPermission } =
+        await import("@/lib/folder-access");
+      const alwaysAccessible = await folderTreeAlwaysAccessible(live.folderId, tx);
+      if (
+        !canManagePeople(member.role) &&
+        !(live.createdById === user.id && !alwaysAccessible)
+      ) {
+        const accessNow = await loadMembershipFolderAccess({
+          workspaceId: live.workspaceId,
+          membershipId: member.id,
+          membershipRole: member.role,
+          db: tx,
+        });
+        if (
+          !canFolderPermission(
+            live.folderId,
+            accessNow.byId,
+            accessNow.userRoleIds,
+            "claim",
+            { membershipRole: member.role },
+          )
+        ) {
+          return 0;
+        }
+      }
+      return (
+        await tx.taskComment.updateMany({
+          where: { id: comment.id, deletedAt: null, body: comment.body },
+          data: { body },
+        })
+      ).count;
     });
-    if (edited.count !== 1) return { ok: false, error: "Task not found." };
+    if (edited !== 1) return { ok: false, error: "Task not found." };
   }
   try {
     await notifyMentions({
@@ -283,11 +373,56 @@ export async function deleteTaskCommentAction(
     if (!write.ok) return write;
   }
 
-  const deleted = await prisma.taskComment.updateMany({
-    where: { id: comment.id, deletedAt: null },
-    data: { deletedAt: new Date(), body: "" },
+  const deleted = await prisma.$transaction(async (tx) => {
+    await tx.$executeRaw`SELECT id FROM "Task" WHERE id = ${comment.taskId} FOR UPDATE`;
+    const live = await tx.task.findFirst({
+      where: { id: comment.taskId, deletedAt: null },
+      select: { id: true, folderId: true, createdById: true, workspaceId: true },
+    });
+    if (!live) return 0;
+    const member = await tx.membership.findUnique({
+      where: {
+        workspaceId_userId: {
+          workspaceId: live.workspaceId,
+          userId: user.id,
+        },
+      },
+    });
+    if (!member) return 0;
+    if (comment.authorId === user.id && !canManagePeople(member.role)) {
+      const { folderTreeAlwaysAccessible, loadMembershipFolderAccess, canFolderPermission } =
+        await import("@/lib/folder-access");
+      const alwaysAccessible = await folderTreeAlwaysAccessible(live.folderId, tx);
+      if (!(live.createdById === user.id && !alwaysAccessible)) {
+        const accessNow = await loadMembershipFolderAccess({
+          workspaceId: live.workspaceId,
+          membershipId: member.id,
+          membershipRole: member.role,
+          db: tx,
+        });
+        if (
+          !canFolderPermission(
+            live.folderId,
+            accessNow.byId,
+            accessNow.userRoleIds,
+            "claim",
+            { membershipRole: member.role },
+          )
+        ) {
+          return 0;
+        }
+      }
+    } else if (comment.authorId !== user.id && !canManagePeople(member.role)) {
+      return 0;
+    }
+    return (
+      await tx.taskComment.updateMany({
+        where: { id: comment.id, deletedAt: null },
+        data: { deletedAt: new Date(), body: "" },
+      })
+    ).count;
   });
-  if (deleted.count !== 1) return { ok: false, error: "Task not found." };
+  if (deleted !== 1) return { ok: false, error: "Task not found." };
   touch(access.task.workspaceId);
   return { ok: true };
 }

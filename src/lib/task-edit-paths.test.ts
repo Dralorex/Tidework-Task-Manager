@@ -725,14 +725,14 @@ describe("secondary task edit paths", { skip: skipDb ? "Needs a local or test-na
       createdById: claimMember.userId,
     });
     asActor(workspaceAdmin);
-    const original = prisma.task.updateMany.bind(prisma.task);
-    prisma.task.updateMany = (async (args: Parameters<typeof original>[0]) => {
+    const originalTx = prisma.$transaction.bind(prisma);
+    prisma.$transaction = (async (...args: Parameters<typeof originalTx>) => {
       await prisma.task.update({
         where: { id: assigned.id },
         data: { status: "CLAIMED", assigneeId: claimMember.userId },
       });
-      return original(args);
-    }) as unknown as typeof prisma.task.updateMany;
+      return originalTx(...args);
+    }) as unknown as typeof prisma.$transaction;
     try {
       const result = await assignTaskAction(
         null,
@@ -744,7 +744,7 @@ describe("secondary task edit paths", { skip: skipDb ? "Needs a local or test-na
       );
       assert.equal(result.ok, false);
     } finally {
-      prisma.task.updateMany = original;
+      prisma.$transaction = originalTx;
     }
     const afterAssign = await prisma.task.findUniqueOrThrow({
       where: { id: assigned.id },
@@ -756,6 +756,7 @@ describe("secondary task edit paths", { skip: skipDb ? "Needs a local or test-na
       createdById: claimMember.userId,
     });
     asActor(claimMember);
+    const original = prisma.task.updateMany.bind(prisma.task);
     prisma.task.updateMany = (async (args: Parameters<typeof original>[0]) => {
       await prisma.task.update({
         where: { id: claimable.id },
@@ -1195,6 +1196,7 @@ describe("secondary task edit paths", { skip: skipDb ? "Needs a local or test-na
         grantForm.set("canClaim", "1");
         grantForm.set("canReview", "1");
         grantForm.set("canAdmin", "0");
+        grantForm.set("expectedUpdatedAt", folderBefore.updatedAt.toISOString());
         return grantForm;
       })(),
     );
@@ -1207,6 +1209,7 @@ describe("secondary task edit paths", { skip: skipDb ? "Needs a local or test-na
       confirmForm.set("canClaim", "1");
       confirmForm.set("canReview", "1");
       confirmForm.set("canAdmin", "0");
+      confirmForm.set("expectedUpdatedAt", folderBefore.updatedAt.toISOString());
       confirmForm.set("confirmRestrict", grantSave.confirmKey ?? "");
       const confirmed = await setFolderRolePermissionsAction(null, confirmForm);
       assert.equal(confirmed.ok, true, confirmed.ok ? "" : confirmed.error);

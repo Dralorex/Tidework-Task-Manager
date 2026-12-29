@@ -26,6 +26,7 @@ export function FolderActions({
   alwaysAccessible = false,
   moveOptions = [],
   currentParentId = null,
+  folderUpdatedAt = "",
 }: {
   workspaceId: string;
   folderId: string;
@@ -36,6 +37,7 @@ export function FolderActions({
   hideFromUnauthorized?: boolean;
   alwaysVisible?: boolean;
   alwaysAccessible?: boolean;
+  folderUpdatedAt?: string;
   /** Nest destinations (self + descendants already excluded). */
   moveOptions?: FolderMoveOption[];
   currentParentId?: string | null;
@@ -83,13 +85,17 @@ export function FolderActions({
     fd.set("workspaceId", workspaceId);
     fd.set("folderId", folderId);
     fd.set("name", name.trim());
-    const result = await renameFolderAction(null, fd);
-    if (result?.ok) {
-      setRenaming(false);
-      setOpen(false);
-      router.refresh();
-    } else {
-      alert(result?.error ?? "Could not rename that folder.");
+    try {
+      const result = await renameFolderAction(null, fd);
+      if (result?.ok) {
+        setRenaming(false);
+        setOpen(false);
+        router.refresh();
+      } else {
+        alert(result?.error ?? "Could not rename that folder.");
+      }
+    } catch {
+      alert("Could not rename that folder.");
     }
   }
 
@@ -100,12 +106,17 @@ export function FolderActions({
     const fd = new FormData();
     fd.set("workspaceId", workspaceId);
     fd.set("folderId", folderId);
-    const result = await deleteFolderAction(null, fd);
-    setOpen(false);
-    if (result?.ok) {
-      if (result.resetUrl) router.push(result.resetUrl);
-      else router.refresh();
-    } else alert(result?.error ?? "Could not delete that folder.");
+    try {
+      const result = await deleteFolderAction(null, fd);
+      setOpen(false);
+      if (result?.ok) {
+        if (result.resetUrl) router.push(result.resetUrl);
+        else router.refresh();
+      } else alert(result?.error ?? "Could not delete that folder.");
+    } catch {
+      setOpen(false);
+      alert("Could not delete that folder.");
+    }
   }
 
   function saveAccess() {
@@ -121,6 +132,7 @@ export function FolderActions({
       fd.set("hideFromUnauthorized", hideUnauthorized ? "1" : "0");
       fd.set("alwaysVisible", alwaysShow ? "1" : "0");
       fd.set("alwaysAccessible", alwaysAccess ? "1" : "0");
+      if (folderUpdatedAt) fd.set("expectedUpdatedAt", folderUpdatedAt);
       let result = await setFolderRolesAction(null, fd);
       if (!result) {
         setError("Could not save folder access. Try again.");
@@ -160,13 +172,17 @@ export function FolderActions({
       fd.set("workspaceId", workspaceId);
       fd.set("folderId", folderId);
       fd.set("parentId", moveParentId);
-      const result = await moveFolderAction(null, fd);
-      if (!result || !result.ok) {
-        setError(result?.error ?? "Could not move that folder.");
-        return;
+      try {
+        const result = await moveFolderAction(null, fd);
+        if (!result || !result.ok) {
+          setError(result?.error ?? "Could not move that folder.");
+          return;
+        }
+        close();
+        router.refresh();
+      } catch {
+        setError("Could not move that folder.");
       }
-      close();
-      router.refresh();
     });
   }
 

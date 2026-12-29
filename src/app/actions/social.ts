@@ -902,7 +902,16 @@ export async function leaveChatAction(
     return { ok: true };
   }
 
-  await prisma.chatMember.delete({ where: { id: member.id } });
+  await prisma.$transaction(async (tx) => {
+    if (member.group.workspaceId) {
+      await tx.$executeRaw`SELECT id FROM "Workspace" WHERE id = ${member.group.workspaceId} FOR UPDATE`;
+    }
+    if (member.group.parentGroupId) {
+      await tx.$executeRaw`SELECT id FROM "ChatGroup" WHERE id = ${member.group.parentGroupId} FOR UPDATE`;
+    }
+    await tx.$executeRaw`SELECT id FROM "ChatGroup" WHERE id = ${groupId} FOR UPDATE`;
+    await tx.chatMember.delete({ where: { id: member.id } });
+  });
 
   await prisma.notification.updateMany({
     where: {

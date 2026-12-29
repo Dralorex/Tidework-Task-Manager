@@ -119,7 +119,9 @@ export async function createCheckoutSubscription(opts: {
   const stripe = getStripe();
   if (!stripe) throw new Error("Stripe is not configured.");
 
-  const seats = Math.max(opts.seats, 5);
+  const { billingWorkspaceId } = await resolveBillingWorkspaceId(opts.workspaceId);
+  opts = { ...opts, workspaceId: billingWorkspaceId };
+  const seats = Math.max(0, Math.floor(opts.seats));
   const baseCents = baseFeeCents(opts.plan, opts.interval);
   const seatCents =
     opts.interval === "YEARLY"
@@ -232,6 +234,7 @@ export async function syncSubscriptionToWorkspace(
   }
 
   await withBillingSeatSerialization(workspaceId, async (billingWorkspaceId) => {
+    await fenceCurrentSeatOp(billingWorkspaceId);
     await syncSubscriptionToWorkspaceLocked(subscription, billingWorkspaceId);
   });
 }
@@ -248,10 +251,10 @@ async function syncSubscriptionToWorkspaceLocked(
     return;
   }
 
-  const seats = Math.max(
-    5,
-    Number.parseInt(subscription.metadata?.seats ?? "5", 10) || 5,
-  );
+  const parsedSeats = Number.parseInt(subscription.metadata?.seats ?? "", 10);
+  const seats = Number.isFinite(parsedSeats)
+    ? Math.max(0, parsedSeats)
+    : SEAT_FREE_INCLUDED;
   const interval = intervalFromStripe(
     subscription.items.data[0]?.price?.recurring?.interval ??
       subscription.metadata?.interval?.toLowerCase(),
@@ -310,12 +313,20 @@ async function syncSubscriptionToWorkspaceLocked(
 
   const effectivePlan: PlanId =
     status === "CANCELED" || status === "UNPAID" ? "FREE" : (plan as PlanId) ?? "FREE";
+  if (
+    effectivePlan !== "FREE" &&
+    status !== "CANCELED" &&
+    status !== "UNPAID" &&
+    !baseItem
+  ) {
+    throw new Error("Paid subscription is missing its base item.");
+  }
   const freeCap = PLANS.FREE.maxSeats ?? 10;
   const storedSeatsFromStripe =
     effectivePlan === "FREE"
       ? status === "CANCELED" || status === "UNPAID"
         ? SEAT_FREE_INCLUDED
-        : Math.min(freeCap, Math.max(SEAT_FREE_INCLUDED, seats))
+        : Math.min(freeCap, Math.max(0, seats))
       : seats;
 
   const { billingWorkspaceId } = await resolveBillingWorkspaceId(workspaceId);
@@ -343,7 +354,7 @@ async function syncSubscriptionToWorkspaceLocked(
         );
   const storedSeats =
     effectivePlan === "FREE"
-      ? Math.min(freeCap, Math.max(SEAT_FREE_INCLUDED, stripeTruthSeats))
+      ? Math.min(freeCap, Math.max(0, stripeTruthSeats))
       : stripeTruthSeats;
   const existing = currentBilling;
   const timedDiscount = Boolean(
@@ -368,23 +379,37 @@ async function syncSubscriptionToWorkspaceLocked(
     return;
   }
 
-  await prisma.workspaceBilling.upsert({
+  const fence = currentSeatOp()?.fence;
+  if (fence == null) {
+    throw new Error("Seat change is missing its billing lock.");
+  }
+  const existingRow = await prisma.workspaceBilling.findUnique({
     where: { workspaceId },
-    create: {
-      workspaceId,
-      plan: effectivePlan,
-      interval: storedSeats > SEAT_FREE_INCLUDED || effectivePlan !== "FREE" ? interval : null,
-      status: effectivePlan === "FREE" ? "ACTIVE" : status,
-      seatQuantity: storedSeats,
-      stripeSubscriptionId: subscription.id,
-      stripeBaseItemId: baseItem,
-      stripeSeatItemId: seatItem,
-      currentPeriodStart: periodStart,
-      currentPeriodEnd: periodEnd,
-      cancelAtPeriodEnd: Boolean(subscription.cancel_at_period_end),
-      paymentGraceUntil: status === "PAST_DUE" ? new Date(Date.now() + GRACE_MS) : null,
-    },
-    update: {
+    select: { id: true },
+  });
+  if (!existingRow) {
+    await prisma.workspaceBilling.create({
+      data: {
+        workspaceId,
+        plan: effectivePlan,
+        interval: storedSeats > SEAT_FREE_INCLUDED || effectivePlan !== "FREE" ? interval : null,
+        status: effectivePlan === "FREE" ? "ACTIVE" : status,
+        seatQuantity: storedSeats,
+        stripeSubscriptionId: subscription.id,
+        stripeBaseItemId: baseItem,
+        stripeSeatItemId: seatItem,
+        currentPeriodStart: periodStart,
+        currentPeriodEnd: periodEnd,
+        cancelAtPeriodEnd: Boolean(subscription.cancel_at_period_end),
+        paymentGraceUntil: status === "PAST_DUE" ? new Date(Date.now() + GRACE_MS) : null,
+        seatSyncFence: fence,
+      },
+    });
+    return;
+  }
+  const synced = await prisma.workspaceBilling.updateMany({
+    where: { workspaceId, seatSyncFence: fence },
+    data: {
       plan: effectivePlan,
       interval: storedSeats > SEAT_FREE_INCLUDED || effectivePlan !== "FREE" ? interval : null,
       status: effectivePlan === "FREE" ? "ACTIVE" : status,
@@ -404,6 +429,9 @@ async function syncSubscriptionToWorkspaceLocked(
         : {}),
     },
   });
+  if (synced.count !== 1) {
+    throw new Error("Seat change was overtaken.");
+  }
 }
 
 type SeatBillingRow = {
@@ -510,7 +538,7 @@ function seatFingerprint(
     billing.interval ?? "none",
     taxUse,
     billing.stripeSubscriptionId ?? "none",
-    String(Math.max(intent?.seats ?? seats, 5)),
+    String(intent?.seats ?? seats),
     seatItemId(billing) ?? "none",
     intent?.coupon ?? billing.stripeCouponId ?? "none",
     billing.pendingPlan ?? "none",
@@ -648,6 +676,12 @@ async function writeBillingIfFence(
     stripeBaseItemId?: string | null;
     pendingSeatQuantity?: number | null;
     pendingEffectiveAt?: Date | null;
+    pendingPlan?: PlanId | null;
+    plan?: PlanId;
+    taxUse?: string;
+    autoCloseEmptySeats?: boolean;
+    stripeSubscriptionId?: string | null;
+    interval?: BillingInterval | null;
   },
 ) {
   const updated = await prisma.workspaceBilling.updateMany({
@@ -803,9 +837,7 @@ async function seatsFromStripeSubscription(
   );
   const seatItem = identified.seatItem;
   if (!seatItem) {
-    return metadataSeats <= SEAT_FREE_INCLUDED
-      ? SEAT_FREE_INCLUDED
-      : metadataSeats;
+    return Math.max(0, metadataSeats);
   }
   if (seatItem.quantity != null && seatItem.quantity !== 1) {
     throw new Error("Stripe seat item quantity does not match the saved seat count.");
@@ -858,7 +890,7 @@ async function syncStripeSeatsFromBilling(opts: {
   }
   if (!opts.billing.interval) throw new Error("Missing billing interval.");
 
-  const seats = Math.max(opts.seats, 5);
+  const seats = Math.max(0, opts.seats);
   const seatCents =
     opts.billing.interval === "YEARLY"
       ? seatPortionCents(seats) * 10
@@ -883,6 +915,21 @@ async function syncStripeSeatsFromBilling(opts: {
       existingSeatItemId = null;
     }
   }
+  let liveBaseItemId = latest.stripeBaseItemId;
+  if (latest.plan !== "FREE") {
+    liveBaseItemId = await adoptLiveBaseItem({
+      stripe,
+      subscriptionId: opts.billing.stripeSubscriptionId,
+      storedId: latest.stripeBaseItemId,
+      billingWorkspaceId: opts.billingWorkspaceId,
+      fence: opts.fence,
+      interval: opts.billing.interval ?? "MONTHLY",
+      plan: latest.plan as PlanId,
+    });
+    if (latest.stripeBaseItemId && !liveBaseItemId) {
+      throw new Error("Paid subscription is missing its base item.");
+    }
+  }
   existingSeatItemId = await adoptLiveSeatItem({
     stripe,
     subscriptionId: opts.billing.stripeSubscriptionId,
@@ -890,7 +937,7 @@ async function syncStripeSeatsFromBilling(opts: {
     storedId: existingSeatItemId,
     billingWorkspaceId: opts.billingWorkspaceId,
     fence: opts.fence,
-    baseItemId: latest.stripeBaseItemId,
+    baseItemId: liveBaseItemId,
   });
   if (
     latest.plan === "FREE" &&
@@ -929,6 +976,14 @@ async function syncStripeSeatsFromBilling(opts: {
     latest.stripeBaseItemId &&
     !latest.stripeSeatItemId
   ) {
+    const baseIsSeat = await liveItemIsSeat(
+      stripe,
+      latest.stripeBaseItemId,
+      seatProductId,
+    );
+    if (!baseIsSeat) {
+      throw new Error("FREE base item is not a seat item.");
+    }
     await writeBillingIfFence(opts.billingWorkspaceId, opts.fence, {
       stripeSeatItemId: latest.stripeBaseItemId,
       stripeBaseItemId: null,
@@ -1163,7 +1218,7 @@ async function runSeatSync(
   if (!preview.stripeSubscriptionId && preview.plan === "FREE") {
     return;
   }
-  const seats = Math.max(seatsFor(preview), 5);
+  const seats = Math.max(0, seatsFor(preview));
   if (preview.compAllPlans) {
     if (writeSeatQuantity) {
       await withBillingSeatLock(billingWorkspaceId, async (tx) => {
@@ -1171,7 +1226,7 @@ async function runSeatSync(
           where: { workspaceId: billingWorkspaceId },
         });
         if (!fresh) throw new Error("Workspace billing is missing.");
-        const lockedSeats = Math.max(seatsFor(fresh), 5);
+        const lockedSeats = Math.max(0, seatsFor(fresh));
         const max = PLANS[fresh.plan as PlanId].maxSeats;
         if (max != null && lockedSeats > max) {
           throw new Error(`${PLANS[fresh.plan as PlanId].name} allows up to ${max} seats.`);
@@ -1191,8 +1246,8 @@ async function runSeatSync(
     });
     if (!billing) throw new Error("Workspace billing is missing.");
     const lockedSeats = Math.max(
+      0,
       writeSeatQuantity ? seatsFor(billing) : billing.seatQuantity,
-      5,
     );
     await syncStripeSeatsFromBilling({
       billingWorkspaceId,
@@ -1245,7 +1300,7 @@ export async function bumpSubscriptionSeats(
 ) {
   await runSeatSync(
     workspaceId,
-    (billing) => Math.max(newSeats, billing.seatQuantity, 5),
+    (billing) => Math.max(newSeats, billing.seatQuantity),
     true,
   );
 }
@@ -1287,7 +1342,7 @@ export async function compensateSeatBump(bumpId: string) {
         select: { seatQuantity: true },
       });
       if (!billing) throw new Error("Workspace billing is missing.");
-      const restored = Math.max(5, billing.seatQuantity - current.amount);
+      const restored = Math.max(0, billing.seatQuantity - current.amount);
       await tx.workspaceBilling.update({
         where: { workspaceId: billingWorkspaceId },
         data: { seatQuantity: restored },
@@ -1429,6 +1484,7 @@ export async function handleCheckoutCompleted(session: Stripe.Checkout.Session) 
   }
   const { billingWorkspaceId } = await resolveBillingWorkspaceId(workspaceId);
   await withBillingSeatSerialization(billingWorkspaceId, async () => {
+    await fenceCurrentSeatOp(billingWorkspaceId);
     if (!subscription.metadata?.workspaceId && session.metadata?.workspaceId) {
       await fenceCurrentSeatOp(billingWorkspaceId);
       subscription = await stripe.subscriptions.update(
@@ -1437,7 +1493,10 @@ export async function handleCheckoutCompleted(session: Stripe.Checkout.Session) 
           metadata: {
             workspaceId: session.metadata.workspaceId,
             plan: session.metadata.plan ?? "",
-            seats: session.metadata.seats ?? "5",
+            seats:
+              session.metadata.seats ??
+              subscription.metadata?.seats ??
+              "",
             interval: session.metadata.interval ?? "MONTHLY",
           },
         },
@@ -1575,7 +1634,13 @@ async function cancelOtherWorkspaceSubscriptions(
   });
   for (const sub of list.data) {
     if (sub.id === keepSubscriptionId) continue;
-    if (sub.metadata?.workspaceId !== workspaceId) continue;
+    const subWorkspaceId = sub.metadata?.workspaceId?.trim() ?? "";
+    if (!subWorkspaceId) continue;
+    if (subWorkspaceId !== workspaceId) {
+      const { billingWorkspaceId: subBillingId } =
+        await resolveBillingWorkspaceId(subWorkspaceId);
+      if (subBillingId !== workspaceId) continue;
+    }
     if (sub.status === "canceled" || sub.status === "incomplete_expired") continue;
     await fenceCurrentSeatOp(workspaceId);
     await stripe.subscriptions.cancel(sub.id, undefined, {
@@ -1690,6 +1755,48 @@ async function adoptLiveSeatItem(opts: {
   return keep;
 }
 
+async function adoptLiveBaseItem(opts: {
+  stripe: Stripe;
+  subscriptionId: string;
+  storedId: string | null;
+  billingWorkspaceId: string;
+  fence: number;
+  interval: BillingInterval;
+  plan: PlanId;
+}) {
+  const listed = await opts.stripe.subscriptionItems.list({
+    subscription: opts.subscriptionId,
+    limit: 100,
+  });
+  const baseAmounts = new Set(planBaseAmounts(opts.interval));
+  const expected = baseFeeCents(opts.plan, opts.interval);
+  const baseItems: string[] = [];
+  for (const item of listed.data) {
+    const priceId = typeof item.price === "string" ? item.price : item.price?.id;
+    if (!priceId) continue;
+    const price = await opts.stripe.prices.retrieve(priceId);
+    if (price.metadata?.seats) continue;
+    if (price.unit_amount === expected || baseAmounts.has(price.unit_amount ?? -1)) {
+      baseItems.push(item.id);
+    }
+  }
+  const storedLive =
+    opts.storedId && listed.data.some((item) => item.id === opts.storedId)
+      ? opts.storedId
+      : null;
+  const keep =
+    storedLive ??
+    baseItems.find((id) => id === opts.storedId) ??
+    baseItems[0] ??
+    null;
+  if (keep && keep !== opts.storedId) {
+    await writeBillingIfFence(opts.billingWorkspaceId, opts.fence, {
+      stripeBaseItemId: keep,
+    });
+  }
+  return keep;
+}
+
 /** Edit the workspace's one subscription. Decreases wait until period end. */
 async function retargetFreeSeatProduct(
   stripe: Stripe,
@@ -1779,7 +1886,7 @@ async function applySubscriptionChangeLocked(opts: {
   if (opts.nextPlan === "FREE") {
     if (billing.plan !== "FREE") return { mode: "checkout" as const };
     const cap = PLANS.FREE.maxSeats ?? 10;
-    const nextSeats = Math.min(cap, Math.max(SEAT_FREE_INCLUDED, opts.nextSeats));
+    const nextSeats = Math.min(cap, Math.max(0, opts.nextSeats));
     if (nextSeats > billing.seatQuantity) {
       await bumpSubscriptionSeats(opts.workspaceId, nextSeats);
     } else if (nextSeats < billing.seatQuantity) {
@@ -1846,11 +1953,12 @@ async function applySubscriptionChangeLocked(opts: {
         { idempotencyKey: seatIdempotency("plan-base-create") },
       );
       const fence = currentSeatOp()?.fence;
-      if (fence != null) {
-        await writeBillingIfFence(opts.workspaceId, fence, {
-          stripeBaseItemId: createdBase.id,
-        });
+      if (fence == null) {
+        throw new Error("Seat change is missing its billing lock.");
       }
+      await writeBillingIfFence(opts.workspaceId, fence, {
+        stripeBaseItemId: createdBase.id,
+      });
       billing.stripeBaseItemId = createdBase.id;
     }
 
@@ -1947,20 +2055,10 @@ async function applySubscriptionChangeLocked(opts: {
       await writeBillingIfFence(opts.workspaceId, fence, {
         seatQuantity: activeSeats,
         stripeSeatItemId: currentSeatItemId,
-      });
-      await prisma.workspaceBilling.update({
-        where: { workspaceId: opts.workspaceId },
-        data: { plan: activePlan },
+        plan: activePlan,
       });
     } else {
-      await prisma.workspaceBilling.update({
-        where: { workspaceId: opts.workspaceId },
-        data: {
-          plan: activePlan,
-          seatQuantity: activeSeats,
-          stripeSeatItemId: currentSeatItemId,
-        },
-      });
+      throw new Error("Seat change is missing its billing lock.");
     }
   } else if (opts.taxUseChanged) {
     // Same plan and seats. Move the current items onto the personal or
@@ -1973,7 +2071,10 @@ async function applySubscriptionChangeLocked(opts: {
       interval,
       { workspaceId: opts.workspaceId, plan: activePlan, taxUse },
     );
-    if (billing.stripeBaseItemId) {
+    const taxDuplicateSeatBase =
+      Boolean(billing.stripeBaseItemId) &&
+      billing.stripeBaseItemId === billing.stripeSeatItemId;
+    if (billing.stripeBaseItemId && !taxDuplicateSeatBase) {
       await fenceCurrentSeatOp(opts.workspaceId);
       await stripe.subscriptionItems.update(
         billing.stripeBaseItemId,
@@ -2044,10 +2145,11 @@ async function applySubscriptionChangeLocked(opts: {
           pendingEffectiveAt: null,
         };
 
-  await prisma.workspaceBilling.update({
-    where: { workspaceId: opts.workspaceId },
-    data: pending,
-  });
+  const pendingFence = currentSeatOp()?.fence;
+  if (pendingFence == null) {
+    throw new Error("Seat change is missing its billing lock.");
+  }
+  await writeBillingIfFence(opts.workspaceId, pendingFence, pending);
 
   await cancelOtherWorkspaceSubscriptions(
     stripe,
@@ -2095,7 +2197,7 @@ export async function applyDueBillingChanges() {
     const pendingInvites = await countOrgPendingInvites(fresh.workspaceId);
     const occupied = entitlements.memberCount + pendingInvites;
     const pendingTarget = fresh.pendingSeatQuantity ?? fresh.seatQuantity;
-    const nextSeats = Math.max(pendingTarget, occupied, 5);
+    const nextSeats = Math.max(pendingTarget, occupied);
     const stripe = getStripe();
     if (fresh.stripeSubscriptionId && !stripe) {
       throw new Error("Stripe is not configured.");
@@ -2154,11 +2256,12 @@ export async function applyDueBillingChanges() {
           },
           { idempotencyKey: `seats:${operationId}:base-create` },
         );
-        if (fence != null) {
-          await writeBillingIfFence(fresh.workspaceId, fence, {
-            stripeBaseItemId: createdBase.id,
-          });
+        if (fence == null) {
+          throw new Error("Seat change is missing its billing lock.");
         }
+        await writeBillingIfFence(fresh.workspaceId, fence, {
+          stripeBaseItemId: createdBase.id,
+        });
         fresh.stripeBaseItemId = createdBase.id;
       }
       const seatCents =
@@ -2282,7 +2385,7 @@ export async function applyDueBillingChanges() {
       },
       data: {
         plan: nextPlan === "FREE" ? fresh.plan : nextPlan,
-        seatQuantity: releasedFreeSeats ? SEAT_FREE_INCLUDED : nextSeats,
+        seatQuantity: nextSeats,
         pendingPlan: null,
         pendingSeatQuantity: null,
         pendingEffectiveAt: null,
@@ -2310,7 +2413,7 @@ export async function applyDueBillingChanges() {
           metadata: {
             workspaceId: fresh.workspaceId,
             plan: nextPlan === "FREE" ? "FREE" : nextPlan,
-            seats: String(releasedFreeSeats ? SEAT_FREE_INCLUDED : nextSeats),
+            seats: String(nextSeats),
             interval: fresh.interval ?? "MONTHLY",
           },
         },
@@ -2349,19 +2452,40 @@ export async function scheduleAutoCloseSeats() {
   });
   let scheduled = 0;
   for (const row of rows) {
-    const target = Math.max(row.workspace._count.memberships, SEAT_FREE_INCLUDED);
-    if (target < row.seatQuantity && row.currentPeriodEnd) {
+    if (row.currentPeriodEnd) {
       try {
         await withBillingSeatSerialization(row.workspaceId, async () => {
           await fenceCurrentSeatOp(row.workspaceId);
-          await prisma.workspaceBilling.update({
+          const fresh = await prisma.workspaceBilling.findUnique({
             where: { workspaceId: row.workspaceId },
-            data: {
-              pendingSeatQuantity: target,
-              pendingEffectiveAt: row.currentPeriodEnd,
+            select: {
+              seatQuantity: true,
+              currentPeriodEnd: true,
+              pendingSeatQuantity: true,
+              autoCloseEmptySeats: true,
+              plan: true,
             },
           });
-        }, { seats: target });
+          if (
+            !fresh?.autoCloseEmptySeats ||
+            fresh.plan === "FREE" ||
+            fresh.pendingSeatQuantity != null ||
+            !fresh.currentPeriodEnd
+          ) {
+            return;
+          }
+          const entitlements = await getWorkspaceEntitlements(row.workspaceId);
+          const target = entitlements.memberCount;
+          if (target >= fresh.seatQuantity) return;
+          const fence = currentSeatOp()?.fence;
+          if (fence == null) {
+            throw new Error("Seat change is missing its billing lock.");
+          }
+          await writeBillingIfFence(row.workspaceId, fence, {
+            pendingSeatQuantity: target,
+            pendingEffectiveAt: fresh.currentPeriodEnd,
+          });
+        });
         scheduled += 1;
       } catch (error) {
         console.error("[billing:autoclose]", row.workspaceId, error);

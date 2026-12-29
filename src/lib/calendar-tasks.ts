@@ -136,8 +136,7 @@ export async function loadCalendarTasks(opts: {
           const access = accessByWorkspace.get(task.workspaceId);
           const membership = membershipByWorkspace.get(task.workspaceId);
           if (!access || !membership) return false;
-          const privileged =
-            canManagePeople(membership.role) || task.createdById === opts.userId;
+          const privileged = canManagePeople(membership.role);
           const canReview = canFolderPermission(
             task.folderId,
             access.byId,
