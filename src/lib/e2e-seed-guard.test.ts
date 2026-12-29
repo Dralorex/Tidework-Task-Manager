@@ -1,26 +1,52 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-import { describe, it } from "node:test";
+import { execFile } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, describe, it } from "node:test";
 import {
   canSeedTestDatabase,
+  clearFixtureAuth,
   e2eDatabaseDecision,
+  readFixtureAuth,
 } from "../../e2e/fixtures/guard";
+import { prisma } from "./db";
 
 const FLAG_ON = true;
 const FLAG_OFF = false;
 
-const SEED_FILES = [
-  "e2e/fixtures/seed-task-delete.ts",
-  "e2e/fixtures/seed-push-member.ts",
-  "e2e/fixtures/seed-calendar.ts",
-  "e2e/fixtures/seed-calendar-series.ts",
-  "e2e/fixtures/read-event-date.ts",
-  "e2e/fixtures/delete-personal-event.ts",
-  "e2e/fixtures/cleanup-user.ts",
+const FIXTURE_FILES = [
+  "seed-task-delete",
+  "seed-push-member",
+  "seed-calendar",
+  "seed-calendar-series",
+  "read-event-date",
+  "delete-personal-event",
+  "cleanup-user",
 ];
 
-function read(path: string) {
-  return readFileSync(path, "utf8");
+const SEEDS = [
+  { file: "seed-task-delete", auth: "task-delete", prefix: "e2e_del_" },
+  { file: "seed-push-member", auth: "push-member", prefix: "e2e_push_" },
+  { file: "seed-calendar", auth: "calendar", prefix: "e2e_" },
+  { file: "seed-calendar-series", auth: "calendar-series", prefix: "e2e_ser_" },
+];
+
+const skipDb = canSeedTestDatabase() ? false : "Needs a local or test-named database.";
+
+function runFixture(file: string, env: Record<string, string>, record?: string) {
+  const preload = record
+    ? ["--import", "./src/lib/test-support/record-bcrypt.mjs"]
+    : [];
+  return new Promise<{ code: number; stdout: string; stderr: string }>((resolve) => {
+    execFile(
+      process.execPath,
+      ["--import", "tsx", ...preload, `e2e/fixtures/${file}.ts`, "unused-id"],
+      { env: { ...process.env, ...env, BCRYPT_RECORD: record ?? "" } },
+      (error, stdout, stderr) =>
+        resolve({ code: error ? Number(error.code ?? 1) : 0, stdout, stderr }),
+    );
+  });
 }
 
 describe("e2e seed database guard", () => {
@@ -167,20 +193,86 @@ describe("e2e seed database guard", () => {
     }
   });
 
-  it("covers every seed file with the guard, random passwords, and failure cleanup", () => {
-    for (const file of SEED_FILES) {
-      const src = read(file);
-      assert.match(src, /assertSafeE2eDatabase/);
-      assert.match(src, /finally/);
-      if (file.includes("seed-")) {
-        assert.match(src, /randomFixturePassword/);
-        assert.doesNotMatch(src, /password123/);
-        const stdout = src.slice(src.indexOf("process.stdout.write"));
-        assert.doesNotMatch(stdout, /cookieValue/);
-        assert.doesNotMatch(stdout, /token/);
-        assert.match(src, /writeFixtureAuth/);
-        assert.match(src, /if \(!seeded && userId\)/);
-      }
+  it("makes every fixture script refuse a production host and a missing allow flag", async () => {
+    for (const file of FIXTURE_FILES) {
+      const production = await runFixture(file, {
+        DATABASE_URL: "postgresql://user:pass@ep-cool.neon.tech/rowgon_test",
+        E2E_ALLOW_TEST_DB: "1",
+      });
+      assert.notEqual(production.code, 0, file);
+      assert.match(production.stderr, /refuse production-looking/, file);
+
+      const noFlag = await runFixture(file, {
+        DATABASE_URL: "postgresql://user:pass@localhost:5432/rowgon_test",
+        E2E_ALLOW_TEST_DB: "",
+      });
+      assert.notEqual(noFlag.code, 0, file);
+      assert.match(noFlag.stderr, /need E2E_ALLOW_TEST_DB=1/, file);
     }
   });
+});
+
+describe("e2e seed scripts against the test database", { skip: skipDb }, () => {
+  const work = mkdtempSync(join(tmpdir(), "seed-guard-"));
+
+  after(async () => {
+    rmSync(work, { recursive: true, force: true });
+    await prisma.$disconnect();
+  });
+
+  const userIds = async (prefix: string) =>
+    (
+      await prisma.user.findMany({
+        where: { username: { startsWith: prefix } },
+        select: { id: true },
+      })
+    ).map((user) => user.id);
+
+  async function removeUsers(ids: string[]) {
+    await prisma.workspace.deleteMany({ where: { ownerId: { in: ids } } });
+    await prisma.user.deleteMany({ where: { id: { in: ids } } });
+  }
+
+  for (const seed of SEEDS) {
+    const authPath = join(process.cwd(), "e2e", ".auth", `${seed.auth}.json`);
+
+    it(`${seed.file} hashes a fresh random password and keeps the token off stdout`, async () => {
+      const passwords: string[] = [];
+      for (const run of [1, 2]) {
+        const record = join(work, `${seed.auth}-${run}`);
+        const before = await userIds(seed.prefix);
+        try {
+          const result = await runFixture(seed.file, {}, record);
+          assert.equal(result.code, 0, result.stderr);
+          const { cookieValue } = readFixtureAuth(seed.auth);
+          assert.ok(cookieValue);
+          assert.equal(result.stdout.includes(cookieValue), false);
+          assert.doesNotMatch(result.stdout, /token|cookieValue/);
+          const hashed = readFileSync(record, "utf8").trim();
+          assert.ok(hashed.length >= 20);
+          assert.notEqual(hashed, "password123");
+          assert.equal(result.stdout.includes(hashed), false);
+          passwords.push(hashed);
+        } finally {
+          await removeUsers((await userIds(seed.prefix)).filter((id) => !before.includes(id)));
+          clearFixtureAuth(seed.auth);
+        }
+      }
+      assert.notEqual(passwords[0], passwords[1]);
+    });
+
+    it(`${seed.file} removes its user when seeding fails partway`, async () => {
+      const before = await userIds(seed.prefix);
+      // A directory where the auth file belongs makes the write fail after the rows exist.
+      mkdirSync(authPath, { recursive: true });
+      try {
+        const result = await runFixture(seed.file, {}, join(work, `${seed.auth}-fail`));
+        assert.notEqual(result.code, 0);
+        assert.match(result.stderr, /EISDIR|EPERM/);
+        assert.deepEqual((await userIds(seed.prefix)).sort(), before.sort());
+      } finally {
+        rmSync(authPath, { recursive: true, force: true });
+      }
+    });
+  }
 });
