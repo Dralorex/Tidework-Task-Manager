@@ -277,6 +277,10 @@ async function redeemLegacyFreeCode(
         cancelAtPeriodEnd: false,
       },
     });
+    await tx.seatBump.updateMany({
+      where: { workspaceId, compensatedAt: null },
+      data: { compensatedAt: new Date() },
+    });
     return {
       ok: true as const,
       seats,
@@ -612,6 +616,10 @@ export async function expireEndedDiscounts() {
           pendingSeatQuantity: null,
           pendingEffectiveAt: null,
         },
+      });
+      await prisma.seatBump.updateMany({
+        where: { workspaceId: billing.workspaceId, compensatedAt: null },
+        data: { compensatedAt: new Date() },
       });
     }
     processed += 1;

@@ -5,47 +5,78 @@ import {
   getWorkspaceEntitlements,
   resolveBillingWorkspaceId,
 } from "@/lib/entitlements";
+/**
+ * Release what a declined or expired invite added above purchased capacity.
+ * Never goes below purchased capacity or below members plus open reservations.
+ */
 export async function releaseInviteSeat(inviteId: string, workspaceId: string) {
-  const { compensateInviteBump, reconcileSubscriptionSeatsToDb } = await import(
-    "@/lib/billing-sync"
-  );
+  const {
+    enqueueSeatSyncRetry,
+    fenceCurrentSeatOp,
+    currentSeatOp,
+    reconcileSubscriptionSeatsToDb,
+    setSeatsAbovePurchased,
+    withBillingSeatSerialization,
+  } = await import("@/lib/billing-sync");
   const { billingWorkspaceId } = await resolveBillingWorkspaceId(workspaceId);
-  await compensateInviteBump(inviteId);
+  const exists = await prisma.workspaceBilling.findUnique({
+    where: { workspaceId: billingWorkspaceId },
+    select: { id: true },
+  });
+  if (!exists) return;
+  await withBillingSeatSerialization(billingWorkspaceId, async () => {
+    await fenceCurrentSeatOp(billingWorkspaceId);
+    const fence = currentSeatOp()?.fence;
+    if (fence == null) throw new Error("Seat change is missing its billing lock.");
+    await prisma.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT id FROM "WorkspaceBilling" WHERE "workspaceId" = ${billingWorkspaceId} FOR UPDATE`;
+      const billing = await tx.workspaceBilling.findUniqueOrThrow({
+        where: { workspaceId: billingWorkspaceId },
+        select: { seatQuantity: true },
+      });
+      const outstanding = await tx.seatBump.aggregate({
+        where: { workspaceId: billingWorkspaceId, compensatedAt: null },
+        _sum: { amount: true },
+      });
+      const above = outstanding._sum.amount ?? 0;
+      if (above === 0) return;
+      const entitlements = await getWorkspaceEntitlements(workspaceId, tx);
+      const occupied =
+        entitlements.memberCount + (await countOrgPendingInvites(workspaceId, tx));
+      const next = Math.min(
+        billing.seatQuantity,
+        Math.max(billing.seatQuantity - above, occupied),
+      );
+      if (next < billing.seatQuantity) {
+        const shrunk = await tx.workspaceBilling.updateMany({
+          where: { workspaceId: billingWorkspaceId, seatSyncFence: fence },
+          data: { seatQuantity: next },
+        });
+        if (shrunk.count !== 1) throw new Error("Seat shrink was overtaken.");
+        await setSeatsAbovePurchased(
+          billingWorkspaceId,
+          above - (billing.seatQuantity - next),
+          tx,
+        );
+      }
+      // What another reservation still needs is no longer this invite's.
+      await tx.seatBump.updateMany({
+        where: { inviteId, compensatedAt: null },
+        data: { inviteId: null },
+      });
+    });
+  });
   const billing = await prisma.workspaceBilling.findUnique({
     where: { workspaceId: billingWorkspaceId },
-    select: {
-      seatQuantity: true,
-      stripeSubscriptionId: true,
-      compAllPlans: true,
-    },
+    select: { stripeSubscriptionId: true, compAllPlans: true },
   });
-  if (!billing) return;
-  const entitlements = await getWorkspaceEntitlements(workspaceId);
-  const pending = await countOrgPendingInvites(workspaceId);
-  const occupied = entitlements.memberCount + pending;
-  const billedSeats = occupied;
-  if (billing.seatQuantity > billedSeats) {
-    const { fenceCurrentSeatOp, currentSeatOp, withBillingSeatSerialization } =
-      await import("@/lib/billing-sync");
-    await withBillingSeatSerialization(billingWorkspaceId, async () => {
-      await fenceCurrentSeatOp(billingWorkspaceId);
-      const fence = currentSeatOp()?.fence;
-      if (fence == null) throw new Error("Seat change is missing its billing lock.");
-      const shrunk = await prisma.workspaceBilling.updateMany({
-        where: {
-          workspaceId: billingWorkspaceId,
-          seatQuantity: billing.seatQuantity,
-          seatSyncFence: fence,
-        },
-        data: { seatQuantity: billedSeats },
-      });
-      if (shrunk.count === 0) {
-        throw new Error("Seat shrink was overtaken.");
-      }
-    });
-  }
-  if (billing.stripeSubscriptionId && !billing.compAllPlans) {
-    await reconcileSubscriptionSeatsToDb(billingWorkspaceId);
+  if (billing?.stripeSubscriptionId && !billing.compAllPlans) {
+    try {
+      await reconcileSubscriptionSeatsToDb(billingWorkspaceId);
+    } catch (error) {
+      await enqueueSeatSyncRetry(billingWorkspaceId, error);
+      throw error;
+    }
   }
 }
 
@@ -60,12 +91,10 @@ export async function expirePendingInvites() {
     .filter((id): id is string => Boolean(id));
   const expired = await prisma.invite.findMany({
     where: {
-      expiresAt: { lte: new Date() },
       OR: [
-        { status: "PENDING" },
-        ...(failedReleaseIds.length > 0
-          ? [{ status: "EXPIRED" as const, id: { in: failedReleaseIds } }]
-          : []),
+        { status: "PENDING", expiresAt: { lte: new Date() } },
+        // A release that failed leaves its bump on the invite. Try it again.
+        { status: { in: ["EXPIRED", "DECLINED"] }, id: { in: failedReleaseIds } },
       ],
     },
     select: { id: true, workspaceId: true, status: true },

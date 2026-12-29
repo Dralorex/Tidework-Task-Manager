@@ -549,6 +549,11 @@ export async function acceptInviteAction(
         where: { id: invite.id },
         data: { status: "ACCEPTED" },
       });
+      // The reservation is now a member, so its seat is no longer releasable.
+      await tx.seatBump.updateMany({
+        where: { inviteId: invite.id, compensatedAt: null },
+        data: { compensatedAt: new Date() },
+      });
       await tx.notification.updateMany({
         where: {
           userId: user.id,
@@ -561,32 +566,11 @@ export async function acceptInviteAction(
     });
     const billing = await prisma.workspaceBilling.findUnique({
       where: { workspaceId: billingWorkspaceId },
-      select: { compAllPlans: true, stripeSubscriptionId: true, seatQuantity: true },
+      select: { compAllPlans: true, stripeSubscriptionId: true },
     });
     if (billing && !billing.compAllPlans) {
       const { reconcileSubscriptionSeatsToDb } = await import("@/lib/billing-sync");
       try {
-        const { getWorkspaceEntitlements, countOrgPendingInvites } =
-          await import("@/lib/entitlements");
-        await prisma.$transaction(async (tx) => {
-          await tx.$executeRaw`SELECT id FROM "WorkspaceBilling" WHERE "workspaceId" = ${billingWorkspaceId} FOR UPDATE`;
-          const ent = await getWorkspaceEntitlements(invite.workspaceId, tx);
-          const pending = await countOrgPendingInvites(invite.workspaceId, tx);
-          const occupied = ent.memberCount + pending;
-          const locked = await tx.workspaceBilling.findUnique({
-            where: { workspaceId: billingWorkspaceId },
-            select: { seatQuantity: true },
-          });
-          if (locked && locked.seatQuantity > occupied) {
-            await tx.workspaceBilling.updateMany({
-              where: {
-                workspaceId: billingWorkspaceId,
-                seatQuantity: locked.seatQuantity,
-              },
-              data: { seatQuantity: occupied },
-            });
-          }
-        });
         if (billing.stripeSubscriptionId) {
           await reconcileSubscriptionSeatsToDb(billingWorkspaceId);
         }
@@ -675,7 +659,12 @@ export async function declineInviteAction(
     }),
   ]);
   const { releaseInviteSeat } = await import("@/lib/invite-expiry");
-  await releaseInviteSeat(invite.id, invite.workspaceId);
+  try {
+    await releaseInviteSeat(invite.id, invite.workspaceId);
+  } catch (error) {
+    // The decline stands. The scheduled run retries the release.
+    console.error("[invite:decline]", invite.id, error);
+  }
 
   revalidatePath("/app", "layout");
   revalidatePath("/app/notifications");

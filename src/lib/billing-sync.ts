@@ -2,6 +2,7 @@ import "server-only";
 import { AsyncLocalStorage } from "node:async_hooks";
 import type Stripe from "stripe";
 import { prisma } from "@/lib/db";
+import type { Prisma } from "@/generated/prisma/client";
 import {
   getWorkspaceEntitlements,
   resolveBillingWorkspaceId,
@@ -1361,6 +1362,37 @@ export async function compensateSeatBump(bumpId: string) {
   }
 }
 
+/**
+ * Purchased capacity is what is left of seatQuantity after the increments that
+ * open invites added (uncompensated SeatBump rows). This records how much of the
+ * current quantity is still such an increment. Zero means all of it is bought.
+ */
+export async function setSeatsAbovePurchased(
+  billingWorkspaceId: string,
+  amount: number,
+  client: Pick<Prisma.TransactionClient, "seatBump"> = prisma,
+) {
+  const bumps = await client.seatBump.findMany({
+    where: { workspaceId: billingWorkspaceId, compensatedAt: null },
+    orderBy: { createdAt: "asc" },
+  });
+  let left = Math.max(0, amount);
+  for (const bump of bumps) {
+    const keep = Math.min(left, bump.amount);
+    left -= keep;
+    if (keep === bump.amount) continue;
+    await client.seatBump.update({
+      where: { id: bump.id },
+      data: keep > 0 ? { amount: keep } : { compensatedAt: new Date() },
+    });
+  }
+  if (left > 0) {
+    await client.seatBump.create({
+      data: { workspaceId: billingWorkspaceId, amount: left },
+    });
+  }
+}
+
 export async function compensateInviteBump(
   inviteId: string,
   opts?: { required?: boolean },
@@ -1370,7 +1402,8 @@ export async function compensateInviteBump(
     orderBy: { createdAt: "desc" },
   });
   if (!bump) {
-    if (opts?.required) {
+    // A bump already settled into purchased capacity needs no undo.
+    if (opts?.required && !(await prisma.seatBump.findFirst({ where: { inviteId } }))) {
       throw new Error("Invite seat bump is missing.");
     }
     return;
@@ -1506,6 +1539,7 @@ export async function handleCheckoutCompleted(session: Stripe.Checkout.Session) 
     await turnTaxOnForLaterInvoices(stripe, subId);
     subscription = await stripe.subscriptions.retrieve(subId);
     await syncSubscriptionToWorkspaceLocked(subscription, billingWorkspaceId);
+    await setSeatsAbovePurchased(billingWorkspaceId, 0);
     await cancelOtherWorkspaceSubscriptions(stripe, billingWorkspaceId, subId);
   });
 }
@@ -2404,6 +2438,9 @@ export async function applyDueBillingChanges() {
     });
     if (cleared.count !== 1) {
       throw new Error("Seat change was overtaken.");
+    }
+    if (fresh.pendingSeatQuantity != null) {
+      await setSeatsAbovePurchased(fresh.workspaceId, nextSeats - pendingTarget);
     }
     if (stripe && fresh.stripeSubscriptionId && !releasedFreeSeats) {
       await fenceCurrentSeatOp(fresh.workspaceId);

@@ -6,11 +6,12 @@ import {
   randomSessionToken,
 } from "../../e2e/fixtures/guard";
 import { quoteBillingChange } from "./billing-quote";
-import { PLANS } from "./plans";
+import { PLANS, seatPortionCents } from "./plans";
 
 let sessionToken = "";
 const sessionStore = new AsyncLocalStorage<string>();
 let failNextStripeWrite = false;
+let stripeWritesDown = false;
 let failAfter: "update" | "meta" | "create" | null = null;
 let failRetrieveTransient = false;
 
@@ -98,6 +99,7 @@ function resetStripe() {
   stripeState.archivedPriceCount = 0;
   idempotency.clear();
   failNextStripeWrite = false;
+  stripeWritesDown = false;
   failAfter = null;
   failRetrieveTransient = false;
 }
@@ -138,6 +140,7 @@ const stripeMock = {
       },
       opts?: { idempotencyKey?: string },
     ) => {
+      if (stripeWritesDown) throw new Error("Stripe is down");
       if (failNextStripeWrite) {
         failNextStripeWrite = false;
         throw new Error("forced Stripe failure");
@@ -299,6 +302,7 @@ const stripeMock = {
       },
       opts?: { idempotencyKey?: string },
     ) => {
+      if (stripeWritesDown) throw new Error("Stripe is down");
       if (failNextStripeWrite) {
         failNextStripeWrite = false;
         throw new Error("forced Stripe failure");
@@ -2166,7 +2170,8 @@ describe(
       const after = await prisma.workspaceBilling.findUniqueOrThrow({
         where: { workspaceId: workspace.id },
       });
-      assert.equal(after.seatQuantity, 5);
+      // The owner set 6. The expired invite added nothing, so 6 stays.
+      assert.equal(after.seatQuantity, 6);
     });
 
     it("preview and apply use the same org master entitlements", async () => {
@@ -2562,7 +2567,7 @@ describe(
       });
     });
 
-    it("expiry lowers seats to the people left even when no seat bump was recorded", async () => {
+    it("expiry never lowers bought seats when the invite added none", async () => {
       const cap = await prisma.workspace.findUniqueOrThrow({
         where: { id: capWorkspaceId },
       });
@@ -2596,7 +2601,7 @@ describe(
       const billing = await prisma.workspaceBilling.findUniqueOrThrow({
         where: { workspaceId: workspace.id },
       });
-      assert.equal(billing.seatQuantity, 1);
+      assert.equal(billing.seatQuantity, 4);
       await prisma.workspace.delete({ where: { id: workspace.id } });
     });
 
@@ -2647,18 +2652,18 @@ describe(
       });
       await fillMembers(workspace.id, 1, "below5");
       const sub = `${stamp}-below5-sub`;
-      stripeState.subscriptions.set(sub, { id: sub, metadata: { seats: "5" } });
+      stripeState.subscriptions.set(sub, { id: sub, metadata: { seats: "2" } });
       await prisma.workspaceBilling.create({
         data: {
           workspaceId: workspace.id,
-          plan: "FREE",
+          plan: "TEAM",
           status: "ACTIVE",
           interval: "MONTHLY",
-          seatQuantity: 5,
+          seatQuantity: 2,
           stripeSubscriptionId: sub,
         },
       });
-      await bumpSubscriptionSeats(workspace.id, 5);
+      await bumpSubscriptionSeats(workspace.id, 2);
       const invitee = await makeUser("below5-join");
       const invited = await inviteMemberAction(
         null,
@@ -2689,9 +2694,9 @@ describe(
       const occupied = await prisma.membership.count({
         where: { workspaceId: workspace.id },
       });
-      assert.equal(afterAccept.seatQuantity, occupied);
-      assert.ok(occupied < 5);
-      assert.equal(stripeSeats(sub), occupied);
+      assert.equal(occupied, 3);
+      assert.equal(afterAccept.seatQuantity, 3);
+      assert.equal(stripeSeats(sub), 3);
 
       sessionToken = ownerToken;
       const pendingUser = await makeUser("below5-expire");
@@ -2714,16 +2719,14 @@ describe(
         where: { id: pending.id },
         data: { expiresAt: new Date(Date.now() - 1000) },
       });
+      assert.equal(stripeSeats(sub), 4);
       const { expirePendingInvites } = await import("./invite-expiry");
       await expirePendingInvites();
       const afterExpiry = await prisma.workspaceBilling.findUniqueOrThrow({
         where: { workspaceId: workspace.id },
       });
-      const occupiedAfter = await prisma.membership.count({
-        where: { workspaceId: workspace.id },
-      });
-      assert.equal(afterExpiry.seatQuantity, occupiedAfter);
-      assert.equal(stripeSeats(sub), occupiedAfter);
+      assert.equal(afterExpiry.seatQuantity, 3);
+      assert.equal(stripeSeats(sub), 3);
       await prisma.workspace.delete({ where: { id: workspace.id } });
     });
 
@@ -2976,7 +2979,7 @@ describe(
       await prisma.membership.create({
         data: { workspaceId: workspace.id, userId: owner.ownerId, role: "OWNER" },
       });
-      await fillMembers(workspace.id, 4, "expiry-retry");
+      await fillMembers(workspace.id, 5, "expiry-retry");
       const sub = `${stamp}-expiry-retry-sub`;
       stripeState.subscriptions.set(sub, { id: sub, metadata: { seats: "6" } });
       await prisma.workspaceBilling.create({
@@ -3010,7 +3013,8 @@ describe(
         where: { id: pending.id },
         data: { expiresAt: new Date(Date.now() - 1000) },
       });
-      failNextStripeWrite = true;
+      // Both attempts inside the first run fail.
+      stripeWritesDown = true;
       const { expirePendingInvites } = await import("./invite-expiry");
       await expirePendingInvites();
       const afterFail = await prisma.invite.findUniqueOrThrow({
@@ -3020,6 +3024,9 @@ describe(
         where: { inviteId: pending.id },
       });
       assert.equal(afterFail.status === "PENDING" || bump?.compensatedAt == null, true);
+      assert.equal(afterFail.status, "PENDING");
+      assert.equal(stripeSeats(sub), 7);
+      stripeWritesDown = false;
       await expirePendingInvites();
       const expired = await prisma.invite.findUniqueOrThrow({
         where: { id: pending.id },
@@ -3037,8 +3044,9 @@ describe(
         (await prisma.invite.count({
           where: { workspaceId: workspace.id, status: "PENDING" },
         }));
-      assert.equal(billing.seatQuantity, occupied);
-      failNextStripeWrite = false;
+      assert.equal(occupied, 6);
+      assert.equal(billing.seatQuantity, 6);
+      assert.equal(stripeSeats(sub), 6);
       await prisma.workspace.delete({ where: { id: workspace.id } });
     });
 
@@ -3378,6 +3386,332 @@ describe(
       assert.equal(billing.taxUse, "business");
       assert.equal(billing.autoCloseEmptySeats, true);
       await prisma.workspace.delete({ where: { id: workspace.id } });
+    });
+
+    describe("purchased seats are never wiped", () => {
+      let n = 0;
+      const day = 24 * 60 * 60 * 1000;
+
+      async function paidWorkspace(opts: {
+        plan: "FREE" | "TEAM" | "BUSINESS" | "ENTERPRISE";
+        seats: number;
+        members: number;
+        autoClose?: boolean;
+      }) {
+        const tag = `cap${(n += 1)}`;
+        const owner = await makeUser(`${tag}-owner`);
+        const workspace = await prisma.workspace.create({
+          data: { name: `${stamp}-${tag}`, ownerId: owner.id },
+        });
+        await prisma.membership.create({
+          data: { workspaceId: workspace.id, userId: owner.id, role: "OWNER" },
+        });
+        await fillMembers(workspace.id, opts.members - 1, tag);
+        const sub = `${stamp}-${tag}-sub`;
+        stripeState.subscriptions.set(sub, { id: sub, metadata: { seats: "0" } });
+        await prisma.workspaceBilling.create({
+          data: {
+            workspaceId: workspace.id,
+            plan: opts.plan,
+            status: "ACTIVE",
+            interval: "MONTHLY",
+            seatQuantity: opts.seats,
+            stripeSubscriptionId: sub,
+            autoCloseEmptySeats: opts.autoClose ?? false,
+            currentPeriodEnd: new Date(Date.now() + 10 * day),
+          },
+        });
+        await bumpSubscriptionSeats(workspace.id, opts.seats);
+        const ownerSession = await makeSession(owner.id);
+        return { tag, workspaceId: workspace.id, sub, ownerSession };
+      }
+
+      /** DB, Stripe metadata, and the Stripe seat line all say the same quantity. */
+      async function expectSeats(workspaceId: string, seats: number, label: string) {
+        const billing = await prisma.workspaceBilling.findUniqueOrThrow({
+          where: { workspaceId },
+        });
+        assert.equal(billing.seatQuantity, seats, `${label}: DB`);
+        const sub = billing.stripeSubscriptionId!;
+        assert.equal(stripeSeats(sub), seats, `${label}: Stripe metadata`);
+        const item = stripeState.items.get(billing.stripeSeatItemId ?? "");
+        assert.ok(item && !item.deleted, `${label}: Stripe seat item`);
+        assert.equal(item.subscription, sub);
+        assert.equal(item.quantity, 1);
+        assert.equal(
+          stripeState.prices.get(item.price)?.unit_amount,
+          seatPortionCents(seats),
+          `${label}: Stripe unit amount`,
+        );
+      }
+
+      async function invite(
+        ws: { workspaceId: string; ownerSession: string },
+        suffix: string,
+      ) {
+        const person = await prisma.user.create({
+          data: {
+            username: `${stamp}-${suffix}`,
+            email: `${stamp}-${suffix}@example.com`,
+            passwordHash: "test-hash",
+          },
+        });
+        sessionToken = ws.ownerSession;
+        const sent = await inviteMemberAction(
+          null,
+          form({
+            workspaceId: ws.workspaceId,
+            target: person.username,
+            role: "MEMBER",
+          }),
+        );
+        assert.equal(sent.ok, true, sent.ok ? "" : sent.error);
+        const row = await prisma.invite.findFirstOrThrow({
+          where: { workspaceId: ws.workspaceId, status: "PENDING" },
+          orderBy: { createdAt: "desc" },
+        });
+        return { ...row, person, session: await makeSession(person.id) };
+      }
+
+      type Sent = Awaited<ReturnType<typeof invite>>;
+
+      async function accept(sent: Sent) {
+        sessionToken = sent.session;
+        await acceptInviteAction(null, form({ token: sent.token })).then(
+          (result) => assert.fail(result.ok ? "no redirect" : result.error),
+          (err: unknown) => {
+            const digest = String((err as { digest?: string }).digest ?? "");
+            if (!digest.startsWith("NEXT_REDIRECT")) throw err;
+          },
+        );
+      }
+
+      async function decline(sent: Sent) {
+        sessionToken = sent.session;
+        const { declineInviteAction } = await import("../app/actions/workspaces");
+        const result = await declineInviteAction(null, form({ token: sent.token }));
+        assert.equal(result.ok, true, result.ok ? "" : result.error);
+      }
+
+      async function expire(sent: Sent) {
+        await prisma.invite.update({
+          where: { id: sent.id },
+          data: { expiresAt: new Date(Date.now() - 1000) },
+        });
+        const { expirePendingInvites } = await import("./invite-expiry");
+        await expirePendingInvites();
+      }
+
+      for (const [plan, bought] of [
+        ["TEAM", 20],
+        ["BUSINESS", 20],
+        ["ENTERPRISE", 20],
+        ["FREE", 8],
+      ] as const) {
+        it(`${plan}: ${bought} bought stays ${bought} after accept, decline, and expiry`, async () => {
+          const ws = await paidWorkspace({ plan, seats: bought, members: 2 });
+          await expectSeats(ws.workspaceId, bought, "start");
+          await accept(await invite(ws, `${ws.tag}-a`));
+          await expectSeats(ws.workspaceId, bought, "accept");
+          await decline(await invite(ws, `${ws.tag}-d`));
+          await expectSeats(ws.workspaceId, bought, "decline");
+          await expire(await invite(ws, `${ws.tag}-e`));
+          await expectSeats(ws.workspaceId, bought, "expiry");
+        });
+      }
+
+      for (const [how, release] of [
+        ["decline", decline],
+        ["expiry", expire],
+      ] as const) {
+        it(`${how} releases only the seat that invite added`, async () => {
+          const ws = await paidWorkspace({ plan: "TEAM", seats: 6, members: 6 });
+          const first = await invite(ws, `${ws.tag}-inv1`);
+          const second = await invite(ws, `${ws.tag}-inv2`);
+          await expectSeats(ws.workspaceId, 8, "two invites added two seats");
+          await release(first);
+          await expectSeats(ws.workspaceId, 7, "first released");
+          await release(second);
+          await expectSeats(ws.workspaceId, 6, "back to bought");
+        });
+      }
+
+      it("accept keeps the added seat, even after the member leaves and another invite is declined", async () => {
+        const ws = await paidWorkspace({ plan: "TEAM", seats: 6, members: 6 });
+        const added = await invite(ws, `${ws.tag}-inv1`);
+        await accept(added);
+        await expectSeats(ws.workspaceId, 7, "accepted");
+        await prisma.membership.deleteMany({
+          where: { workspaceId: ws.workspaceId, userId: added.person.id },
+        });
+        const covered = await invite(ws, `${ws.tag}-inv2`);
+        await decline(covered);
+        await expectSeats(ws.workspaceId, 7, "unused seat stays with auto-close off");
+      });
+
+      it("keeps the seats an owner bought while an invite was open", async () => {
+        const ws = await paidWorkspace({ plan: "TEAM", seats: 6, members: 6 });
+        const open = await invite(ws, `${ws.tag}-inv1`);
+        await expectSeats(ws.workspaceId, 7, "invite added one");
+        const { applyWorkspaceBillingAction } = await import("../app/actions/billing");
+        const applied = await sessionStore.run(ws.ownerSession, () =>
+          applyWorkspaceBillingAction(
+            null,
+            form({
+              workspaceId: ws.workspaceId,
+              plan: "TEAM",
+              seats: "10",
+              taxUse: "business",
+              country: "US",
+              region: "CO",
+            }),
+          ),
+        );
+        assert.equal(applied.ok, true, applied.ok ? "" : applied.error);
+        await expectSeats(ws.workspaceId, 10, "owner bought 10");
+        await decline(open);
+        await expectSeats(ws.workspaceId, 10, "decline after purchase");
+      });
+
+      it("auto-close lowers seats only through its schedule", async () => {
+        const ws = await paidWorkspace({
+          plan: "ENTERPRISE",
+          seats: 12,
+          members: 7,
+          autoClose: true,
+        });
+        await decline(await invite(ws, `${ws.tag}-d`));
+        await expectSeats(ws.workspaceId, 12, "decline does not shrink early");
+        const { scheduleAutoCloseSeats } = await import("./billing-sync");
+        await scheduleAutoCloseSeats();
+        const scheduled = await prisma.workspaceBilling.findUniqueOrThrow({
+          where: { workspaceId: ws.workspaceId },
+        });
+        assert.equal(scheduled.pendingSeatQuantity, 7);
+        assert.equal(
+          scheduled.pendingEffectiveAt?.getTime(),
+          scheduled.currentPeriodEnd?.getTime(),
+        );
+        await applyDueBillingChanges();
+        await expectSeats(ws.workspaceId, 12, "not due yet");
+        await prisma.workspaceBilling.update({
+          where: { workspaceId: ws.workspaceId },
+          data: { pendingEffectiveAt: new Date(Date.now() - 1000) },
+        });
+        await applyDueBillingChanges();
+        await expectSeats(ws.workspaceId, 7, "applied at the period end");
+      });
+
+      it("does not schedule auto-close when it is off", async () => {
+        const ws = await paidWorkspace({ plan: "ENTERPRISE", seats: 12, members: 7 });
+        const { scheduleAutoCloseSeats } = await import("./billing-sync");
+        await scheduleAutoCloseSeats();
+        const billing = await prisma.workspaceBilling.findUniqueOrThrow({
+          where: { workspaceId: ws.workspaceId },
+        });
+        assert.equal(billing.pendingSeatQuantity, null);
+      });
+
+      it("reserves one seat for one person invited by username and email", async () => {
+        const ws = await paidWorkspace({ plan: "TEAM", seats: 6, members: 6 });
+        const byName = await invite(ws, `${ws.tag}-person`);
+        await expectSeats(ws.workspaceId, 7, "one invite");
+        sessionToken = ws.ownerSession;
+        const again = await inviteMemberAction(
+          null,
+          form({ workspaceId: ws.workspaceId, target: byName.person.email!, role: "MEMBER" }),
+        );
+        assert.equal(again.ok, false);
+        // A sibling row that already exists for the same person, by email.
+        const byEmail = await prisma.invite.create({
+          data: {
+            workspaceId: ws.workspaceId,
+            token: `${stamp}-${ws.tag}-mail`,
+            targetEmail: byName.person.email,
+            role: "MEMBER",
+            invitedById: byName.invitedById,
+            expiresAt: new Date(Date.now() + day),
+          },
+        });
+        await decline(byName);
+        await expectSeats(ws.workspaceId, 7, "the email invite still needs it");
+        await decline({ ...byName, ...byEmail });
+        await expectSeats(ws.workspaceId, 6, "nobody needs it");
+      });
+
+      it("keeps the org's bought seats when a child workspace invite ends", async () => {
+        const master = await paidWorkspace({ plan: "BUSINESS", seats: 20, members: 2 });
+        const { ownerId } = await prisma.workspace.findUniqueOrThrow({
+          where: { id: master.workspaceId },
+        });
+        const child = await prisma.workspace.create({
+          data: { name: `${stamp}-${master.tag}-child`, ownerId },
+        });
+        await prisma.membership.create({
+          data: { workspaceId: child.id, userId: ownerId, role: "OWNER" },
+        });
+        const org = await prisma.organization.create({
+          data: { name: `${stamp}-${master.tag}-org`, masterWorkspaceId: master.workspaceId },
+        });
+        await prisma.workspace.updateMany({
+          where: { id: { in: [master.workspaceId, child.id] } },
+          data: { organizationId: org.id },
+        });
+        const inChild = { workspaceId: child.id, ownerSession: master.ownerSession };
+        await accept(await invite(inChild, `${master.tag}-a`));
+        await decline(await invite(inChild, `${master.tag}-d`));
+        await expire(await invite(inChild, `${master.tag}-e`));
+        await expectSeats(master.workspaceId, 20, "child invites");
+      });
+
+      it("retries a release that failed in the database, and applies it once", async () => {
+        const ws = await paidWorkspace({ plan: "TEAM", seats: 6, members: 6 });
+        const sent = await invite(ws, `${ws.tag}-inv1`);
+        const original = prisma.workspaceBilling.findUnique.bind(prisma.workspaceBilling);
+        let failed = false;
+        prisma.workspaceBilling.findUnique = (async (args: Parameters<typeof original>[0]) => {
+          if (!failed && args.select && Object.keys(args.select).join() === "id") {
+            failed = true;
+            throw new Error("database went away");
+          }
+          return original(args);
+        }) as unknown as typeof prisma.workspaceBilling.findUnique;
+        try {
+          await decline(sent);
+        } finally {
+          prisma.workspaceBilling.findUnique = original;
+        }
+        assert.equal(failed, true);
+        await expectSeats(ws.workspaceId, 7, "release failed");
+        const { expirePendingInvites } = await import("./invite-expiry");
+        await expirePendingInvites();
+        await expectSeats(ws.workspaceId, 6, "retried");
+        await expirePendingInvites();
+        await expectSeats(ws.workspaceId, 6, "not released twice");
+        const row = await prisma.invite.findUniqueOrThrow({ where: { id: sent.id } });
+        assert.equal(row.status, "DECLINED");
+      });
+
+      it("queues a release that failed at Stripe until DB and Stripe match", async () => {
+        const ws = await paidWorkspace({ plan: "TEAM", seats: 6, members: 6 });
+        const sent = await invite(ws, `${ws.tag}-inv1`);
+        stripeWritesDown = true;
+        try {
+          await decline(sent);
+        } finally {
+          stripeWritesDown = false;
+        }
+        const queued = () =>
+          prisma.seatSyncOutbox.count({ where: { workspaceId: ws.workspaceId } });
+        assert.equal(await queued(), 1);
+        assert.equal(stripeSeats(ws.sub), 7);
+        await retryPendingSeatSyncs();
+        assert.equal(await queued(), 0);
+        await expectSeats(ws.workspaceId, 6, "converged");
+        const changes = stripeState.itemChanges.length;
+        await retryPendingSeatSyncs();
+        assert.equal(stripeState.itemChanges.length, changes);
+      });
     });
   },
 );

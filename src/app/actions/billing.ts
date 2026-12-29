@@ -8,6 +8,7 @@ import { getStripe, isStripeConfigured } from "@/lib/stripe";
 import { isOwnerOnlyAction, requireMembership } from "@/lib/permissions";
 import {
   applySubscriptionChange,
+  setSeatsAbovePurchased,
   createCheckoutSubscription,
   withBillingSeatSerialization,
 } from "@/lib/billing-sync";
@@ -693,6 +694,7 @@ export async function applyWorkspaceBillingAction(
             },
           });
         });
+        await setSeatsAbovePurchased(billingWorkspaceId, 0);
         return true;
       },
       { plan, seats: billedSeats, taxUse },
@@ -806,6 +808,15 @@ export async function applyWorkspaceBillingAction(
         }
       }
       if (applied.mode === "updated") {
+        const changed = await prisma.workspaceBilling.findUnique({
+          where: { workspaceId: billingWorkspaceId },
+          select: { seatQuantity: true },
+        });
+        // A new quantity chosen by the owner is all purchased capacity. A
+        // later-dated reduction is settled when it takes effect.
+        if (changed?.seatQuantity !== liveBilling?.seatQuantity) {
+          await setSeatsAbovePurchased(billingWorkspaceId, 0);
+        }
         revalidatePath(`/app/w/${workspaceId}`);
         revalidatePath(`/app/w/${workspaceId}/billing`);
         return {
