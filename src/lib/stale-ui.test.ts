@@ -151,6 +151,51 @@ describe("stale UI", { skip: skipDb }, async () => {
     }
   });
 
+  it("says a subscription change lands on the next invoice, and only a first checkout is due today", async () => {
+    const { WorkspaceBillingEditor } = await import(
+      "../app/components/workspace-billing-editor"
+    );
+    session.token = owner.token;
+    for (const subscription of [null, `${stamp}-sub`]) {
+      await prisma.workspaceBilling.update({
+        where: { workspaceId },
+        data: { stripeSubscriptionId: subscription },
+      });
+      const view = await mount(
+        createElement(WorkspaceBillingEditor, {
+          workspaceId,
+          currentPlan: "TEAM",
+          currentSeats: 10,
+          memberCount: 5,
+          country: "US",
+          region: "UT",
+          periodEnd: null,
+          pendingNote: null,
+          comped: false,
+          codeApplied: false,
+          locationDetected: false,
+          taxUse: "personal",
+        }),
+      );
+      try {
+        await view.until(() => view.text().includes("Next renewal$"));
+        if (subscription) {
+          assert.match(view.text(), /Prorated, on your next invoice/);
+          assert.doesNotMatch(view.text(), /Due today/);
+        } else {
+          assert.match(view.text(), /Due today/);
+          assert.doesNotMatch(view.text(), /next invoice/);
+        }
+      } finally {
+        await view.unmount();
+      }
+    }
+    await prisma.workspaceBilling.update({
+      where: { workspaceId },
+      data: { stripeSubscriptionId: null },
+    });
+  });
+
   it("refuses a short seat count on the server instead of raising it", async () => {
     const { applyWorkspaceBillingAction } = await import("../app/actions/billing");
     // Five people: a request for 3 seats must not be silently billed as 5.

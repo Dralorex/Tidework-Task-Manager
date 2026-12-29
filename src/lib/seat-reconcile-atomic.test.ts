@@ -2241,6 +2241,8 @@ describe(
       assert.equal(preview.ok, true, preview.ok ? "" : preview.error);
       const previewDue = preview.ok ? preview.dueTodayCents : -1;
       const previewNext = preview.ok ? preview.nextRenewalCents : -1;
+      // A live subscription: the screen must not say this is charged today.
+      assert.equal(preview.ok && preview.billedNow, false);
       const masterBilling = await prisma.workspaceBilling.findUniqueOrThrow({
         where: { workspaceId: master.id },
       });

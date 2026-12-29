@@ -418,6 +418,7 @@ export async function previewBillingChangeAction(input: {
     return {
       ok: true as const,
       dueTodayCents: 0,
+      billedNow: false,
       nextRenewalCents: 0,
       taxDueCents: 0,
       taxNextCents: 0,
@@ -456,6 +457,9 @@ export async function previewBillingChangeAction(input: {
   return {
     ok: true as const,
     dueTodayCents,
+    // Only a first checkout charges at once. Changes to a live subscription
+    // are prorated onto its next invoice.
+    billedNow: !billing?.stripeSubscriptionId,
     nextRenewalCents,
     taxDueCents: taxDue,
     taxNextCents: taxNext,

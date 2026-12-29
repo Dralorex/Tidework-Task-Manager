@@ -73,6 +73,7 @@ export function WorkspaceBillingEditor({
   const [note, setNote] = useState<string | null>(null);
   const [quote, setQuote] = useState<{
     dueTodayCents: number;
+    billedNow: boolean;
     nextRenewalCents: number;
     taxDueCents: number | null;
     taxNextCents: number | null;
@@ -340,7 +341,7 @@ export function WorkspaceBillingEditor({
           {fromDevice
             ? "Filled in from this device. Change the country or state if this place is wrong."
             : "Type a country and state if this device’s location is not filled in."}
-          {" "}Due today and the next renewal update as you change the plan, seats, or location.
+          {" "}The cost of this change and the next renewal update as you change the plan, seats, or location.
         </p>
         <div className="flex flex-wrap gap-2">
           <input
@@ -461,7 +462,7 @@ export function WorkspaceBillingEditor({
         {quote && !checkoutBlocked ? (
           <dl className="space-y-1 text-sm text-[#0A3D45]">
             <div className="flex justify-between gap-3">
-              <dt>Due today</dt>
+              <dt>{quote.billedNow ? "Due today" : "Prorated, on your next invoice"}</dt>
               <dd>
                 {formatUsdFromCents(quote.dueTodayCents)}
                 {taxExtra(quote.taxDueCents, locCountry)}
