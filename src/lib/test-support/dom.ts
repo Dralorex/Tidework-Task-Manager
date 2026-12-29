@@ -11,6 +11,10 @@ export function installDom() {
     navigator: dom.window.navigator,
     localStorage: dom.window.localStorage,
     FormData: dom.window.FormData,
+    Event: dom.window.Event,
+    CustomEvent: dom.window.CustomEvent,
+    Node: dom.window.Node,
+    HTMLElement: dom.window.HTMLElement,
     IS_REACT_ACT_ENVIRONMENT: true,
   };
   for (const [name, value] of Object.entries(globals)) {
