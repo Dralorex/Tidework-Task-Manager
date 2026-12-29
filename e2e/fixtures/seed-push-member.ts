@@ -48,11 +48,15 @@ async function main() {
     process.stdout.write(JSON.stringify({ userId: user.id }));
     seeded = true;
   } finally {
-    if (!seeded && userId) {
-      await prisma.user.deleteMany({ where: { id: userId } });
-      clearFixtureAuth("push-member");
+    // Close the connection even when the cleanup itself fails.
+    try {
+      if (!seeded && userId) {
+        await prisma.user.deleteMany({ where: { id: userId } });
+        clearFixtureAuth("push-member");
+      }
+    } finally {
+      await prisma.$disconnect();
     }
-    await prisma.$disconnect();
   }
 }
 

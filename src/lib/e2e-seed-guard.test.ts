@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
@@ -38,6 +38,9 @@ function runFixture(file: string, env: Record<string, string>, record?: string) 
   const preload = record
     ? ["--import", "./src/lib/test-support/record-bcrypt.mjs"]
     : [];
+  if (env.DB_CLOSE_RECORD) {
+    preload.push("--import", "./src/lib/test-support/record-db-close.mjs");
+  }
   return new Promise<{ code: number; stdout: string; stderr: string }>((resolve) => {
     execFile(
       process.execPath,
@@ -233,6 +236,24 @@ describe("e2e seed scripts against the test database", { skip: skipDb }, () => {
     await prisma.user.deleteMany({ where: { id: { in: ids } } });
   }
 
+  const closes = (record: string) =>
+    existsSync(record) ? readFileSync(record, "utf8").trim().split("\n").length : 0;
+
+  for (const file of ["read-event-date", "delete-personal-event", "cleanup-user"]) {
+    it(`${file} closes its database connection on success and on failure`, async () => {
+      for (const [label, extra, succeeds] of [
+        ["ok", {}, true],
+        ["broken", { DB_FAIL_QUERIES: "1" }, false],
+      ] as const) {
+        const record = join(work, `${file}-${label}`);
+        const result = await runFixture(file, { ...extra, DB_CLOSE_RECORD: record });
+        assert.equal(result.code === 0, succeeds, result.stderr);
+        if (!succeeds) assert.match(result.stderr, /injected query failure/);
+        assert.equal(closes(record), 1, `${file} ${label}`);
+      }
+    });
+  }
+
   for (const seed of SEEDS) {
     const authPath = join(process.cwd(), "e2e", ".auth", `${seed.auth}.json`);
 
@@ -242,8 +263,13 @@ describe("e2e seed scripts against the test database", { skip: skipDb }, () => {
         const record = join(work, `${seed.auth}-${run}`);
         const before = await userIds(seed.prefix);
         try {
-          const result = await runFixture(seed.file, {}, record);
+          const result = await runFixture(
+            seed.file,
+            { DB_CLOSE_RECORD: `${record}-closed` },
+            record,
+          );
           assert.equal(result.code, 0, result.stderr);
+          assert.equal(closes(`${record}-closed`), 1);
           const { cookieValue } = readFixtureAuth(seed.auth);
           assert.ok(cookieValue);
           assert.equal(result.stdout.includes(cookieValue), false);
@@ -266,8 +292,14 @@ describe("e2e seed scripts against the test database", { skip: skipDb }, () => {
       // A directory where the auth file belongs makes the write fail after the rows exist.
       mkdirSync(authPath, { recursive: true });
       try {
-        const result = await runFixture(seed.file, {}, join(work, `${seed.auth}-fail`));
+        const closed = join(work, `${seed.auth}-fail-closed`);
+        const result = await runFixture(
+          seed.file,
+          { DB_CLOSE_RECORD: closed },
+          join(work, `${seed.auth}-fail`),
+        );
         assert.notEqual(result.code, 0);
+        assert.equal(closes(closed), 1);
         assert.match(result.stderr, /EISDIR|EPERM/);
         assert.deepEqual((await userIds(seed.prefix)).sort(), before.sort());
       } finally {

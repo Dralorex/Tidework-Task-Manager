@@ -74,12 +74,16 @@ async function main() {
     );
     seeded = true;
   } finally {
-    if (!seeded && userId) {
-      await prisma.personalCalendarEvent.deleteMany({ where: { userId } });
-      await prisma.user.deleteMany({ where: { id: userId } });
-      clearFixtureAuth("calendar");
+    // Close the connection even when the cleanup itself fails.
+    try {
+      if (!seeded && userId) {
+        await prisma.personalCalendarEvent.deleteMany({ where: { userId } });
+        await prisma.user.deleteMany({ where: { id: userId } });
+        clearFixtureAuth("calendar");
+      }
+    } finally {
+      await prisma.$disconnect();
     }
-    await prisma.$disconnect();
   }
 }
 
