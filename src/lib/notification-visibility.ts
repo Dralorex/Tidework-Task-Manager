@@ -2,16 +2,30 @@ import "server-only";
 import { prisma } from "@/lib/db";
 import { loadMembershipFolderAccess } from "@/lib/folder-access";
 import {
+  isKnownAlertType,
   notificationNeedsTaskCopyCheck,
   notificationShowsTaskCopy,
 } from "@/lib/notification-task-copy";
 
-function taskMeta(meta: string | null): { taskId?: string | null } {
-  if (!meta) return {};
+type TaskMeta = { taskId?: string; hasTaskKey: boolean; malformed: boolean };
+
+/** Anything that is not an object with a string task id, or none, is malformed. */
+function taskMeta(meta: string | null): TaskMeta {
+  if (meta == null) return { hasTaskKey: false, malformed: false };
   try {
-    return (JSON.parse(meta) ?? {}) as { taskId?: string | null };
+    const parsed: unknown = JSON.parse(meta);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return { hasTaskKey: false, malformed: true };
+    }
+    if (!Object.prototype.hasOwnProperty.call(parsed, "taskId")) {
+      return { hasTaskKey: false, malformed: false };
+    }
+    const id = (parsed as { taskId: unknown }).taskId;
+    return typeof id === "string" && id
+      ? { taskId: id, hasTaskKey: true, malformed: false }
+      : { hasTaskKey: true, malformed: true };
   } catch {
-    return {};
+    return { hasTaskKey: false, malformed: true };
   }
 }
 
@@ -60,19 +74,23 @@ export async function taskCopyVisibility(
   for (const [index, row] of rows.entries()) {
     const meta = metas[index]!;
     const task = meta.taskId ? (taskById.get(meta.taskId) ?? null) : null;
-    const show = notificationNeedsTaskCopyCheck({
-      type: row.type,
-      taskId: meta.taskId,
-      carriesTaskCopy: Object.prototype.hasOwnProperty.call(meta, "taskId"),
-    })
-      ? notificationShowsTaskCopy({
-          taskId: meta.taskId,
-          task,
-          canSeeFolder: Boolean(
-            task && accessibleByWorkspace.get(task.workspaceId)?.has(task.folderId),
-          ),
-        })
-      : true;
+    let show = !meta.malformed && isKnownAlertType(row.type);
+    if (
+      show &&
+      notificationNeedsTaskCopyCheck({
+        type: row.type,
+        taskId: meta.taskId,
+        carriesTaskCopy: meta.hasTaskKey,
+      })
+    ) {
+      show = notificationShowsTaskCopy({
+        taskId: meta.taskId,
+        task,
+        canSeeFolder: Boolean(
+          task && accessibleByWorkspace.get(task.workspaceId)?.has(task.folderId),
+        ),
+      });
+    }
     showTaskCopyByNotification.set(row.id, show);
   }
   return { showTaskCopyByNotification, taskById };

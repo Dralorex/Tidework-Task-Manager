@@ -291,64 +291,103 @@ describe("hidden and missing ids answer identically", { skip: skipDb }, async ()
     });
   }
 
-  const alerts = [
-    ["TASK_ASSIGNED", "with its task id"],
-    ["TASK_APPROVED", "with its task id"],
-    ["DEADLINE_SOON", "with its task id"],
-    ["TASK_REOPENED", "legacy, no task id"],
-    ["TASK_MENTION", "legacy, no meta"],
-    ["WEEKLY_DIGEST", "carrying a task id under another type"],
-  ] as const;
+  const HIDDEN = { title: "Task update", body: "This task is no longer available." };
+  // Each shape is [type, meta]; meta is built from the id the alert points at.
+  const alerts: Array<[string, string, (taskId: string) => string | null]> = [
+    ["TASK_ASSIGNED", "with its task id", (taskId) => JSON.stringify({ workspaceId, taskId })],
+    ["TASK_APPROVED", "with its task id", (taskId) => JSON.stringify({ workspaceId, taskId })],
+    ["DEADLINE_SOON", "with its task id", (taskId) => JSON.stringify({ workspaceId, taskId })],
+    ["TASK_REOPENED", "no task id", () => JSON.stringify({ workspaceId })],
+    ["TASK_MENTION", "no meta", () => null],
+    ["WEEKLY_DIGEST", "a task id under a non-task type", (taskId) => JSON.stringify({ workspaceId, taskId })],
+    ["TASK_NOTE", "unknown type, task id", (taskId) => JSON.stringify({ workspaceId, taskId })],
+    ["REVIEW_REQUEST", "unknown type, no task id", () => JSON.stringify({ workspaceId })],
+    ["REVIEW_REQUEST", "unknown type, no meta", () => null],
+    ["REVIEW_REQUEST", "unknown type, empty meta", () => "{}"],
+    ["TASK_ASSIGNED", "empty meta", () => "{}"],
+    ["TASK_ASSIGNED", "broken meta", (taskId) => `{"taskId":"${taskId}"`],
+    ["WEEKLY_DIGEST", "broken meta", (taskId) => `{"taskId":"${taskId}"`],
+    ["ROLE_CHANGED", "meta that is not an object", (taskId) => JSON.stringify([taskId])],
+    ["WORKSPACE_INVITE", "a task id that is not a string", (taskId) => JSON.stringify({ taskId: [taskId] })],
+  ];
 
-  async function alert(userId: string, type: string, shape: string, taskId: string) {
-    await prisma.notification.create({
-      data: {
-        userId,
-        type: type as "TASK_ASSIGNED",
-        title: "secret title",
-        body: "secret body",
-        meta:
-          shape === "legacy, no meta"
-            ? null
-            : JSON.stringify(
-                shape === "legacy, no task id" ? { workspaceId } : { workspaceId, taskId },
-              ),
-      },
+  function alert(userId: string, type: string, meta: string | null) {
+    return prisma.notification.create({
+      data: { userId, type, title: "secret title", body: "secret body", meta },
     });
   }
 
-  it("the dashboard answers hidden like missing", async () => {
-    const { default: Dashboard } = await import("../app/app/page");
-    const real = await hidden();
-    for (const [who, user] of outsiders) {
-      session.token = user.token;
-      for (const [type, shape] of alerts) {
-        const load = async (taskId: string) => {
-          await prisma.notification.deleteMany({ where: { userId: user.id } });
-          await alert(user.id, type, shape, taskId);
-          const text = pageText(await Dashboard());
-          assert.match(text, /Task update/, `${who} ${type}`);
-          // Row ids and timestamps differ between loads; nothing else may.
-          return text
-            .replaceAll(/c[a-z0-9]{24}/g, "<id>")
-            .replaceAll(/\d{4}-\d\d-\d\dT[\d:.]+Z/g, "<time>");
-        };
-        const forHidden = await load(real.taskId);
-        assert.doesNotMatch(forHidden, /secret/i, `${who} ${type} ${shape}`);
-        assert.equal(forHidden, await load(MISSING), `${who} ${type} ${shape}`);
-      }
-      await prisma.notification.deleteMany({ where: { userId: user.id } });
-    }
-  });
+  /** Row ids and timestamps differ between loads; nothing else may. */
+  const stable = (text: string) =>
+    text
+      .replaceAll(/c[a-z0-9]{24}/g, "<id>")
+      .replaceAll(/\d{4}-\d\d-\d\dT[\d:.]+Z/g, "<time>");
 
-  it("the dashboard does show the copy to someone who can see the folder", async () => {
+  const screens = async () => {
     const { default: Dashboard } = await import("../app/app/page");
-    const real = await hidden();
-    session.token = owner.token;
-    await alert(owner.id, "TASK_ASSIGNED", "with its task id", real.taskId);
-    const text = pageText(await Dashboard());
-    assert.match(text, /secret title/);
-    assert.match(text, /secret body/);
-    await prisma.notification.deleteMany({ where: { userId: owner.id } });
+    const { default: Notifications } = await import("../app/app/notifications/page");
+    return {
+      dashboard: async () => pageText(await Dashboard()),
+      notifications: async () => pageText(await Notifications()),
+    };
+  };
+
+  for (const screen of ["dashboard", "notifications"] as const) {
+    it(`the ${screen} page and badge answer hidden like missing`, async () => {
+      const load = (await screens())[screen];
+      const { getNavBadgeCounts } = await import("./nav-badges");
+      const real = await hidden();
+      for (const [who, user] of outsiders) {
+        session.token = user.token;
+        for (const [type, shape, meta] of alerts) {
+          const label = `${who} ${type}, ${shape}`;
+          const view = async (taskId: string) => {
+            await prisma.notification.deleteMany({ where: { userId: user.id } });
+            await alert(user.id, type, meta(taskId));
+            const text = await load();
+            assert.match(text, new RegExp(HIDDEN.title), label);
+            assert.match(text, new RegExp(HIDDEN.body.replace(".", "\\.")), label);
+            return { text: stable(text), badge: await getNavBadgeCounts(user.id) };
+          };
+          const forHidden = await view(real.taskId);
+          assert.doesNotMatch(forHidden.text, /secret (title|body|task)/i, label);
+          assert.deepEqual(forHidden, await view(MISSING), label);
+        }
+        await prisma.notification.deleteMany({ where: { userId: user.id } });
+      }
+    });
+
+    it(`the ${screen} page does show the copy to someone who can see the folder`, async () => {
+      const load = (await screens())[screen];
+      const real = await hidden();
+      session.token = owner.token;
+      await prisma.notification.deleteMany({ where: { userId: owner.id } });
+      await alert(owner.id, "TASK_ASSIGNED", JSON.stringify({ workspaceId, taskId: real.taskId }));
+      const text = await load();
+      assert.match(text, /secret title/);
+      assert.match(text, /secret body/);
+      await prisma.notification.deleteMany({ where: { userId: owner.id } });
+    });
+  }
+
+  it("alerts that carry no task keep their own words", async () => {
+    const load = await screens();
+    const user = outsiders.get("member")!;
+    session.token = user.token;
+    for (const [type, meta] of [
+      ["ROLE_CHANGED", JSON.stringify({ workspaceId, role: "MEMBER" })],
+      ["WEEKLY_DIGEST", JSON.stringify({ overdue: 0 })],
+    ] as const) {
+      await prisma.notification.deleteMany({ where: { userId: user.id } });
+      await prisma.notification.create({
+        data: { userId: user.id, type, title: `${type} title`, body: `${type} body`, meta },
+      });
+      for (const view of [load.dashboard, load.notifications]) {
+        const text = await view();
+        assert.match(text, new RegExp(`${type} title`));
+        assert.match(text, new RegExp(`${type} body`));
+      }
+    }
+    await prisma.notification.deleteMany({ where: { userId: user.id } });
   });
 });

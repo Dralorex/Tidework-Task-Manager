@@ -347,7 +347,7 @@ export default async function NotificationsPage() {
                   pendingWorkspaceBirthdayRequestIds.has(meta.requestId),
               );
 
-            const showTaskCopy = showTaskCopyByNotification.get(n.id) !== false;
+            const showTaskCopy = showTaskCopyByNotification.get(n.id) === true;
             const liveTask = meta.taskId ? taskById.get(meta.taskId) : undefined;
             const deepLink = !showTaskCopy
               ? null
