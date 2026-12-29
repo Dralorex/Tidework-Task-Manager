@@ -69,9 +69,24 @@ const stripeState = {
   createdPriceCount: 0,
   createdCouponCount: 0,
   archivedPriceCount: 0,
+  /** Every subscription item change: how Stripe was told to bill it, and by how much. */
+  itemChanges: [] as Array<{ behavior: string; monthlyDeltaCents: number }>,
 };
 
+const itemCents = (item?: { price: string; quantity: number }) =>
+  item ? (stripeState.prices.get(item.price)?.unit_amount ?? 0) * item.quantity : 0;
+
+function noteItemChange(data: unknown, before: number, after: number) {
+  stripeState.itemChanges.push({
+    behavior:
+      (data as { proration_behavior?: string } | undefined)?.proration_behavior ??
+      "create_prorations",
+    monthlyDeltaCents: after - before,
+  });
+}
+
 function resetStripe() {
+  stripeState.itemChanges = [];
   stripeState.products = [];
   stripeState.prices.clear();
   stripeState.items.clear();
@@ -170,6 +185,7 @@ const stripeMock = {
           quantity: data.quantity ?? 0,
         };
         stripeState.items.set(created.id, created);
+        noteItemChange(data, 0, itemCents(created));
         return created;
       });
       if (failAfter === "create") {
@@ -202,8 +218,10 @@ const stripeMock = {
       const item = replay(opts?.idempotencyKey, { id, ...data }, () => {
         const current = stripeState.items.get(id);
         if (!current || current.deleted) throw new Error(`missing seat item ${id}`);
+        const before = itemCents(current);
         current.price = data.price;
         if (data.quantity != null) current.quantity = data.quantity;
+        noteItemChange(data, before, itemCents(current));
         return current;
       });
       if (failAfter === "update") {
@@ -215,6 +233,7 @@ const stripeMock = {
     del: async (id: string, _data?: unknown, opts?: { idempotencyKey?: string }) => {
       return replay(opts?.idempotencyKey, { id }, () => {
         const item = stripeState.items.get(id);
+        if (item) noteItemChange(_data, itemCents(item), 0);
         if (item) item.deleted = true;
         stripeState.items.delete(id);
         return { id, deleted: true };
@@ -2173,6 +2192,22 @@ describe(
       });
       const sub = `${stamp}-org-bill-sub`;
       stripeState.subscriptions.set(sub, { id: sub, metadata: { seats: "5" } });
+      // A live TEAM subscription halfway through its month.
+      const half = 15 * 24 * 60 * 60 * 1000;
+      stripeState.prices.set("price_live_team", {
+        id: "price_live_team",
+        unit_amount: PLANS.TEAM.baseMonthlyCents,
+        active: true,
+        product: "prod_live_team",
+        recurring: { interval: "month" },
+        metadata: { plan: "TEAM" },
+      });
+      stripeState.items.set("si_live_base", {
+        id: "si_live_base",
+        subscription: sub,
+        price: "price_live_team",
+        quantity: 1,
+      });
       await prisma.workspaceBilling.create({
         data: {
           workspaceId: master.id,
@@ -2181,6 +2216,9 @@ describe(
           interval: "MONTHLY",
           seatQuantity: 5,
           stripeSubscriptionId: sub,
+          stripeBaseItemId: "si_live_base",
+          currentPeriodStart: new Date(Date.now() - half),
+          currentPeriodEnd: new Date(Date.now() + half),
         },
       });
       const token = await makeSession(masterOwner.id);
@@ -2189,7 +2227,7 @@ describe(
           previewBillingChangeAction({
             workspaceId: child.id,
             plan: "BUSINESS",
-            seats: 5,
+            seats: 10,
             country: "US",
             region: "CO",
           }),
@@ -2205,12 +2243,14 @@ describe(
         currentPlan: "TEAM",
         currentSeats: 5,
         nextPlan: "BUSINESS",
-        nextSeats: 5,
+        nextSeats: 10,
         periodStart: masterBilling.currentPeriodStart,
         periodEnd: masterBilling.currentPeriodEnd,
       });
-      assert.equal(previewDue, quote.dueTodayCents);
+      // The quote is recomputed a moment later, so allow one cent of clock drift.
+      assert.ok(Math.abs(previewDue - quote.dueTodayCents) <= 1);
       assert.equal(previewNext, quote.nextRenewalCents);
+      stripeState.itemChanges = [];
       const { applyWorkspaceBillingAction } = await import(
         "../app/actions/billing"
       );
@@ -2220,7 +2260,7 @@ describe(
           form({
             workspaceId: child.id,
             plan: "BUSINESS",
-            seats: "5",
+            seats: "10",
             taxUse: "business",
           }),
         ),
@@ -2230,26 +2270,35 @@ describe(
         where: { workspaceId: master.id },
       });
       assert.equal(billing.plan, "BUSINESS");
-      assert.equal(billing.seatQuantity, 5);
-      assert.equal(previewDue, quote.dueTodayCents);
-      assert.equal(previewNext, quote.nextRenewalCents);
-      if (billing.stripeSubscriptionId) {
-        const items = [...stripeState.items.values()].filter(
-          (item) =>
-            !item.deleted && item.subscription === billing.stripeSubscriptionId,
-        );
-        const baseItem = items.find((item) => item.id === billing.stripeBaseItemId);
-        const basePrice = baseItem
-          ? stripeState.prices.get(baseItem.price)
-          : undefined;
-        assert.equal(basePrice?.unit_amount, PLANS.BUSINESS.baseMonthlyCents);
-        assert.equal(basePrice?.metadata.plan, "BUSINESS");
-        const monthly = items.reduce((sum, item) => {
-          const price = stripeState.prices.get(item.price);
-          return sum + (price?.unit_amount ?? 0) * item.quantity;
-        }, 0);
-        assert.equal(monthly, previewNext);
-      }
+      assert.equal(billing.seatQuantity, 10);
+
+      // What Stripe was told to charge for this change. Every item change is
+      // prorated (billed on the next invoice), so half a month of the increase
+      // is the amount the preview showed.
+      assert.ok(stripeState.itemChanges.length > 0);
+      assert.deepEqual(
+        [...new Set(stripeState.itemChanges.map((change) => change.behavior))],
+        ["create_prorations"],
+      );
+      const increase = stripeState.itemChanges.reduce(
+        (sum, change) => sum + change.monthlyDeltaCents,
+        0,
+      );
+      assert.ok(increase > 0);
+      assert.ok(
+        Math.abs(previewDue - increase / 2) <= 1,
+        `previewed ${previewDue}, Stripe will charge ${increase / 2}`,
+      );
+
+      assert.equal(billing.stripeSubscriptionId, sub);
+      const items = [...stripeState.items.values()].filter(
+        (item) => !item.deleted && item.subscription === sub,
+      );
+      const baseItem = items.find((item) => item.id === billing.stripeBaseItemId);
+      const basePrice = baseItem ? stripeState.prices.get(baseItem.price) : undefined;
+      assert.equal(basePrice?.unit_amount, PLANS.BUSINESS.baseMonthlyCents);
+      assert.equal(basePrice?.metadata.plan, "BUSINESS");
+      assert.equal(items.reduce((sum, item) => sum + itemCents(item), 0), previewNext);
       await prisma.workspace.deleteMany({
         where: { id: { in: [child.id, master.id] } },
       });
