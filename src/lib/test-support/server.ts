@@ -5,7 +5,7 @@ import { installDom } from "./dom";
 
 /** The request-scoped pieces of Next that actions and pages read. */
 export const session = { token: "" };
-export const router = { refreshes: 0 };
+export const router = { refreshes: 0, pushes: [] as string[] };
 
 export function mockNext() {
   mock.module("server-only", { namedExports: {} });
@@ -43,7 +43,7 @@ export function mockNext() {
       notFound: fail("NEXT_NOT_FOUND"),
       useRouter: () => ({
         refresh: () => void (router.refreshes += 1),
-        push: () => {},
+        push: (url: string) => void router.pushes.push(url),
         replace: () => {},
       }),
       usePathname: () => "/",
@@ -102,6 +102,9 @@ export async function mount(element: import("react").ReactElement) {
     button,
     text: () => document.body.textContent ?? "",
     click: (label: string) => act(async () => button(label).click()),
+    /** Clicks any element, for rows and cells that are not buttons. */
+    open: (selector: string) =>
+      act(async () => document.body.querySelector<HTMLElement>(selector)!.click()),
     type: (selector: string, value: string) =>
       act(async () => {
         const field = document.body.querySelector<HTMLInputElement>(selector)!;
