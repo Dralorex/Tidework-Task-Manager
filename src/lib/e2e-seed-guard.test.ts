@@ -20,6 +20,11 @@ const FIXTURE_FILES = [
   "seed-push-member",
   "seed-calendar",
   "seed-calendar-series",
+  "seed-approval-dirty",
+  "seed-folder-matrix",
+  "seed-forms-round10",
+  "seed-hidden-round10",
+  "seed-feedback-round9",
   "read-event-date",
   "delete-personal-event",
   "cleanup-user",
@@ -30,11 +35,25 @@ const SEEDS = [
   { file: "seed-push-member", auth: "push-member", prefix: "e2e_push_" },
   { file: "seed-calendar", auth: "calendar", prefix: "e2e_" },
   { file: "seed-calendar-series", auth: "calendar-series", prefix: "e2e_ser_" },
+  { file: "seed-approval-dirty", auth: "approval-dirty", prefix: "e2e_ap_" },
+  { file: "seed-folder-matrix", auth: "folder-matrix", prefix: "e2e_mx_" },
+  { file: "seed-forms-round10", auth: "forms-round10", prefix: "e2e_f" },
+  { file: "seed-hidden-round10", auth: "hidden-round10-owner", prefix: "e2e_hid_" },
+  { file: "seed-feedback-round9", auth: "feedback-round9", prefix: "e2e_fb_" },
 ];
 
 const skipDb = canSeedTestDatabase() ? false : "Needs a local or test-named database.";
 
 function runFixture(file: string, env: Record<string, string>, record?: string) {
+  return runScript(`e2e/fixtures/${file}.ts`, env, record);
+}
+
+function runScript(
+  script: string,
+  env: Record<string, string>,
+  record?: string,
+  args: string[] = ["unused-id"],
+) {
   const preload = record
     ? ["--import", "./src/lib/test-support/record-bcrypt.mjs"]
     : [];
@@ -44,7 +63,7 @@ function runFixture(file: string, env: Record<string, string>, record?: string) 
   return new Promise<{ code: number; stdout: string; stderr: string }>((resolve) => {
     execFile(
       process.execPath,
-      ["--import", "tsx", ...preload, `e2e/fixtures/${file}.ts`, "unused-id"],
+      ["--import", "tsx", ...preload, script, ...args],
       { env: { ...process.env, ...env, BCRYPT_RECORD: record ?? "" } },
       (error, stdout, stderr) =>
         resolve({ code: error ? Number(error.code ?? 1) : 0, stdout, stderr }),
@@ -254,6 +273,40 @@ describe("e2e seed scripts against the test database", { skip: skipDb }, () => {
     });
   }
 
+  it("closes the demo seed's connection on success and on failure", async () => {
+    const existed = await prisma.user.count({ where: { username: "rowgon_demo" } });
+    try {
+      for (const [label, extra, succeeds] of [
+        ["ok", {}, true],
+        ["broken", { DB_FAIL_QUERIES: "1" }, false],
+      ] as const) {
+        const record = join(work, `demo-${label}`);
+        const result = await runScript("prisma/seed.ts", { ...extra, DB_CLOSE_RECORD: record });
+        assert.equal(result.code === 0, succeeds, result.stderr);
+        assert.equal(closes(record), 1, `prisma/seed.ts ${label}`);
+      }
+    } finally {
+      if (!existed) await removeUsers(await userIds("rowgon_demo"));
+    }
+  });
+
+  it("closes the promo cleanup's connection on success and when the delete fails", async () => {
+    for (const [label, extra, succeeds] of [
+      ["ok", {}, true],
+      ["broken", { DB_FAIL_DELETES: "1" }, false],
+    ] as const) {
+      const record = join(work, `promo-${label}`);
+      const result = await runScript(
+        "e2e/fixtures/seed-feedback-round9.ts",
+        { ...extra, DB_CLOSE_RECORD: record },
+        undefined,
+        ["cleanup-promo", "no-such-promo"],
+      );
+      assert.equal(result.code === 0, succeeds, result.stderr);
+      assert.equal(closes(record), 1, label);
+    }
+  });
+
   for (const seed of SEEDS) {
     const authPath = join(process.cwd(), "e2e", ".auth", `${seed.auth}.json`);
 
@@ -304,6 +357,25 @@ describe("e2e seed scripts against the test database", { skip: skipDb }, () => {
         assert.deepEqual((await userIds(seed.prefix)).sort(), before.sort());
       } finally {
         rmSync(authPath, { recursive: true, force: true });
+      }
+    });
+
+    it(`${seed.file} still closes once when its own cleanup throws`, async () => {
+      const before = await userIds(seed.prefix);
+      mkdirSync(authPath, { recursive: true });
+      try {
+        const closed = join(work, `${seed.auth}-cleanup-closed`);
+        const result = await runFixture(
+          seed.file,
+          { DB_CLOSE_RECORD: closed, DB_FAIL_DELETES: "1" },
+          join(work, `${seed.auth}-cleanup`),
+        );
+        assert.notEqual(result.code, 0);
+        assert.match(result.stderr, /injected delete failure/);
+        assert.equal(closes(closed), 1);
+      } finally {
+        rmSync(authPath, { recursive: true, force: true });
+        await removeUsers((await userIds(seed.prefix)).filter((id) => !before.includes(id)));
       }
     });
   }

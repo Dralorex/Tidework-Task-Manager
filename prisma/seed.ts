@@ -1,14 +1,21 @@
 import "dotenv/config";
 import bcrypt from "bcryptjs";
-import { PrismaNeon } from "@prisma/adapter-neon";
 import { PrismaClient } from "../src/generated/prisma/client";
 import { getDatabaseUrl } from "../src/lib/db-url";
+import { createPrismaAdapter } from "../src/lib/prisma-adapter";
 
 async function main() {
-  const connectionString = getDatabaseUrl();
   const prisma = new PrismaClient({
-    adapter: new PrismaNeon({ connectionString }),
+    adapter: createPrismaAdapter(getDatabaseUrl()),
   });
+  try {
+    await seedDemo(prisma);
+  } finally {
+    await prisma.$disconnect();
+  }
+}
+
+async function seedDemo(prisma: PrismaClient) {
 
   const passwordHash = await bcrypt.hash("password123", 12);
   const user = await prisma.user.upsert({
@@ -61,7 +68,6 @@ async function main() {
   }
 
   console.log("Seeded demo user rowgon_demo / password123");
-  await prisma.$disconnect();
 }
 
 main().catch((e) => {

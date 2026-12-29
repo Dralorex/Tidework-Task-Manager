@@ -20,6 +20,7 @@ async function main() {
     adapter: createPrismaAdapter(assertSafeE2eDatabase()),
   });
   let userId: string | undefined;
+  let unroledId: string | undefined;
   let seeded = false;
 
   try {
@@ -43,6 +44,7 @@ async function main() {
         interfacePrefsJson: JSON.stringify({ onboarding: "hide" }),
       },
     });
+    unroledId = unroled.id;
 
     const workspace = await prisma.workspace.create({
       data: {
@@ -145,12 +147,17 @@ async function main() {
     );
     seeded = true;
   } finally {
-    if (!seeded && userId) {
-      await prisma.workspace.deleteMany({ where: { ownerId: userId } });
-      await prisma.user.deleteMany({ where: { id: userId } });
-      clearFixtureAuth("folder-matrix");
+    // Close the connection even when the cleanup itself fails.
+    try {
+      if (!seeded && userId) {
+        await prisma.workspace.deleteMany({ where: { ownerId: userId } });
+        await prisma.user.deleteMany({ where: { id: userId } });
+        if (unroledId) await prisma.user.deleteMany({ where: { id: unroledId } });
+        clearFixtureAuth("folder-matrix");
+      }
+    } finally {
+      await prisma.$disconnect();
     }
-    await prisma.$disconnect();
   }
 }
 

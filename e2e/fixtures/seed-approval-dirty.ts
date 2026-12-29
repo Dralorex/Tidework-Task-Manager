@@ -20,6 +20,7 @@ async function main() {
     adapter: createPrismaAdapter(assertSafeE2eDatabase()),
   });
   let userId: string | undefined;
+  const extraUserIds: string[] = [];
   let seeded = false;
 
   try {
@@ -42,6 +43,7 @@ async function main() {
         interfacePrefsJson: JSON.stringify({ onboarding: "hide" }),
       },
     });
+    extraUserIds.push(memberA.id);
     const memberB = await prisma.user.create({
       data: {
         username: `e2e_ap_b_${nanoid(6)}`,
@@ -50,6 +52,7 @@ async function main() {
         interfacePrefsJson: JSON.stringify({ onboarding: "hide" }),
       },
     });
+    extraUserIds.push(memberB.id);
     const workspace = await prisma.workspace.create({
       data: {
         name: `Approval E2E ${nanoid(4)}`,
@@ -85,12 +88,17 @@ async function main() {
     );
     seeded = true;
   } finally {
-    if (!seeded && userId) {
-      await prisma.workspace.deleteMany({ where: { ownerId: userId } });
-      await prisma.user.deleteMany({ where: { id: userId } });
-      clearFixtureAuth("approval-dirty");
+    // Close the connection even when the cleanup itself fails.
+    try {
+      if (!seeded && userId) {
+        await prisma.workspace.deleteMany({ where: { ownerId: userId } });
+        await prisma.user.deleteMany({ where: { id: userId } });
+        await prisma.user.deleteMany({ where: { id: { in: extraUserIds } } });
+        clearFixtureAuth("approval-dirty");
+      }
+    } finally {
+      await prisma.$disconnect();
     }
-    await prisma.$disconnect();
   }
 }
 

@@ -73,15 +73,19 @@ async function main() {
     );
     seeded = true;
   } finally {
-    if (!seeded && userId) {
-      await prisma.workspace.deleteMany({ where: { ownerId: userId } });
-      await prisma.user.deleteMany({ where: { id: userId } });
-      clearFixtureAuth("forms-round10");
+    // Close the connection even when the cleanup itself fails.
+    try {
+      if (!seeded && userId) {
+        await prisma.workspace.deleteMany({ where: { ownerId: userId } });
+        await prisma.user.deleteMany({ where: { id: userId } });
+        clearFixtureAuth("forms-round10");
+      }
+      if (!seeded && inviteeId) {
+        await prisma.user.deleteMany({ where: { id: inviteeId } });
+      }
+    } finally {
+      await prisma.$disconnect();
     }
-    if (!seeded && inviteeId) {
-      await prisma.user.deleteMany({ where: { id: inviteeId } });
-    }
-    await prisma.$disconnect();
   }
 }
 
