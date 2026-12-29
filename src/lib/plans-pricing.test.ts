@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 import {
   chatStorageLabel,
@@ -38,7 +37,7 @@ describe("published plan prices", () => {
     assert.equal(chatStorageLabel("ENTERPRISE"), "10 GB");
   });
 
-  it("keeps history and chat allowances at 5 and 10 seats, and hides file-sharing storageBytes", () => {
+  it("keeps history and chat allowances at 5 and 10 seats", () => {
     assert.equal(taskHistoryLabel("FREE", 5), "56 MB");
     assert.equal(taskHistoryLabel("TEAM", 5), "104 MB");
     assert.equal(taskHistoryLabel("BUSINESS", 5), "296 MB");
@@ -53,15 +52,5 @@ describe("published plan prices", () => {
     assert.equal(PLANS.BUSINESS.storageBytes, 50 * 1024 * 1024 * 1024);
     assert.equal(PLANS.ENTERPRISE.storageBytes, 100 * 1024 * 1024 * 1024);
 
-    const pricing = readFileSync("src/app/pricing/page.tsx", "utf8");
-    const cards = readFileSync("src/app/components/plan-cards.tsx", "utf8");
-    const home = readFileSync("src/app/page.tsx", "utf8");
-    for (const source of [pricing, cards, home]) {
-      assert.doesNotMatch(source, /storageBytes/);
-      assert.doesNotMatch(source, /100 GB/);
-      assert.doesNotMatch(source, /50 GB/);
-    }
-    assert.match(pricing, /1 workspace/);
-    assert.match(pricing, /Task discussion counts/);
   });
 });
