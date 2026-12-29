@@ -33,6 +33,7 @@ import {
   canFolderPermission,
   folderIsOpen,
   type FolderPermission,
+  inheritedChildAccess,
 } from "@/lib/folder-permissions";
 import { canCompleteOwnTask } from "@/lib/task-complete";
 import {
@@ -538,28 +539,11 @@ export async function createFolderAction(
     canAdmin: boolean;
   }> = [];
   if (parent && !adminExplicitAccess) {
-    const parentOpen =
-      !parent.alwaysAccessible &&
-      folderIsOpen({
-        grants: parent.requiredRoles,
-        requiredRoleIds: parent.requiredRoles
-          .filter((row) => row.canView)
-          .map((row) => row.roleId),
-        hideFromUnauthorized: parent.hideFromUnauthorized,
-      });
-    if (!parentOpen) {
-      hideFromUnauthorized =
-        parent.alwaysAccessible ||
-        parent.hideFromUnauthorized ||
-        parent.requiredRoles.length > 0;
-      alwaysAccessible = parent.alwaysAccessible;
-      inheritedGrants = parent.requiredRoles.map((row) => ({
-        roleId: row.roleId,
-        canView: row.canView,
-        canClaim: row.canClaim,
-        canReview: row.canReview,
-        canAdmin: row.canAdmin,
-      }));
+    const inherited = inheritedChildAccess(parent);
+    if (inherited) {
+      hideFromUnauthorized = inherited.hideFromUnauthorized;
+      alwaysAccessible = inherited.alwaysAccessible;
+      inheritedGrants = inherited.grants;
     }
   }
 
@@ -2139,6 +2123,18 @@ export async function undoDeleteTaskAction(
     })
   ) {
     return { ok: false, error: "You can’t restore this task." };
+  }
+  // Under alwaysAccessible, having deleted it is not enough: a grant taken away
+  // since then leaves this person view-only.
+  if (adminDenied && (await folderTreeAlwaysAccessible(task.folderId))) {
+    const claimDenied = await requireTaskFolderAccess(
+      workspaceId,
+      membership.id,
+      task.folderId,
+      membership.role,
+      "claim",
+    );
+    if (claimDenied) return { ok: false, error: "You can’t restore this task." };
   }
   if (!(await membershipStillCurrent(membership))) return TASK_CHANGED;
   const restored = await prisma.task.updateMany({

@@ -16,7 +16,8 @@ import {
   canManagePeople,
   requireMembership,
 } from "@/lib/permissions";
-import { assertCanAccessFolder } from "@/lib/folder-access";
+import { assertCanAccessFolder, assertFolderPermission } from "@/lib/folder-access";
+import { inheritedChildAccess } from "@/lib/folder-permissions";
 import type { ActionResult } from "@/app/actions/auth";
 
 function revalidateWorkspace(workspaceId: string) {
@@ -27,6 +28,7 @@ async function createTree(
   workspaceId: string,
   nodes: FolderTemplateNode[],
   parentId: string | null,
+  inherited: ReturnType<typeof inheritedChildAccess>,
 ) {
   for (const node of nodes) {
     const created = await prisma.folder.create({
@@ -34,10 +36,16 @@ async function createTree(
         workspaceId,
         parentId,
         name: node.name,
+        // A template under a restricted folder must not open a way around it.
+        ...(inherited && {
+          hideFromUnauthorized: inherited.hideFromUnauthorized,
+          alwaysAccessible: inherited.alwaysAccessible,
+          requiredRoles: { create: inherited.grants },
+        }),
       },
     });
     if (node.children?.length) {
-      await createTree(workspaceId, node.children, created.id);
+      await createTree(workspaceId, node.children, created.id, inherited);
     }
   }
 }
@@ -67,9 +75,11 @@ export async function applyFolderTemplateAction(
     };
   }
 
+  let inherited: ReturnType<typeof inheritedChildAccess> = null;
   if (parentId) {
     const parent = await prisma.folder.findFirst({
       where: { id: parentId, workspaceId },
+      include: { requiredRoles: true },
     });
     const access = await assertCanAccessFolder({
       workspaceId,
@@ -83,6 +93,16 @@ export async function applyFolderTemplateAction(
     if (isArchived(parent)) {
       return { ok: false, error: "That folder is archived. Restore it first." };
     }
+    // Same bar as creating one folder here by hand.
+    const admin = await assertFolderPermission({
+      workspaceId,
+      folderId: parentId,
+      membershipId: membership.id,
+      membershipRole: membership.role,
+      permission: "admin",
+    });
+    if (!admin.ok) return { ok: false, error: admin.error };
+    inherited = inheritedChildAccess(parent);
   }
 
   let tree: FolderTemplateNode[] | null = null;
@@ -101,7 +121,7 @@ export async function applyFolderTemplateAction(
     return { ok: false, error: "That template has no folders." };
   }
 
-  await createTree(workspaceId, tree, parentId);
+  await createTree(workspaceId, tree, parentId, inherited);
   revalidateWorkspace(workspaceId);
   return { ok: true };
 }

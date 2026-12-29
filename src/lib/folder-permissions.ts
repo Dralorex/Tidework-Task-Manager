@@ -141,6 +141,41 @@ export function folderIsOpen(
   return folder.hideFromUnauthorized !== true;
 }
 
+/**
+ * What a new child folder takes from its parent. Null when the parent is open,
+ * so the child is open too. Every way of creating a subfolder uses this.
+ */
+export function inheritedChildAccess(parent: {
+  alwaysAccessible: boolean;
+  hideFromUnauthorized: boolean;
+  requiredRoles: Array<FolderGrantFlags & { roleId: string }>;
+}) {
+  const open =
+    !parent.alwaysAccessible &&
+    folderIsOpen({
+      grants: parent.requiredRoles,
+      requiredRoleIds: parent.requiredRoles
+        .filter((row) => row.canView)
+        .map((row) => row.roleId),
+      hideFromUnauthorized: parent.hideFromUnauthorized,
+    });
+  if (open) return null;
+  return {
+    hideFromUnauthorized:
+      parent.alwaysAccessible ||
+      parent.hideFromUnauthorized ||
+      parent.requiredRoles.length > 0,
+    alwaysAccessible: parent.alwaysAccessible,
+    grants: parent.requiredRoles.map((row) => ({
+      roleId: row.roleId,
+      canView: row.canView,
+      canClaim: row.canClaim,
+      canReview: row.canReview,
+      canAdmin: row.canAdmin,
+    })),
+  };
+}
+
 export function folderBelongsToWorkspace(
   folder: { workspaceId: string } | null | undefined,
   workspaceId: string,

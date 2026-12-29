@@ -17,6 +17,7 @@ describe("alwaysAccessible is a view floor for the creator too", { skip: skipDb 
   const comments = await import("../app/actions/task-comments");
   const calendar = await import("../app/actions/calendar");
   const remainder = await import("../app/actions/plan-remainder");
+  const templates = await import("../app/actions/folder-templates");
 
   type Person = Awaited<ReturnType<typeof makeUser>>;
   let owner: Person;
@@ -215,6 +216,108 @@ describe("alwaysAccessible is a view floor for the creator too", { skip: skipDb 
       }
     }
     assert.deepEqual(refused, []);
+  });
+
+  it("a creator whose grant sits on an alwaysAccessible ancestor still gets the writes", async () => {
+    const reviewerOnly = new Set(["delete", "undo delete", "undo complete", "reopen completed", "review", "delete completed", "delete completed history"]);
+    const refused: string[] = [];
+    for (const current of cases.filter((c) => !reviewerOnly.has(c.name))) {
+      // The child folder carries the same claim grant, under the alwaysAccessible parent.
+      const target = await scene(holder, true, current.task ?? {});
+      await prisma.folderRole.updateMany({
+        where: { folderId: target.folderId, roleId },
+        data: { canClaim: true },
+      });
+      const before = await snapshot(target);
+      session.token = holder.token;
+      const result = await outcome(() => current.run(target));
+      if ((await snapshot(target)) === before) {
+        refused.push(`${current.name}: ${JSON.stringify(result)}`);
+      }
+    }
+    assert.deepEqual(refused, []);
+  });
+
+  for (const [where, nested] of [["folder", false], ["ancestor", true]] as const) {
+    it(`someone who deleted a task cannot restore it once the grant is gone (${where})`, async () => {
+      for (const revoke of [false, true]) {
+        const target = await scene(holder, nested, {
+          deletedAt: new Date(),
+          deletedById: holder.id,
+        });
+        if (revoke) {
+          await prisma.folderRole.updateMany({
+            where: { roleId, folderId: { in: (await prisma.folder.findMany({ where: { workspaceId }, select: { id: true } })).map((f) => f.id) } },
+            data: { canClaim: false, canReview: false, canAdmin: false },
+          });
+        }
+        session.token = holder.token;
+        const result = await outcome(() => tasks.undoDeleteTaskAction(null, form({ workspaceId, taskId: target.taskId })));
+        const row = await prisma.task.findUniqueOrThrow({ where: { id: target.taskId } });
+        assert.equal(result.ok, !revoke, `${revoke ? "revoked" : "granted"}: ${JSON.stringify(result)}`);
+        assert.equal(row.deletedAt === null, !revoke);
+      }
+    });
+  }
+
+  describe("folder templates", () => {
+    const apply = (parentId: string, templateId: string) =>
+      outcome(() => templates.applyFolderTemplateAction(null, form({ workspaceId, parentId, templateId })));
+
+    async function setup(nested: boolean, canAdmin: boolean) {
+      const target = await scene(holder, nested, {});
+      await prisma.folderRole.updateMany({
+        where: { folderId: target.folderId, roleId },
+        data: { canClaim: true, canAdmin },
+      });
+      const saved = await prisma.folderTemplate.create({
+        data: {
+          workspaceId,
+          name: `tpl-${count}`,
+          treeJson: JSON.stringify([{ name: "Made", children: [{ name: "Deeper" }] }]),
+        },
+      });
+      return { target, templateId: saved.id };
+    }
+
+    const made = (parentId: string) =>
+      prisma.folder.findMany({
+        where: { parentId },
+        include: { requiredRoles: true, children: { include: { requiredRoles: true } } },
+      });
+
+    for (const [who, canAdmin] of [["a viewer", false], ["a claim holder", false]] as const) {
+      it(`refuses ${who} without folder admin`, async () => {
+        const { target, templateId } = await setup(false, canAdmin);
+        session.token = who === "a viewer" ? outsider.token : holder.token;
+        const result = await apply(target.folderId, templateId);
+        assert.equal(result.ok, false);
+        assert.equal((await made(target.folderId)).length, 0);
+      });
+    }
+
+    it("gives the new folders the parent's restriction", async () => {
+      const { target, templateId } = await setup(false, true);
+      session.token = holder.token;
+      const result = await apply(target.folderId, templateId);
+      assert.equal(result.ok, true, JSON.stringify(result));
+      const [child] = await made(target.folderId);
+      for (const folder of [child!, child!.children[0]!]) {
+        assert.equal(folder.alwaysAccessible, true);
+        assert.equal(folder.hideFromUnauthorized, true);
+        assert.deepEqual(
+          folder.requiredRoles.map((row) => [row.roleId, row.canClaim, row.canAdmin]),
+          [[roleId, true, true]],
+        );
+      }
+      // The viewer can claim nothing in what the template made.
+      const inside = await prisma.task.create({
+        data: { workspaceId, folderId: child!.children[0]!.id, name: "Inside", createdById: owner.id },
+      });
+      session.token = outsider.token;
+      const claim = await outcome(() => tasks.claimTaskAction(null, form({ workspaceId, taskId: inside.id })));
+      assert.equal(claim.ok, false);
+    });
   });
 
   it("a creator who holds a grant still gets the writes the grant allows", async () => {
