@@ -197,6 +197,34 @@ describe("stale UI", { skip: skipDb }, async () => {
     }
   });
 
+  it("stays saved and locked when the page refresh fails after a save", async () => {
+    const { InlineActionForm } = await import("../app/components/forms");
+    let saves = 0;
+    const view = await mount(
+      createElement(InlineActionForm, {
+        action: async () => {
+          saves += 1;
+          return { ok: true as const };
+        },
+        submitLabel: "Add",
+        onSuccess: () => {
+          throw new Error("refresh failed");
+        },
+        children: createElement("input", { name: "name" }),
+      }),
+    );
+    try {
+      await view.click("Add");
+      await view.until(() => view.text().includes("Saved. Reload"));
+      await view.click("Add");
+      assert.equal(saves, 1);
+      assert.doesNotMatch(view.text(), /Something went wrong/);
+      assert.equal(view.host.querySelector("button")!.disabled, true);
+    } finally {
+      await view.unmount();
+    }
+  });
+
   it("clears a sent message, restores a failed one, and marks the sender online", async () => {
     const { ChatComposer } = await import("../app/components/chat-composer");
     const { ChatPresenceStrip } = await import("../app/components/chat-presence");

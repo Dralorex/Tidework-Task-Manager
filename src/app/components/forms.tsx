@@ -137,10 +137,15 @@ export function InlineActionForm({
           successMessage,
           refreshThrew: true,
         });
+        // The save happened. Stay locked so it cannot be sent twice.
+        hold = true;
         setPending(false);
+        setLocked(true);
         setState({ ok: true });
         setRefreshNote(lockedSuccess.note ?? "Saved. Reload if the page does not update.");
-        throw refreshError;
+        if (isNextRedirectError(refreshError)) throw refreshError;
+        console.error("Refresh after save failed.", refreshError);
+        return;
       }
       submitLock.current = false;
       setPending(false);
