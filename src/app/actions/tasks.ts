@@ -366,7 +366,8 @@ async function requireAssigneeWriteAccess(opts: {
     opts.folderId,
     opts.membershipRole,
   );
-  if (viewDenied) return viewDenied;
+  // Same answer as a task id that does not exist.
+  if (viewDenied) return { ok: false, error: "Task not found." };
   if (opts.membershipRole && canManagePeople(opts.membershipRole)) return null;
   if (opts.createdById === opts.userId) return null;
   const claim = await assertFolderPermission({
@@ -462,7 +463,15 @@ export async function createFolderAction(
       where: { id: parentId, workspaceId },
       include: { requiredRoles: true },
     });
-    if (!parent) return { ok: false, error: "Parent folder not found." };
+    // Missing and hidden parents answer alike, before anything about the
+    // folder (such as being archived) is said.
+    const unseen = await requireTaskFolderAccess(
+      workspaceId,
+      membership.id,
+      parentId,
+      membership.role,
+    );
+    if (!parent || unseen) return { ok: false, error: "Parent folder not found." };
     if (isArchived(parent)) {
       return { ok: false, error: "That folder is archived. Restore it first." };
     }
@@ -1170,7 +1179,13 @@ export async function moveTaskToFolderAction(
   const dest = await prisma.folder.findFirst({
     where: { id: folderId, workspaceId },
   });
-  if (!dest) return { ok: false, error: "Destination folder not found." };
+  const unseen = await requireTaskFolderAccess(
+    workspaceId,
+    membership.id,
+    folderId,
+    membership.role,
+  );
+  if (!dest || unseen) return { ok: false, error: "Destination folder not found." };
   if (isArchived(dest)) {
     return {
       ok: false,
@@ -1364,7 +1379,13 @@ export async function createTaskAction(
   const folder = await prisma.folder.findFirst({
     where: { id: folderId, workspaceId },
   });
-  if (!folder) return { ok: false, error: "Folder not found." };
+  const unseen = await requireTaskFolderAccess(
+    workspaceId,
+    membership.id,
+    folderId,
+    membership.role,
+  );
+  if (!folder || unseen) return { ok: false, error: "Folder not found." };
   if (isArchived(folder)) {
     return { ok: false, error: "That folder is archived. Restore it to add tasks." };
   }
@@ -1760,7 +1781,12 @@ export async function claimTaskAction(
     membership.role,
     "claim",
   );
-  if (denied) return denied;
+  if (denied && !denied.ok) {
+    // A folder the caller cannot see must look like a missing task.
+    return denied.error === "Folder not found."
+      ? { ok: false, error: "Task not found." }
+      : denied;
+  }
 
   if (task.assigneeId && task.assigneeId !== user.id) {
     return {
@@ -2175,7 +2201,7 @@ export async function forceUnclaimTaskAction(
     task.folderId,
     membership.role,
   );
-  if (viewDenied) return viewDenied;
+  if (viewDenied) return { ok: false, error: "Task not found." };
   if (!task.assigneeId) {
     return { ok: false, error: "This task isn’t claimed." };
   }

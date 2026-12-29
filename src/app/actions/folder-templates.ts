@@ -71,17 +71,18 @@ export async function applyFolderTemplateAction(
     const parent = await prisma.folder.findFirst({
       where: { id: parentId, workspaceId },
     });
-    if (!parent) return { ok: false, error: "Parent folder not found." };
-    if (isArchived(parent)) {
-      return { ok: false, error: "That folder is archived. Restore it first." };
-    }
     const access = await assertCanAccessFolder({
       workspaceId,
       folderId: parentId,
       membershipId: membership.id,
       membershipRole: membership.role,
     });
-    if (!access.ok) return access;
+    if (!parent || !access.ok) {
+      return { ok: false, error: "Parent folder not found." };
+    }
+    if (isArchived(parent)) {
+      return { ok: false, error: "That folder is archived. Restore it first." };
+    }
   }
 
   let tree: FolderTemplateNode[] | null = null;
