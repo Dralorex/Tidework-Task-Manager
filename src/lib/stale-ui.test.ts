@@ -208,26 +208,27 @@ describe("stale UI", { skip: skipDb }, async () => {
         presence: [{ userId: "me", username: "me", online: false, typing: false }],
       });
     const view = await mount(
-      createElement(
-        RealtimeProvider,
-        {
-          userId: "me",
-          enabled: false,
-          initialUnreadCount: 0,
-          initialChatUnreadCount: 0,
-        },
-        createElement(ChatPresenceStrip, {
-          groupId: "g1",
-          memberUsernames: [{ userId: "me", username: "me" }],
-        }),
-        createElement(ChatComposer, {
-          groupId: "g1",
-          options: [],
-          notifyMode: "ALL",
-          currentUserId: "me",
-          showTypingLine: false,
-        }),
-      ),
+      createElement(RealtimeProvider, {
+        userId: "me",
+        enabled: false,
+        initialUnreadCount: 0,
+        initialChatUnreadCount: 0,
+        children: createElement(
+          Fragment,
+          null,
+          createElement(ChatPresenceStrip, {
+            groupId: "g1",
+            memberUsernames: [{ userId: "me", username: "me" }],
+          }),
+          createElement(ChatComposer, {
+            groupId: "g1",
+            options: [],
+            notifyMode: "ALL",
+            currentUserId: "me",
+            showTypingLine: false,
+          }),
+        ),
+      }),
     );
     const box = () => view.host.querySelector("textarea")!.value;
     try {
