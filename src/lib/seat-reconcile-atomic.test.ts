@@ -74,6 +74,11 @@ const stripeState = {
   itemChanges: [] as Array<{ behavior: string; monthlyDeltaCents: number }>,
 };
 
+/** Every checkout page Stripe was asked to open. */
+const checkoutSessions: Array<{
+  line_items?: Array<{ quantity: number; price_data?: { unit_amount: number } }>;
+}> = [];
+
 const itemCents = (item?: { price: string; quantity: number }) =>
   item ? (stripeState.prices.get(item.price)?.unit_amount ?? 0) * item.quantity : 0;
 
@@ -105,6 +110,18 @@ function resetStripe() {
 }
 
 const stripeMock = {
+  customers: {
+    create: async () => ({ id: "cus_new" }),
+    retrieve: async (id: string) => ({ id }),
+  },
+  checkout: {
+    sessions: {
+      create: async (data: (typeof checkoutSessions)[number]) => {
+        checkoutSessions.push(data);
+        return { id: `cs_${checkoutSessions.length}`, url: "https://checkout.test/pay" };
+      },
+    },
+  },
   products: {
     list: async () => ({ data: stripeState.products }),
     create: async (data: { name: string; metadata: Record<string, string>; tax_code: string }) => {
@@ -3792,6 +3809,89 @@ describe(
         assert.equal(stripeSeats(ws.sub), 7);
         assert.equal(await queuedFor(ws.workspaceId), 1);
         await convergeOnce(ws.workspaceId, 6);
+      });
+
+      async function quoteThenApply(
+        ws: { workspaceId: string; ownerSession: string },
+        plan: "FREE" | "TEAM" | "BUSINESS",
+        seats: number,
+      ) {
+        const { previewBillingChangeAction, applyWorkspaceBillingAction } = await import(
+          "../app/actions/billing"
+        );
+        const { BILLING_CHARGE_LABEL } = await import("./billing-quote");
+        const place = { taxUse: "business", country: "US", region: "CO" };
+        const preview = await sessionStore.run(ws.ownerSession, () =>
+          previewBillingChangeAction({ workspaceId: ws.workspaceId, plan, seats, ...place }),
+        );
+        assert.equal(preview.ok, true, preview.ok ? "" : preview.error);
+        if (!preview.ok) throw new Error("no preview");
+        const changes = stripeState.itemChanges.length;
+        const sessions = checkoutSessions.length;
+        const applied = await sessionStore.run(ws.ownerSession, () =>
+          applyWorkspaceBillingAction(
+            null,
+            form({ workspaceId: ws.workspaceId, plan, seats: String(seats), ...place }),
+          ),
+        );
+        assert.equal(applied.ok, true, applied.ok ? "" : applied.error);
+        return {
+          label: BILLING_CHARGE_LABEL[preview.charge],
+          due: preview.dueTodayCents,
+          prorated: stripeState.itemChanges
+            .slice(changes)
+            .filter((c) => c.behavior === "create_prorations" && c.monthlyDeltaCents > 0),
+          sessions: checkoutSessions.slice(sessions),
+        };
+      }
+
+      it("labels an added seat on a subscription as prorated, as Stripe is told", async () => {
+        const ws = await paidWorkspace({ plan: "TEAM", seats: 6, members: 6 });
+        const got = await quoteThenApply(ws, "TEAM", 10);
+        assert.equal(got.label, "Prorated, on your next invoice");
+        assert.ok(got.due > 0);
+        assert.ok(got.prorated.length > 0);
+        assert.equal(got.sessions.length, 0, "nothing is collected now");
+      });
+
+      it("labels a first checkout as due today, as Stripe opens a payment page", async () => {
+        const ws = await paidWorkspace({ plan: "FREE", seats: 5, members: 2 });
+        await prisma.workspaceBilling.update({
+          where: { workspaceId: ws.workspaceId },
+          data: { stripeSubscriptionId: null, currentPeriodEnd: null },
+        });
+        const got = await quoteThenApply(ws, "TEAM", 7);
+        assert.equal(got.label, "Due today");
+        assert.equal(got.sessions.length, 1);
+        assert.equal(got.prorated.length, 0);
+        const cents = got.sessions[0]!.line_items!.reduce(
+          (sum, line) => sum + (line.price_data?.unit_amount ?? 0) * line.quantity,
+          0,
+        );
+        assert.equal(cents, got.due);
+      });
+
+      it("says nothing is due when a change adds nothing", async () => {
+        const lower = await paidWorkspace({ plan: "TEAM", seats: 10, members: 6 });
+        const down = await quoteThenApply(lower, "TEAM", 7);
+        const covered = await paidWorkspace({ plan: "TEAM", seats: 10, members: 6 });
+        await prisma.workspaceBilling.update({
+          where: { workspaceId: covered.workspaceId },
+          data: { compAllPlans: true },
+        });
+        const comp = await quoteThenApply(covered, "BUSINESS", 10);
+        const free = await paidWorkspace({ plan: "FREE", seats: 5, members: 2 });
+        await prisma.workspaceBilling.update({
+          where: { workspaceId: free.workspaceId },
+          data: { stripeSubscriptionId: null, currentPeriodEnd: null },
+        });
+        const included = await quoteThenApply(free, "FREE", 5);
+        for (const [name, got] of Object.entries({ down, comp, included })) {
+          assert.equal(got.label, "Nothing to pay now", name);
+          assert.equal(got.due, 0, name);
+          assert.equal(got.prorated.length, 0, name);
+          assert.equal(got.sessions.length, 0, name);
+        }
       });
 
       it("keeps the org's bought seats when a child workspace invite ends", async () => {

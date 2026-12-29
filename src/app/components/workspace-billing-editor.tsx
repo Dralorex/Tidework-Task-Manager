@@ -1,5 +1,6 @@
 "use client";
 
+import { BILLING_CHARGE_LABEL, type BillingCharge } from "@/lib/billing-quote";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState, useTransition } from "react";
 import {
@@ -73,7 +74,7 @@ export function WorkspaceBillingEditor({
   const [note, setNote] = useState<string | null>(null);
   const [quote, setQuote] = useState<{
     dueTodayCents: number;
-    billedNow: boolean;
+    charge: BillingCharge;
     nextRenewalCents: number;
     taxDueCents: number | null;
     taxNextCents: number | null;
@@ -462,7 +463,7 @@ export function WorkspaceBillingEditor({
         {quote && !checkoutBlocked ? (
           <dl className="space-y-1 text-sm text-[#0A3D45]">
             <div className="flex justify-between gap-3">
-              <dt>{quote.billedNow ? "Due today" : "Prorated, on your next invoice"}</dt>
+              <dt>{BILLING_CHARGE_LABEL[quote.charge]}</dt>
               <dd>
                 {formatUsdFromCents(quote.dueTodayCents)}
                 {taxExtra(quote.taxDueCents, locCountry)}

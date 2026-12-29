@@ -31,6 +31,30 @@ function periodFraction(
   return Math.min(1, left / total);
 }
 
+/** When the quoted amount is collected. */
+export type BillingCharge = "today" | "next_invoice" | "none";
+
+export function billingChargeTiming(opts: {
+  dueCents: number;
+  hasSubscription: boolean;
+  covered: boolean;
+  nextPlan: PlanId;
+  nextSeats: number;
+}): BillingCharge {
+  if (opts.covered) return "none";
+  // A live subscription prorates onto its next invoice, if anything is added.
+  if (opts.hasSubscription) return opts.dueCents > 0 ? "next_invoice" : "none";
+  // Without one, the change opens a checkout, except Free's included seats.
+  const included = opts.nextPlan === "FREE" && seatPortionCents(opts.nextSeats) === 0;
+  return included ? "none" : "today";
+}
+
+export const BILLING_CHARGE_LABEL: Record<BillingCharge, string> = {
+  today: "Due today",
+  next_invoice: "Prorated, on your next invoice",
+  none: "Nothing to pay now",
+};
+
 /** Pre-tax amounts for a plan or seat change on the one workspace subscription. */
 export function quoteBillingChange(opts: {
   currentPlan: PlanId;

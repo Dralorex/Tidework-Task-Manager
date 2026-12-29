@@ -12,7 +12,10 @@ import {
   createCheckoutSubscription,
   withBillingSeatSerialization,
 } from "@/lib/billing-sync";
-import { quoteBillingChange } from "@/lib/billing-quote";
+import {
+  billingChargeTiming,
+  quoteBillingChange,
+} from "@/lib/billing-quote";
 import { estimateTaxCents } from "@/lib/billing-tax";
 import { isVatCountry, normalizeCountry, parseTaxUse } from "@/lib/tax-place";
 import { siblingWorkspaces } from "@/lib/enterprise-workspaces";
@@ -419,6 +422,7 @@ export async function previewBillingChangeAction(input: {
       ok: true as const,
       dueTodayCents: 0,
       billedNow: false,
+      charge: "none" as const,
       nextRenewalCents: 0,
       taxDueCents: 0,
       taxNextCents: 0,
@@ -460,6 +464,13 @@ export async function previewBillingChangeAction(input: {
     // Only a first checkout charges at once. Changes to a live subscription
     // are prorated onto its next invoice.
     billedNow: !billing?.stripeSubscriptionId,
+    charge: billingChargeTiming({
+      dueCents: dueTodayCents,
+      hasSubscription: Boolean(billing?.stripeSubscriptionId),
+      covered: false,
+      nextPlan: input.plan,
+      nextSeats: seats,
+    }),
     nextRenewalCents,
     taxDueCents: taxDue,
     taxNextCents: taxNext,
