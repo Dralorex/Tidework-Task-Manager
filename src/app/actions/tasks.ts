@@ -23,6 +23,7 @@ import {
 } from "@/lib/permissions";
 import {
   assertFolderPermission,
+  folderTreeAlwaysAccessible,
   loadMembershipFolderAccess,
 } from "@/lib/folder-access";
 import {
@@ -369,7 +370,13 @@ async function requireAssigneeWriteAccess(opts: {
   // Same answer as a task id that does not exist.
   if (viewDenied) return { ok: false, error: "Task not found." };
   if (opts.membershipRole && canManagePeople(opts.membershipRole)) return null;
-  if (opts.createdById === opts.userId) return null;
+  // Under an alwaysAccessible folder, creating a task grants nothing.
+  if (
+    opts.createdById === opts.userId &&
+    !(await folderTreeAlwaysAccessible(opts.folderId))
+  ) {
+    return null;
+  }
   const claim = await assertFolderPermission({
     workspaceId: opts.workspaceId,
     folderId: opts.folderId,
@@ -2208,6 +2215,25 @@ export async function forceUnclaimTaskAction(
   if (task.status === "DONE") {
     return { ok: false, error: "Done tasks can’t be force-unclaimed." };
   }
+  if (await folderTreeAlwaysAccessible(task.folderId)) {
+    // Holding the claim is not a grant: view-only folders need a real one.
+    const writeDenied = await requireAssigneeWriteAccess({
+      workspaceId,
+      membershipId: membership.id,
+      membershipRole: membership.role,
+      folderId: task.folderId,
+      userId: user.id,
+      createdById: task.createdById,
+    });
+    const review = await assertFolderPermission({
+      workspaceId,
+      folderId: task.folderId,
+      membershipId: membership.id,
+      membershipRole: membership.role,
+      permission: "review",
+    });
+    if (writeDenied && !review.ok) return writeDenied;
+  }
   const reviewAccess = await assertFolderPermission({
     workspaceId,
     folderId: task.folderId,
@@ -3263,6 +3289,16 @@ export async function removeTaskTagAction(
     }
   } else if (link.task.assigneeId !== user.id && link.tag.creatorId !== user.id) {
     return { ok: false, error: "You can only remove your own private tags." };
+  } else if (await folderTreeAlwaysAccessible(link.task.folderId)) {
+    const writeDenied = await requireAssigneeWriteAccess({
+      workspaceId,
+      membershipId: membership.id,
+      membershipRole: membership.role,
+      folderId: link.task.folderId,
+      userId: user.id,
+      createdById: link.task.createdById,
+    });
+    if (writeDenied) return writeDenied;
   }
 
   const removed = await mutateIfTaskUnchanged(
