@@ -402,3 +402,66 @@ export async function rotateWebPushVapidConfig(updatedById: string): Promise<
     subscriptionsCleared,
   };
 }
+
+/** What a site admin is told about the database override. No key material. */
+export type WebPushOverrideInfo = {
+  /** "ignored" is a saved pair that doesn't match, so Vercel's is used. */
+  state: "none" | "active" | "ignored" | "cleared";
+  changedAt: string | null;
+  changedBy: string | null;
+  /** Whether clearing would leave a working pair behind. */
+  envUsable: boolean;
+};
+
+function usableEnvCreds() {
+  const env = envCreds();
+  return env && vapidKeysMatch(env.publicKey, env.privateKey) ? env : null;
+}
+
+export async function getWebPushOverrideInfo(): Promise<WebPushOverrideInfo> {
+  const row = await prisma.webPushVapidConfig.findUnique({ where: { id: "default" } });
+  const envUsable = Boolean(usableEnvCreds());
+  if (!row) return { state: "none", changedAt: null, changedBy: null, envUsable };
+  const author = row.updatedById
+    ? await prisma.user.findUnique({
+        where: { id: row.updatedById },
+        select: { username: true },
+      })
+    : null;
+  const publicKey = row.publicKey.trim();
+  const privateKey = row.privateKey.trim();
+  return {
+    state:
+      !publicKey || !privateKey
+        ? "cleared"
+        : vapidKeysMatch(publicKey, privateKey) || !envUsable
+          ? "active"
+          : "ignored",
+    changedAt: row.updatedAt.toISOString(),
+    changedBy: author?.username ?? null,
+    envUsable,
+  };
+}
+
+/**
+ * Go back to the Vercel pair. The row is kept, emptied, so it still says who
+ * did it and when. Saved devices stay: each re-subscribes on its next open.
+ */
+export async function clearWebPushVapidOverride(
+  updatedById: string,
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  if (!usableEnvCreds()) {
+    return {
+      ok: false,
+      error:
+        "The Vercel environment has no matching key pair, so clearing would turn push off. Set both variables and redeploy first.",
+    };
+  }
+  const { count } = await prisma.webPushVapidConfig.updateMany({
+    where: { id: "default", OR: [{ publicKey: { not: "" } }, { privateKey: { not: "" } }] },
+    data: { publicKey: "", privateKey: "", updatedById },
+  });
+  if (count === 0) return { ok: false, error: "There is no database override to clear." };
+  resetWebPushVapidCache();
+  return { ok: true };
+}

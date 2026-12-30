@@ -1,7 +1,9 @@
 "use client";
 
+import type { WebPushOverrideInfo } from "@/lib/web-push-server";
 import { useEffect, useState, useTransition } from "react";
 import {
+  clearWebPushVapidOverrideAction,
   rotateWebPushVapidAction,
   saveWebPushVapidAction,
   sendTestWebPushAction,
@@ -48,12 +50,38 @@ type ServerPushStatus = {
   subscriptionCount: number;
 };
 
+const justSaved: WebPushOverrideInfo = {
+  state: "active",
+  changedAt: null,
+  changedBy: "you",
+  envUsable: true,
+};
+
+function sourceLine(source: "database" | "env" | "none") {
+  if (source === "database") return "database override";
+  return source === "env" ? "Vercel environment variables" : "none";
+}
+
+function overrideLine(info: WebPushOverrideInfo) {
+  if (info.state === "none") return "No database override has been saved.";
+  const who = `${info.changedBy ?? "an account that no longer exists"}${
+    info.changedAt ? ` on ${info.changedAt.slice(0, 10)}` : " just now"
+  }`;
+  if (info.state === "cleared") return `Database override cleared by ${who}.`;
+  const saved = `Database override saved by ${who}.`;
+  if (info.state === "ignored") return `${saved} Its keys don’t match, so it is ignored.`;
+  return info.envUsable
+    ? saved
+    : `${saved} It can’t be cleared: Vercel has no matching pair to fall back to.`;
+}
+
 export function WebPushSettings({
   initialServerSubscriptionCount = 0,
   initialPairValid = true,
   initialConfigured = true,
   initialPublicKey = "",
   initialSource = "env" as const,
+  initialOverride = null,
   canRepairKeys = false,
 }: {
   initialServerSubscriptionCount?: number;
@@ -62,6 +90,7 @@ export function WebPushSettings({
   initialPublicKey?: string;
   initialSource?: "database" | "env" | "none";
   canRepairKeys?: boolean;
+  initialOverride?: WebPushOverrideInfo | null;
 }) {
   const [status, setStatus] = useState<Status>("loading");
   const [busy, setBusy] = useState(false);
@@ -77,6 +106,7 @@ export function WebPushSettings({
     subscriptionCount: initialServerSubscriptionCount,
   });
   const [publicKey, setPublicKey] = useState(initialPublicKey);
+  const [override, setOverride] = useState(initialOverride);
   const [privateKey, setPrivateKey] = useState("");
   const [pending, startTransition] = useTransition();
 
@@ -230,9 +260,33 @@ export function WebPushSettings({
         return;
       }
       setPrivateKey("");
+      setOverride(justSaved);
       setMessage(
         "Matching VAPID keys saved. Tap Re-save on each device, then Send test.",
       );
+    });
+  }
+
+  function onClearOverride() {
+    setMessage(null);
+    setError(null);
+    if (
+      !window.confirm(
+        "Stop using the database keys? Devices subscribed with them re-subscribe the next time Rowgon is opened on them.",
+      )
+    ) {
+      return;
+    }
+    startTransition(async () => {
+      const result = await clearWebPushVapidOverrideAction();
+      await refreshServerStatus();
+      if (!result?.ok) {
+        setError(result?.error ?? "Couldn’t clear the database keys.");
+        return;
+      }
+      if (result.override) setOverride(result.override);
+      setPublicKey("");
+      setMessage("Database keys cleared. Push now uses the Vercel environment keys.");
     });
   }
 
@@ -261,6 +315,7 @@ export function WebPushSettings({
         setError(result?.error ?? "Couldn’t rotate push keys.");
         return;
       }
+      setOverride(justSaved);
       if (result.publicKey) setPublicKey(result.publicKey);
       setPrivateKey("");
       setMessage(
@@ -412,6 +467,23 @@ export function WebPushSettings({
           <summary className="cursor-pointer font-medium text-[color:var(--tide-deep)]">
             Repair push keys
           </summary>
+          <div className="mt-3 space-y-2">
+            <p>
+              <strong>Keys in use:</strong> {sourceLine(server.source)}
+              {server.publicKeyPrefix ? ` (public key starts ${server.publicKeyPrefix})` : ""}
+            </p>
+            {override ? <p>{overrideLine(override)}</p> : null}
+            {override && (override.state === "active" || override.state === "ignored") ? (
+              <button
+                type="button"
+                disabled={pending || !override.envUsable}
+                onClick={onClearOverride}
+                className="tide-btn-secondary disabled:opacity-60"
+              >
+                Clear database override
+              </button>
+            ) : null}
+          </div>
           <form action={onSaveVapid} className="mt-3 space-y-3">
             <p className="text-[color:var(--tide-deep)]/55">
               Keys must be a matching pair from{" "}

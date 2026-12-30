@@ -13,6 +13,9 @@ import {
   rotateWebPushVapidConfig,
   saveWebPushVapidConfig,
   sendWebPushToUsers,
+  clearWebPushVapidOverride,
+  getWebPushOverrideInfo,
+  type WebPushOverrideInfo,
 } from "@/lib/web-push-server";
 import type { ActionResult } from "@/app/actions/auth";
 
@@ -204,6 +207,21 @@ export async function saveWebPushVapidAction(
   revalidatePath("/app/settings");
   revalidatePath("/app/settings/phone");
   return { ok: true };
+}
+
+/** Stop using the keys saved in the database; Vercel's pair takes over. */
+export async function clearWebPushVapidOverrideAction(): Promise<
+  ActionResult & { override?: WebPushOverrideInfo }
+> {
+  const user = await requireUser();
+  if (!canManageWebPushKeys(user)) {
+    return { ok: false, error: "Only a site admin can change push keys." };
+  }
+  const result = await clearWebPushVapidOverride(user.id);
+  if (!result.ok) return { ok: false, error: result.error };
+  revalidatePath("/app/settings");
+  revalidatePath("/app/settings/phone");
+  return { ok: true, override: await getWebPushOverrideInfo() };
 }
 
 /** Generate a fresh VAPID pair. Existing devices must subscribe again. */

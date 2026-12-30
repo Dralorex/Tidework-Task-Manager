@@ -251,6 +251,112 @@ describe("push key admin gate", { skip: skipDb }, async () => {
     }
   });
 
+  it("lets only an admin clear a database override, and then uses the Vercel pair", async () => {
+    const webpush = (await import("web-push")).default;
+    const env = webpush.generateVAPIDKeys();
+    const override = webpush.generateVAPIDKeys();
+    const saved = {
+      publicKey: process.env.WEB_PUSH_VAPID_PUBLIC_KEY,
+      privateKey: process.env.WEB_PUSH_VAPID_PRIVATE_KEY,
+    };
+    try {
+      signIn("admin");
+      await actions.saveWebPushVapidAction(null, keyForm(override));
+      assert.equal((await server.getWebPushVapidStatus()).source, "database");
+
+      // Nothing to fall back to: refused, and the override stays.
+      delete process.env.WEB_PUSH_VAPID_PUBLIC_KEY;
+      delete process.env.WEB_PUSH_VAPID_PRIVATE_KEY;
+      assert.equal((await actions.clearWebPushVapidOverrideAction()).ok, false);
+      assert.equal((await config())!.publicKey, override.publicKey);
+
+      process.env.WEB_PUSH_VAPID_PUBLIC_KEY = env.publicKey;
+      process.env.WEB_PUSH_VAPID_PRIVATE_KEY = env.privateKey;
+      signIn("member");
+      assert.equal((await actions.clearWebPushVapidOverrideAction()).ok, false);
+      assert.equal((await server.getWebPushVapidStatus()).source, "database");
+
+      signIn("admin");
+      await subscribe();
+      const before = await prisma.webPushSubscription.count({
+        where: { userId: users.member.id },
+      });
+      const cleared = await actions.clearWebPushVapidOverrideAction();
+      assert.equal(cleared.ok, true);
+      assert.equal(cleared.override?.state, "cleared");
+      assert.equal(cleared.override?.changedBy, `${stamp}_admin`);
+      const status = await server.getWebPushVapidStatus();
+      assert.deepEqual(
+        [status.source, status.publicKey, status.pairValid],
+        ["env", env.publicKey, true],
+      );
+      assert.equal(
+        await prisma.webPushSubscription.count({ where: { userId: users.member.id } }),
+        before,
+        "saved devices are kept",
+      );
+      assert.equal((await actions.clearWebPushVapidOverrideAction()).ok, false);
+    } finally {
+      for (const [name, value] of [
+        ["WEB_PUSH_VAPID_PUBLIC_KEY", saved.publicKey],
+        ["WEB_PUSH_VAPID_PRIVATE_KEY", saved.privateKey],
+      ] as const) {
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      }
+      signIn(null);
+    }
+  });
+
+  it("shows the admin which keys are in use and clears the override from Settings", async () => {
+    const { act, createElement } = await import("react");
+    const { createRoot } = await import("react-dom/client");
+    const { WebPushSettings } = await import("../app/components/web-push-settings");
+    const webpush = (await import("web-push")).default;
+    const env = webpush.generateVAPIDKeys();
+    process.env.WEB_PUSH_VAPID_PUBLIC_KEY = env.publicKey;
+    process.env.WEB_PUSH_VAPID_PRIVATE_KEY = env.privateKey;
+    signIn("admin");
+    await actions.saveWebPushVapidAction(null, keyForm(webpush.generateVAPIDKeys()));
+
+    const realFetch = globalThis.fetch;
+    const statusRoute = await import("../app/api/push/status/route");
+    globalThis.fetch = (async () => statusRoute.GET()) as typeof fetch;
+    dom.window.confirm = () => true;
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    const wait = () => new Promise((resolve) => setTimeout(resolve, 30));
+    const until = async (done: () => unknown) => {
+      for (let i = 0; i < 200 && !done(); i++) await act(wait);
+    };
+    try {
+      await act(async () =>
+        root.render(
+          createElement(WebPushSettings, {
+            canRepairKeys: true,
+            initialSource: "database",
+            initialOverride: await server.getWebPushOverrideInfo(),
+          }),
+        ),
+      );
+      assert.match(host.textContent!, /Keys in use: database override/);
+      assert.match(host.textContent!, new RegExp(`saved by ${stamp}_admin`));
+      const clear = [...host.querySelectorAll("button")].find(
+        (b) => b.textContent === "Clear database override",
+      )!;
+      await act(async () => clear.click());
+      await until(() => host.textContent!.includes("Vercel environment variables"));
+      assert.match(host.textContent!, /Keys in use: Vercel environment variables/);
+      assert.match(host.textContent!, /Database override cleared by/);
+    } finally {
+      await act(async () => root.unmount());
+      globalThis.fetch = realFetch;
+      delete process.env.WEB_PUSH_VAPID_PUBLIC_KEY;
+      delete process.env.WEB_PUSH_VAPID_PRIVATE_KEY;
+      signIn(null);
+    }
+  });
+
   it("unsubscribes the old browser subscription after the key changes", async () => {
     const { resubscribeIfPushKeyChanged } = await import("./web-push-client");
     const realFetch = globalThis.fetch;

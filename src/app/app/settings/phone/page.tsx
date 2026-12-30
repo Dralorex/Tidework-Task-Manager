@@ -5,7 +5,10 @@ import { getCurrentUser } from "@/lib/auth";
 import { prisma } from "@/lib/db";
 import { parseQuickSettings } from "@/lib/quick-settings";
 import { canManageWebPushKeys } from "@/lib/web-push-admin";
-import { getWebPushVapidStatus } from "@/lib/web-push-server";
+import {
+  getWebPushOverrideInfo,
+  getWebPushVapidStatus,
+} from "@/lib/web-push-server";
 
 export const metadata = {
   title: "Phone notifications",
@@ -16,9 +19,10 @@ export default async function PhoneNotificationPage() {
   const user = await getCurrentUser();
   if (!user) redirect("/login");
   const canRepairKeys = canManageWebPushKeys(user);
-  const [pushSubCount, vapid] = await Promise.all([
+  const [pushSubCount, vapid, override] = await Promise.all([
     prisma.webPushSubscription.count({ where: { userId: user.id } }),
     getWebPushVapidStatus(),
+    canRepairKeys ? getWebPushOverrideInfo() : null,
   ]);
   const quick = parseQuickSettings(user.quickSettingsJson);
 
@@ -36,6 +40,7 @@ export default async function PhoneNotificationPage() {
           initialPublicKey={canRepairKeys ? (vapid.publicKey ?? "") : ""}
           initialSource={vapid.source}
           canRepairKeys={canRepairKeys}
+          initialOverride={override}
         />
       </div>
     </SettingsChrome>
