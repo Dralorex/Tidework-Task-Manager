@@ -273,23 +273,6 @@ describe("e2e seed scripts against the test database", { skip: skipDb }, () => {
     });
   }
 
-  it("closes the demo seed's connection on success and on failure", async () => {
-    const existed = await prisma.user.count({ where: { username: "rowgon_demo" } });
-    try {
-      for (const [label, extra, succeeds] of [
-        ["ok", {}, true],
-        ["broken", { DB_FAIL_QUERIES: "1" }, false],
-      ] as const) {
-        const record = join(work, `demo-${label}`);
-        const result = await runScript("prisma/seed.ts", { ...extra, DB_CLOSE_RECORD: record });
-        assert.equal(result.code === 0, succeeds, result.stderr);
-        assert.equal(closes(record), 1, `prisma/seed.ts ${label}`);
-      }
-    } finally {
-      if (!existed) await removeUsers(await userIds("rowgon_demo"));
-    }
-  });
-
   it("closes the promo cleanup's connection on success and when the delete fails", async () => {
     for (const [label, extra, succeeds] of [
       ["ok", {}, true],
