@@ -6,8 +6,10 @@ import {
   currentSeatOp,
   fenceCurrentSeatOp,
   seatIdempotency,
+  syncSubscriptionToWorkspace,
   withBillingSeatSerialization,
 } from "@/lib/billing-sync";
+import { compActive, compEnded } from "@/lib/billing-quote";
 import { resolveBillingWorkspaceId } from "@/lib/entitlements";
 import {
   addMonths,
@@ -237,7 +239,7 @@ async function redeemLegacyFreeCode(
     const promo = await tx.promoCode.findUnique({ where: { id: promoId } });
     if (!promo) return { ok: false as const, error: "That code can't be used." };
     const billing = await tx.workspaceBilling.findUnique({ where: { workspaceId } });
-    if (billing?.compAllPlans) {
+    if (compActive(billing)) {
       return {
         ok: false as const,
         error: "This workspace already has free access to every plan.",
@@ -270,6 +272,8 @@ async function redeemLegacyFreeCode(
         seatQuantity: seats,
         compAllPlans: true,
         discountPercent: 100,
+        // An ended code's date must not end this one.
+        discountEndsAt: null,
         pendingPlan: null,
         pendingSeatQuantity: null,
         pendingEffectiveAt: null,
@@ -315,7 +319,7 @@ async function redeemDiscountCode(
   const result = await prisma.$transaction(async (tx) => {
     const billing = await tx.workspaceBilling.findUnique({ where: { workspaceId } });
     const discountStillOn = Boolean(
-      billing?.compAllPlans || percentDiscountActive(billing),
+      compActive(billing) || percentDiscountActive(billing),
     );
     if (discountStillOn) {
       const samePromo = await tx.promoRedemption.findFirst({
@@ -582,7 +586,35 @@ async function cancelStripeSubscription(
   }
 }
 
-/** End free periods whose months have run out and that have no card on file. */
+/** A subscription Stripe is billing that the webhook has not recorded yet. */
+async function liveSubscriptionFor(workspaceId: string) {
+  const stripe = getStripe();
+  if (!stripe) return null;
+  const workspace = await prisma.workspace.findUnique({
+    where: { id: workspaceId },
+    select: { owner: { select: { stripeCustomerId: true } } },
+  });
+  const customer = workspace?.owner.stripeCustomerId;
+  if (!customer) return null;
+  const { data } = await stripe.subscriptions.list({
+    customer,
+    status: "all",
+    limit: 100,
+  });
+  const dead = ["canceled", "incomplete", "incomplete_expired"];
+  return (
+    data.find(
+      (sub) =>
+        !dead.includes(sub.status) &&
+        sub.metadata?.workspaceId === workspaceId,
+    ) ?? null
+  );
+}
+
+/**
+ * End free periods whose months have run out. A workspace drops to Free only
+ * when neither we nor Stripe know of a subscription paying for it.
+ */
 export async function expireEndedDiscounts() {
   const now = new Date();
   const due = await prisma.workspaceBilling.findMany({
@@ -590,39 +622,61 @@ export async function expireEndedDiscounts() {
   });
   let processed = 0;
   for (const billing of due) {
-    if (billing.stripeSubscriptionId) {
-      await prisma.workspaceBilling.update({
-        where: { id: billing.id },
-        data: {
+    try {
+      if (!billing.stripeSubscriptionId) {
+        const live = await liveSubscriptionFor(billing.workspaceId);
+        if (live) {
+          // A listed subscription need not carry its items; read it whole.
+          await syncSubscriptionToWorkspace(
+            await getStripe()!.subscriptions.retrieve(live.id),
+          );
+          processed += 1;
+          continue;
+        }
+      }
+      const ended = await withBillingSeatSerialization(billing.workspaceId, async () => {
+        // A checkout may have landed since the list was read.
+        const fresh = await prisma.workspaceBilling.findUnique({
+          where: { id: billing.id },
+        });
+        if (!fresh || !compEnded(fresh, now)) return false;
+        const cleared = {
           compAllPlans: false,
           discountPercent: null,
           discountEndsAt: null,
           stripeCouponId: null,
-        },
+        };
+        if (fresh.stripeSubscriptionId) {
+          await prisma.workspaceBilling.update({
+            where: { id: fresh.id },
+            data: cleared,
+          });
+          return true;
+        }
+        await prisma.workspaceBilling.update({
+          where: { id: fresh.id },
+          data: {
+            ...cleared,
+            plan: "FREE",
+            status: "ACTIVE",
+            seatQuantity: 5,
+            interval: null,
+            pendingPlan: null,
+            pendingSeatQuantity: null,
+            pendingEffectiveAt: null,
+          },
+        });
+        await prisma.seatBump.updateMany({
+          where: { workspaceId: fresh.workspaceId, compensatedAt: null },
+          data: { compensatedAt: new Date() },
+        });
+        return true;
       });
-    } else {
-      await prisma.workspaceBilling.update({
-        where: { id: billing.id },
-        data: {
-          plan: "FREE",
-          status: "ACTIVE",
-          seatQuantity: 5,
-          interval: null,
-          compAllPlans: false,
-          discountPercent: null,
-          discountEndsAt: null,
-          stripeCouponId: null,
-          pendingPlan: null,
-          pendingSeatQuantity: null,
-          pendingEffectiveAt: null,
-        },
-      });
-      await prisma.seatBump.updateMany({
-        where: { workspaceId: billing.workspaceId, compensatedAt: null },
-        data: { compensatedAt: new Date() },
-      });
+      if (ended) processed += 1;
+    } catch (error) {
+      // Left as it is: the next run asks again.
+      console.error("[billing:expire-code]", billing.workspaceId, error);
     }
-    processed += 1;
   }
   return processed;
 }

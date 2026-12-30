@@ -410,6 +410,7 @@ let syncSubscriptionToWorkspace: SyncWebhook;
 let retryPendingSeatSyncs: RetryOutbox;
 let withBillingSeatSerialization: Serialize;
 let handleCheckoutCompleted: CheckoutDone;
+let runSeatRenewalStub: typeof import("./cron-handlers").runSeatRenewalStub;
 
 let ownerToken = "";
 let capWorkspaceId = "";
@@ -481,6 +482,7 @@ describe(
         withBillingSeatSerialization,
       } = await import("./billing-sync"));
       ({ handleCheckoutCompleted } = await import("./billing-sync"));
+      ({ runSeatRenewalStub } = await import("./cron-handlers"));
 
       const owner = await makeUser("owner");
       ownerToken = await makeSession(owner.id);
@@ -3775,7 +3777,7 @@ describe(
           "findUnique",
           (original) => (args) => {
             const select = (args as { select?: object }).select;
-            if (!failed && select && Object.keys(select).join() === "stripeSubscriptionId,compAllPlans") {
+            if (!failed && select && Object.keys(select).join() === "stripeSubscriptionId,compAllPlans,discountEndsAt") {
               failed = true;
               return Promise.reject(new Error("database went away"));
             }
@@ -3960,6 +3962,164 @@ describe(
           where: { workspaceId: ws.workspaceId },
         });
         assert.deepEqual([billing.plan, billing.seatQuantity], ["TEAM", 7]);
+      });
+
+      const past = () => new Date(Date.now() - day);
+
+      /** A workspace whose timed plan code has ended before the hourly job ran. */
+      async function lapsedCode() {
+        const ws = await paidWorkspace({ plan: "FREE", seats: 5, members: 2 });
+        await prisma.workspaceBilling.update({
+          where: { workspaceId: ws.workspaceId },
+          data: {
+            plan: "ENTERPRISE",
+            seatQuantity: 100,
+            stripeSubscriptionId: null,
+            stripeSeatItemId: null,
+            stripeBaseItemId: null,
+            currentPeriodEnd: new Date(Date.now() + 10 * day),
+            compAllPlans: true,
+            discountPercent: 100,
+            discountEndsAt: past(),
+          },
+        });
+        const { ownerId } = await prisma.workspace.findUniqueOrThrow({
+          where: { id: ws.workspaceId },
+        });
+        const customer = `cus_${ws.tag}`;
+        await prisma.user.update({
+          where: { id: ownerId },
+          data: { stripeCustomerId: customer },
+        });
+        stripeState.subscriptions.delete(ws.sub);
+        return { ...ws, customer };
+      }
+
+      /** What Stripe holds once that checkout page is paid. */
+      function payCheckout(
+        ws: { tag: string; customer: string },
+        sent: (typeof checkoutSessions)[number],
+      ) {
+        const data = (sent as unknown as { subscription_data: { metadata: Record<string, string> } })
+          .subscription_data;
+        const id = `${stamp}-${ws.tag}-bought`;
+        stripeState.subscriptions.set(id, {
+          id,
+          customer: ws.customer,
+          status: "active",
+          metadata: { ...data.metadata },
+        });
+        sent.line_items!.forEach((line, i) => {
+          const price = `${id}-price-${i}`;
+          stripeState.prices.set(price, {
+            id: price,
+            unit_amount: line.price_data!.unit_amount!,
+            active: true,
+            product: (line.price_data as unknown as { product: string }).product,
+            recurring: { interval: "month" },
+            metadata: {},
+          });
+          stripeState.items.set(`${id}-item-${i}`, {
+            id: `${id}-item-${i}`,
+            subscription: id,
+            price,
+            quantity: 1,
+          });
+        });
+        return id;
+      }
+
+      async function boughtSurvives(workspaceId: string, sub: string) {
+        const billing = await prisma.workspaceBilling.findUniqueOrThrow({
+          where: { workspaceId },
+        });
+        assert.deepEqual(
+          [billing.plan, billing.seatQuantity, billing.stripeSubscriptionId],
+          ["TEAM", 7, sub],
+        );
+        assert.deepEqual(
+          [billing.compAllPlans, billing.discountEndsAt],
+          [false, null],
+        );
+        assert.deepEqual(
+          [stripeState.subscriptions.get(sub)?.metadata.plan, stripeSeats(sub)],
+          ["TEAM", 7],
+        );
+        assert.equal(stripeState.items.get(billing.stripeSeatItemId!)?.subscription, sub);
+      }
+
+      it("sells a plan after a timed code ends, and the hourly job keeps it", async () => {
+        const ws = await lapsedCode();
+        const got = await quoteThenApply(ws, "TEAM", 7);
+        assert.equal(got.label, "Due today");
+        assert.equal(got.sessions.length, 1);
+        assert.equal(
+          got.due,
+          got.sessions[0]!.line_items!.reduce(
+            (sum, line) => sum + (line.price_data?.unit_amount ?? 0) * line.quantity,
+            0,
+          ),
+        );
+        const sub = payCheckout(ws, got.sessions[0]!);
+        await handleCheckoutCompleted({ subscription: sub } as never);
+        await boughtSurvives(ws.workspaceId, sub);
+        await runSeatRenewalStub();
+        await boughtSurvives(ws.workspaceId, sub);
+      });
+
+      it("does not drop a paid workspace to Free when the webhook is late", async () => {
+        const ws = await lapsedCode();
+        const got = await quoteThenApply(ws, "TEAM", 7);
+        const sub = payCheckout(ws, got.sessions[0]!);
+        await runSeatRenewalStub();
+        await boughtSurvives(ws.workspaceId, sub);
+        await handleCheckoutCompleted({ subscription: sub } as never);
+        await boughtSurvives(ws.workspaceId, sub);
+      });
+
+      it("drops an ended code to Free only when nothing is paying for it", async () => {
+        const ws = await lapsedCode();
+        const list = stripeMock.subscriptions.list;
+        stripeMock.subscriptions.list = (async () => {
+          throw new Error("Stripe is down");
+        }) as typeof list;
+        try {
+          await runSeatRenewalStub();
+        } finally {
+          stripeMock.subscriptions.list = list;
+        }
+        const held = await prisma.workspaceBilling.findUniqueOrThrow({
+          where: { workspaceId: ws.workspaceId },
+        });
+        assert.equal(held.plan, "ENTERPRISE", "unknown is not unpaid");
+        await runSeatRenewalStub();
+        const free = await prisma.workspaceBilling.findUniqueOrThrow({
+          where: { workspaceId: ws.workspaceId },
+        });
+        assert.deepEqual(
+          [free.plan, free.seatQuantity, free.compAllPlans],
+          ["FREE", 5, false],
+        );
+      });
+
+      it("leaves a code that is still running alone: covered, no checkout", async () => {
+        const ws = await lapsedCode();
+        const ends = later();
+        await prisma.workspaceBilling.update({
+          where: { workspaceId: ws.workspaceId },
+          data: { discountEndsAt: ends },
+        });
+        const got = await quoteThenApply(ws, "TEAM", 7);
+        assert.equal(got.label, "Nothing to pay now");
+        assert.equal(got.sessions.length, 0);
+        await runSeatRenewalStub();
+        const billing = await prisma.workspaceBilling.findUniqueOrThrow({
+          where: { workspaceId: ws.workspaceId },
+        });
+        assert.deepEqual(
+          [billing.plan, billing.seatQuantity, billing.compAllPlans, billing.discountEndsAt?.getTime()],
+          ["TEAM", 7, true, ends.getTime()],
+        );
       });
 
       it("quotes the price again once a timed plan code has ended", async () => {

@@ -1,3 +1,4 @@
+import { compActive } from "@/lib/billing-quote";
 import Link from "next/link";
 import { headers } from "next/headers";
 import { notFound, redirect } from "next/navigation";
@@ -162,7 +163,7 @@ export default async function WorkspaceBillingPage({
           }
           comped={Boolean(billing?.compAllPlans && !billing.discountEndsAt)}
           taxUse={parseTaxUse(billing?.taxUse)}
-          codeApplied={Boolean(billing?.compAllPlans || percentDiscountActive(billing))}
+          codeApplied={compActive(billing) || percentDiscountActive(billing)}
         />
       </div>
     </main>

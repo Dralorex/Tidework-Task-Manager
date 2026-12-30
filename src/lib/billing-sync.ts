@@ -1,3 +1,4 @@
+import { compActive, compEnded } from "@/lib/billing-quote";
 import "server-only";
 import { AsyncLocalStorage } from "node:async_hooks";
 import type Stripe from "stripe";
@@ -361,7 +362,9 @@ async function syncSubscriptionToWorkspaceLocked(
   const timedDiscount = Boolean(
     existing?.discountEndsAt && existing.discountEndsAt.getTime() > Date.now(),
   );
-  if (existing?.compAllPlans && !timedDiscount) {
+  // Only a code with no end date outranks what Stripe says.
+  const ended = compEnded(existing);
+  if (existing?.compAllPlans && !existing.discountEndsAt) {
     await prisma.workspaceBilling.update({
       where: { workspaceId },
       data: {
@@ -422,6 +425,14 @@ async function syncSubscriptionToWorkspaceLocked(
       currentPeriodEnd: periodEnd,
       cancelAtPeriodEnd: Boolean(subscription.cancel_at_period_end),
       ...(timedDiscount ? { compAllPlans: false } : {}),
+      ...(ended
+        ? {
+            compAllPlans: false,
+            discountPercent: null,
+            discountEndsAt: null,
+            stripeCouponId: null,
+          }
+        : {}),
       ...(status === "ACTIVE"
         ? { paymentGraceUntil: null, lastInvoiceStatus: "paid" }
         : {}),
@@ -447,6 +458,7 @@ type SeatBillingRow = {
   pendingPlan: PlanId | null;
   pendingSeatQuantity: number | null;
   compAllPlans: boolean;
+  discountEndsAt: Date | null;
   seatSyncOperationId: string | null;
   seatSyncFingerprint: string | null;
   seatSyncStartedAt: Date | null;
@@ -1221,7 +1233,7 @@ async function runSeatSync(
     return;
   }
   const seats = Math.max(0, seatsFor(preview));
-  if (preview.compAllPlans) {
+  if (compActive(preview)) {
     if (writeSeatQuantity) {
       await withBillingSeatLock(billingWorkspaceId, async (tx) => {
         const fresh = await tx.workspaceBilling.findUnique({
@@ -1343,7 +1355,12 @@ export async function compensateSeatBump(bumpId: string) {
       if (!current || current.compensatedAt) return;
       const billing = await tx.workspaceBilling.findUnique({
         where: { workspaceId: billingWorkspaceId },
-        select: { seatQuantity: true, stripeSubscriptionId: true, compAllPlans: true },
+        select: {
+          seatQuantity: true,
+          stripeSubscriptionId: true,
+          compAllPlans: true,
+          discountEndsAt: true,
+        },
       });
       if (!billing) throw new Error("Workspace billing is missing.");
       const restored = Math.max(0, billing.seatQuantity - current.amount);
@@ -1355,7 +1372,7 @@ export async function compensateSeatBump(bumpId: string) {
         where: { id: bumpId },
         data: { compensatedAt: new Date() },
       });
-      if (billing.stripeSubscriptionId && !billing.compAllPlans) {
+      if (billing.stripeSubscriptionId && !compActive(billing)) {
         // Written with the shrink: Stripe catches up even if nothing below runs.
         queued = await tx.seatSyncOutbox.upsert({
           where: { workspaceId: billingWorkspaceId },
@@ -2257,7 +2274,7 @@ export async function applyDueBillingChanges() {
     if (fresh.stripeSubscriptionId && !stripe) {
       throw new Error("Stripe is not configured.");
     }
-    if (nextPlan !== "FREE" && !fresh.stripeSubscriptionId && !fresh.compAllPlans) {
+    if (nextPlan !== "FREE" && !fresh.stripeSubscriptionId && !compActive(fresh)) {
       throw new Error("Workspace has no paid subscription.");
     }
     const operationId = seatOperationStore.getStore()?.operationId;

@@ -435,8 +435,9 @@ export async function previewBillingChangeAction(input: {
     currentSeats: ent.seatQuantity,
     nextPlan: input.plan,
     nextSeats: seats,
-    periodStart: billing?.currentPeriodStart ?? null,
-    periodEnd: billing?.currentPeriodEnd ?? null,
+    // With no subscription this is a first checkout, whatever a lapsed code left behind.
+    periodStart: billing?.stripeSubscriptionId ? billing.currentPeriodStart : null,
+    periodEnd: billing?.stripeSubscriptionId ? billing.currentPeriodEnd : null,
   });
   // Moving a paid subscription to Free with extra seats goes through checkout,
   // which collects the new monthly price at once.

@@ -56,6 +56,19 @@ export const BILLING_CHARGE_LABEL: Record<BillingCharge, string> = {
   none: "Nothing to pay now",
 };
 
+type CompTerms = { compAllPlans: boolean; discountEndsAt: Date | null };
+
+/** A plan code that still applies: for good, or before its end date. */
+export function compActive(billing: CompTerms | null | undefined, now = new Date()) {
+  if (!billing?.compAllPlans) return false;
+  return !billing.discountEndsAt || billing.discountEndsAt > now;
+}
+
+/** A timed plan code past its end date. Treat it as gone, cleared or not. */
+export function compEnded(billing: CompTerms | null | undefined, now = new Date()) {
+  return Boolean(billing?.compAllPlans) && !compActive(billing, now);
+}
+
 /**
  * A plan code covers the whole bill: for good, or until its end date while no
  * card subscription exists to carry the change.
@@ -71,9 +84,8 @@ export function coveredByPlanCode(
     | undefined,
   now = new Date(),
 ) {
-  if (!billing?.compAllPlans) return false;
-  if (!billing.discountEndsAt) return true;
-  return !billing.stripeSubscriptionId && billing.discountEndsAt > now;
+  if (!billing || !compActive(billing, now)) return false;
+  return !billing.discountEndsAt || !billing.stripeSubscriptionId;
 }
 
 /** Pre-tax amounts for a plan or seat change on the one workspace subscription. */

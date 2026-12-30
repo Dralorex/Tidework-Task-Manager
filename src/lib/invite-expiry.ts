@@ -1,3 +1,4 @@
+import { compActive } from "@/lib/billing-quote";
 import "server-only";
 import { prisma } from "@/lib/db";
 import {
@@ -42,7 +43,7 @@ export async function releaseInviteSeat(inviteId: string, workspaceId: string) {
       await tx.$executeRaw`SELECT id FROM "WorkspaceBilling" WHERE "workspaceId" = ${billingWorkspaceId} FOR UPDATE`;
       const billing = await tx.workspaceBilling.findUniqueOrThrow({
         where: { workspaceId: billingWorkspaceId },
-        select: { seatQuantity: true, stripeSubscriptionId: true, compAllPlans: true },
+        select: { seatQuantity: true, stripeSubscriptionId: true, compAllPlans: true, discountEndsAt: true },
       });
       const outstanding = await tx.seatBump.aggregate({
         where: { workspaceId: billingWorkspaceId, compensatedAt: null },
@@ -71,7 +72,7 @@ export async function releaseInviteSeat(inviteId: string, workspaceId: string) {
           above - (billing.seatQuantity - next),
           tx,
         );
-        if (billing.stripeSubscriptionId && !billing.compAllPlans) {
+        if (billing.stripeSubscriptionId && !compActive(billing)) {
           // Written with the shrink: Stripe catches up even if nothing below runs.
           queued = await tx.seatSyncOutbox.upsert({
             where: { workspaceId: billingWorkspaceId },
@@ -90,9 +91,9 @@ export async function releaseInviteSeat(inviteId: string, workspaceId: string) {
   });
   const billing = await prisma.workspaceBilling.findUnique({
     where: { workspaceId: billingWorkspaceId },
-    select: { stripeSubscriptionId: true, compAllPlans: true },
+    select: { stripeSubscriptionId: true, compAllPlans: true, discountEndsAt: true },
   });
-  if (billing?.stripeSubscriptionId && !billing.compAllPlans) {
+  if (billing?.stripeSubscriptionId && !compActive(billing)) {
     try {
       await reconcileSubscriptionSeatsToDb(billingWorkspaceId);
     } catch (error) {

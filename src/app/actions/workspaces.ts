@@ -1,5 +1,6 @@
 "use server";
 
+import { compActive } from "@/lib/billing-quote";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { nanoid } from "nanoid";
@@ -275,6 +276,7 @@ export async function inviteMemberAction(
         select: {
           seatQuantity: true,
           compAllPlans: true,
+          discountEndsAt: true,
           stripeSubscriptionId: true,
         },
       });
@@ -309,7 +311,7 @@ export async function inviteMemberAction(
         seatsAfterBump,
         entitlements: seatGate.ent,
         needsStripeSync: Boolean(
-          billing && !billing.compAllPlans && billing.stripeSubscriptionId,
+          billing && !compActive(billing) && billing.stripeSubscriptionId,
         ),
       };
     });
@@ -427,11 +429,11 @@ export async function acceptInviteAction(
       await resolveBillingWorkspaceId(invite.workspaceId);
     const retryBilling = await prisma.workspaceBilling.findUnique({
       where: { workspaceId: retryBillingId },
-      select: { compAllPlans: true, stripeSubscriptionId: true },
+      select: { compAllPlans: true, discountEndsAt: true, stripeSubscriptionId: true },
     });
     if (
       retryBilling &&
-      !retryBilling.compAllPlans &&
+      !compActive(retryBilling) &&
       retryBilling.stripeSubscriptionId
     ) {
       try {
@@ -554,9 +556,9 @@ export async function acceptInviteAction(
       if (bumpedBy > 0) {
         const paid = await tx.workspaceBilling.findUnique({
           where: { workspaceId: billingWorkspaceId },
-          select: { compAllPlans: true, stripeSubscriptionId: true },
+          select: { compAllPlans: true, discountEndsAt: true, stripeSubscriptionId: true },
         });
-        if (paid?.stripeSubscriptionId && !paid.compAllPlans) {
+        if (paid?.stripeSubscriptionId && !compActive(paid)) {
           queued = await tx.seatSyncOutbox.upsert({
             where: { workspaceId: billingWorkspaceId },
             create: { workspaceId: billingWorkspaceId },
@@ -581,9 +583,9 @@ export async function acceptInviteAction(
     });
     const billing = await prisma.workspaceBilling.findUnique({
       where: { workspaceId: billingWorkspaceId },
-      select: { compAllPlans: true, stripeSubscriptionId: true },
+      select: { compAllPlans: true, discountEndsAt: true, stripeSubscriptionId: true },
     });
-    if (billing && !billing.compAllPlans) {
+    if (billing && !compActive(billing)) {
       const { reconcileSubscriptionSeatsToDb } = await import("@/lib/billing-sync");
       try {
         if (billing.stripeSubscriptionId) {
