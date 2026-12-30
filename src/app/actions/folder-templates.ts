@@ -60,6 +60,44 @@ async function createTree(
  * The same bar as creating one folder here by hand: editors and above at the
  * top level, and folder admin under a parent, whatever the workspace role.
  */
+/**
+ * Hold everything that decides whether this person may add folders here, so
+ * that none of it can change between the check and the commit: the workspace
+ * (archive), their membership (removal, downgrade), the parent and every folder
+ * above it (archive, move, access), and the grants and custom roles involved.
+ */
+async function lockApplyRights(
+  tx: Prisma.TransactionClient,
+  workspaceId: string,
+  userId: string,
+  parentId: string | null,
+) {
+  await tx.$executeRaw`SELECT id FROM "Workspace" WHERE id = ${workspaceId} FOR SHARE`;
+  await tx.$executeRaw`SELECT id FROM "Membership" WHERE "workspaceId" = ${workspaceId} AND "userId" = ${userId} FOR SHARE`;
+
+  const locked: string[] = [];
+  if (parentId) {
+    // The parent is written beside, so applies under it take turns.
+    await tx.$executeRaw`SELECT id FROM "Folder" WHERE id = ${parentId} AND "workspaceId" = ${workspaceId} FOR UPDATE`;
+    locked.push(parentId);
+    // Walk upwards one lock at a time, reading each parent once it is held.
+    let id = parentId;
+    for (;;) {
+      const folder = await tx.folder.findFirst({
+        where: { id, workspaceId },
+        select: { parentId: true },
+      });
+      if (!folder?.parentId || locked.includes(folder.parentId)) break;
+      id = folder.parentId;
+      await tx.$executeRaw`SELECT id FROM "Folder" WHERE id = ${id} FOR SHARE`;
+      locked.push(id);
+    }
+    await tx.$executeRaw`SELECT id FROM "FolderRole" WHERE "folderId" = ANY(${locked}) FOR SHARE`;
+  }
+  await tx.$executeRaw`SELECT mr.id FROM "MembershipRole" mr JOIN "Membership" m ON m.id = mr."membershipId" WHERE m."workspaceId" = ${workspaceId} AND m."userId" = ${userId} FOR SHARE OF mr`;
+  await tx.$executeRaw`SELECT r.id FROM "WorkspaceRole" r JOIN "MembershipRole" mr ON mr."roleId" = r.id JOIN "Membership" m ON m.id = mr."membershipId" WHERE m."workspaceId" = ${workspaceId} AND m."userId" = ${userId} FOR SHARE OF r`;
+}
+
 async function templateTarget(
   db: Prisma.TransactionClient,
   workspaceId: string,
@@ -155,10 +193,8 @@ export async function applyFolderTemplateAction(
   try {
     result = await prisma.$transaction(
       async (tx): Promise<ActionResult> => {
-        if (parentId) {
-          await tx.$executeRaw`SELECT id FROM "Folder" WHERE id = ${parentId} AND "workspaceId" = ${workspaceId} FOR UPDATE`;
-        }
-        // Asked again under the lock: rights can change after the first look.
+        await lockApplyRights(tx, workspaceId, user.id, parentId);
+        // Asked again under the locks: rights can change after the first look.
         const target = await templateTarget(tx, workspaceId, user.id, parentId);
         if (!target.ok) return target;
         await createTree(tx, workspaceId, tree, parentId, target.inherited);

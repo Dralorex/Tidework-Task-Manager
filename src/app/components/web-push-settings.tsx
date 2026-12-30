@@ -137,7 +137,8 @@ export function WebPushSettings({
     void (async () => {
       void refreshServerStatus();
       void resubscribeIfPushKeyChanged().then((result) => {
-        if (!result.ok) setError(result.error);
+        // Another account's device has its own panel below.
+        if (!result.ok && !result.ownedByOther) setError(result.error);
       });
       const support = pushSupport();
       if (support.state !== "ready") {

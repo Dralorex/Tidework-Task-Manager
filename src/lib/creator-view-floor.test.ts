@@ -433,6 +433,210 @@ describe("alwaysAccessible is a view floor for the creator too", { skip: skipDb 
         }
       });
     }
+    type Change =
+      | "their custom role is removed"
+      | "the custom role is deleted"
+      | "they are removed from the workspace"
+      | "they are made a member"
+      | "their grant on the folder above is withdrawn"
+      | "the workspace is archived";
+
+    /** A target only a temporary role opens, and the real action that revokes it. */
+    async function revocable(change: Change) {
+      const topLevel = change === "they are made a member";
+      const temp = await prisma.workspaceRole.create({
+        data: { workspaceId, name: `Temp ${++count}` },
+      });
+      const where = { workspaceId_userId: { workspaceId, userId: holder.id } };
+      const membership = await prisma.membership.findUniqueOrThrow({ where });
+      await prisma.membershipRole.create({
+        data: { membershipId: membership.id, roleId: temp.id },
+      });
+      const full = { roleId: temp.id, canView: true, canClaim: true, canReview: true, canAdmin: true };
+      const above = await prisma.folder.create({
+        data: { workspaceId, name: `Above ${count}`, requiredRoles: { create: full } },
+      });
+      const parent = await prisma.folder.create({
+        data: {
+          workspaceId,
+          parentId: above.id,
+          name: `Under ${count}`,
+          requiredRoles: { create: full },
+        },
+      });
+      const { templateId } = await setup(false, true);
+      const roles = await import("../app/actions/roles");
+      const spaces = await import("../app/actions/workspaces");
+      const fields: Record<Change, () => Promise<{ ok: boolean }>> = {
+        "their custom role is removed": () =>
+          roles.setMemberCustomRolesAction(null, form({ workspaceId, memberUserId: holder.id })),
+        "the custom role is deleted": () =>
+          roles.deleteWorkspaceRoleAction(null, form({ workspaceId, roleId: temp.id })),
+        "they are removed from the workspace": () =>
+          spaces.kickMemberAction(null, form({ workspaceId, memberUserId: holder.id })),
+        "they are made a member": () =>
+          spaces.updateMemberRoleAction(
+            null,
+            form({ workspaceId, memberUserId: holder.id, role: "MEMBER" }),
+          ),
+        // Taking access away asks "are you sure" first; answer as the owner would.
+        "their grant on the folder above is withdrawn": async () => {
+          const { updatedAt } = await prisma.folder.findUniqueOrThrow({ where: { id: above.id } });
+          const fields = {
+            workspaceId,
+            folderId: above.id,
+            roleId: temp.id,
+            canView: "on",
+            expectedUpdatedAt: updatedAt.toISOString(),
+          };
+          const first = await roles.setFolderRolePermissionsAction(null, form(fields));
+          if (first.ok || !("confirmKey" in first)) return first;
+          return roles.setFolderRolePermissionsAction(
+            null,
+            form({ ...fields, confirmRestrict: String(first.confirmKey) }),
+          );
+        },
+        "the workspace is archived": () =>
+          spaces.archiveWorkspaceAction(null, form({ workspaceId, visibility: "admins" })),
+      };
+      const revoke = async () => {
+        session.token = owner.token;
+        return outcome(fields[change]);
+      };
+      const run = () => {
+        session.token = holder.token;
+        return apply(topLevel ? "" : parent.id, templateId);
+      };
+      const created = () =>
+        topLevel
+          ? prisma.folder.count({ where: { workspaceId, parentId: null, name: "Made" } })
+          : prisma.folder.count({ where: { parentId: parent.id } });
+      const restore = async () => {
+        await prisma.workspace.update({
+          where: { id: workspaceId },
+          data: { archivedAt: null },
+        });
+        await prisma.membership.upsert({
+          where,
+          create: { workspaceId, userId: holder.id, role: "EDITOR", customRoles: { create: { roleId } } },
+          update: { role: "EDITOR" },
+        });
+        const row = await prisma.membership.findUniqueOrThrow({ where });
+        await prisma.membershipRole.upsert({
+          where: { membershipId_roleId: { membershipId: row.id, roleId } },
+          create: { membershipId: row.id, roleId },
+          update: {},
+        });
+        await prisma.workspaceRole.deleteMany({ where: { id: temp.id } });
+        await prisma.folder.deleteMany({ where: { workspaceId, name: "Made" } });
+        await prisma.folder.deleteMany({ where: { id: above.id } });
+      };
+      return { revoke, run, created, restore };
+    }
+
+    /** Stops the template's first new folder until the returned release is called. */
+    async function pauseInserts() {
+      await prisma.$executeRawUnsafe(`CREATE OR REPLACE FUNCTION test_pause_made() RETURNS trigger AS $$
+        BEGIN IF NEW.name = 'Made' THEN PERFORM pg_advisory_xact_lock(741852); END IF; RETURN NEW; END
+        $$ LANGUAGE plpgsql`);
+      await prisma.$executeRawUnsafe(`DROP TRIGGER IF EXISTS test_pause_made ON "Folder"`);
+      await prisma.$executeRawUnsafe(
+        `CREATE TRIGGER test_pause_made BEFORE INSERT ON "Folder" FOR EACH ROW EXECUTE FUNCTION test_pause_made()`,
+      );
+      let release!: () => void;
+      const released = new Promise<void>((resolve) => (release = resolve));
+      let holding!: () => void;
+      const held = new Promise<void>((resolve) => (holding = resolve));
+      const holder = prisma.$transaction(
+        async (tx) => {
+          await tx.$executeRawUnsafe("SELECT pg_advisory_xact_lock(741852)");
+          holding();
+          await released;
+        },
+        { timeout: 30_000 },
+      );
+      await held;
+      const waiting = async () => {
+        for (let i = 0; i < 200; i++) {
+          const [row] = await prisma.$queryRawUnsafe<{ n: number }[]>(
+            "SELECT count(*)::int AS n FROM pg_locks WHERE locktype = 'advisory' AND objid = 741852 AND NOT granted",
+          );
+          if (row!.n > 0) return;
+          await new Promise((resolve) => setTimeout(resolve, 25));
+        }
+        assert.fail("the apply never reached the insert");
+      };
+      return {
+        waiting,
+        async release() {
+          release();
+          await holder;
+        },
+        async remove() {
+          await prisma.$executeRawUnsafe(`DROP TRIGGER IF EXISTS test_pause_made ON "Folder"`);
+          await prisma.$executeRawUnsafe("DROP FUNCTION IF EXISTS test_pause_made()");
+        },
+      };
+    }
+
+    for (const change of [
+      "their custom role is removed",
+      "the custom role is deleted",
+      "they are removed from the workspace",
+      "they are made a member",
+      "their grant on the folder above is withdrawn",
+      "the workspace is archived",
+    ] as const) {
+      it(`refuses and creates nothing when ${change} after the first check`, async () => {
+        const target = await revocable(change);
+        const transaction = prisma.$transaction.bind(prisma);
+        let revoked: unknown;
+        prisma.$transaction = (async (...args: unknown[]) => {
+          prisma.$transaction = transaction;
+          revoked = await target.revoke();
+          session.token = holder.token;
+          return (transaction as (...a: unknown[]) => unknown)(...args);
+        }) as typeof prisma.$transaction;
+        try {
+          const result = await target.run();
+          assert.equal((revoked as { ok: boolean }).ok, true, JSON.stringify(revoked));
+          assert.equal(result.ok, false, JSON.stringify(result));
+          assert.equal(await target.created(), 0);
+        } finally {
+          prisma.$transaction = transaction;
+          await target.restore();
+        }
+      });
+
+      it(`makes it wait when ${change} while folders are being made`, async () => {
+        const target = await revocable(change);
+        const pause = await pauseInserts();
+        let released = false;
+        try {
+          const applying = target.run();
+          await pause.waiting();
+          let done = false;
+          const revoking = target.revoke().finally(() => (done = true));
+          await new Promise((resolve) => setTimeout(resolve, 400));
+          assert.equal(done, false, "the revocation committed during the apply");
+          released = true;
+          await pause.release();
+          const [result, revoked] = [await applying, await revoking];
+          assert.equal(result.ok, true, JSON.stringify(result));
+          assert.equal(revoked.ok, true, JSON.stringify(revoked));
+          assert.equal(await target.created(), 1);
+          // Once it has landed, the same person is refused.
+          await prisma.folder.deleteMany({ where: { workspaceId, name: "Made" } });
+          const again = await target.run();
+          assert.equal(again.ok, false, JSON.stringify(again));
+          assert.equal(await target.created(), 0);
+        } finally {
+          if (!released) await pause.release();
+          await pause.remove();
+          await target.restore();
+        }
+      });
+    }
   });
 
   it("a creator who holds a grant still gets the writes the grant allows", async () => {
