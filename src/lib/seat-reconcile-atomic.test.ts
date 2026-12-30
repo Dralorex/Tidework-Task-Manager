@@ -3909,6 +3909,71 @@ describe(
         }
       });
 
+      async function withoutSubscription(cover: {
+        compAllPlans: boolean;
+        discountPercent: number;
+        discountEndsAt: Date | null;
+      }) {
+        const ws = await paidWorkspace({ plan: "FREE", seats: 5, members: 2 });
+        await prisma.workspaceBilling.update({
+          where: { workspaceId: ws.workspaceId },
+          data: { stripeSubscriptionId: null, currentPeriodEnd: null, ...cover },
+        });
+        return ws;
+      }
+
+      const later = () => new Date(Date.now() + 90 * day);
+
+      for (const [name, cover] of [
+        ["100% off for good", { compAllPlans: false, discountPercent: 100, discountEndsAt: null }],
+        ["100% off for a while", { compAllPlans: false, discountPercent: 100, discountEndsAt: later() }],
+      ] as const) {
+        it(`says nothing is due with ${name} and no subscription, and still takes a card`, async () => {
+          const ws = await withoutSubscription(cover);
+          await prisma.workspaceBilling.update({
+            where: { workspaceId: ws.workspaceId },
+            data: { stripeCouponId: `coupon_${ws.tag}` },
+          });
+          const got = await quoteThenApply(ws, "TEAM", 7);
+          assert.equal(got.label, "Nothing to pay now");
+          assert.equal(got.due, 0);
+          assert.equal(got.sessions.length, 1, "a card page still opens");
+          assert.deepEqual(
+            (got.sessions[0] as { discounts?: unknown }).discounts,
+            [{ coupon: `coupon_${ws.tag}` }],
+          );
+        });
+      }
+
+      it("says nothing is due on a timed plan code with no subscription, and opens no checkout", async () => {
+        const ws = await withoutSubscription({
+          compAllPlans: true,
+          discountPercent: 100,
+          discountEndsAt: later(),
+        });
+        const got = await quoteThenApply(ws, "TEAM", 7);
+        assert.equal(got.label, "Nothing to pay now");
+        assert.equal(got.due, 0);
+        assert.equal(got.sessions.length, 0);
+        assert.equal(got.prorated.length, 0);
+        const billing = await prisma.workspaceBilling.findUniqueOrThrow({
+          where: { workspaceId: ws.workspaceId },
+        });
+        assert.deepEqual([billing.plan, billing.seatQuantity], ["TEAM", 7]);
+      });
+
+      it("quotes the price again once a timed plan code has ended", async () => {
+        const ws = await withoutSubscription({
+          compAllPlans: true,
+          discountPercent: 100,
+          discountEndsAt: new Date(Date.now() - day),
+        });
+        const got = await quoteThenApply(ws, "TEAM", 7);
+        assert.equal(got.label, "Due today");
+        assert.ok(got.due > 0);
+        assert.equal(got.sessions.length, 1);
+      });
+
       it("keeps the org's bought seats when a child workspace invite ends", async () => {
         const master = await paidWorkspace({ plan: "BUSINESS", seats: 20, members: 2 });
         const { ownerId } = await prisma.workspace.findUniqueOrThrow({

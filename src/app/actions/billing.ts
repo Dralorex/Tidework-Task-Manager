@@ -14,6 +14,7 @@ import {
 } from "@/lib/billing-sync";
 import {
   billingChargeTiming,
+  coveredByPlanCode,
   quoteBillingChange,
 } from "@/lib/billing-quote";
 import { estimateTaxCents } from "@/lib/billing-tax";
@@ -281,11 +282,12 @@ export async function startWorkspaceCheckoutAction(
       discountEndsAt: true,
       discountPercent: true,
       compAllPlans: true,
+      stripeSubscriptionId: true,
       billingCountry: true,
       taxUse: true,
     },
   });
-  if (couponBilling?.compAllPlans && !couponBilling.discountEndsAt) {
+  if (coveredByPlanCode(couponBilling)) {
     return { ok: false, error: "This workspace is covered by a plan code." };
   }
   let couponId =
@@ -413,8 +415,7 @@ export async function previewBillingChangeAction(input: {
     input.plan === "FREE"
       ? Math.max(0, Math.floor(input.seats))
       : Math.max(5, Math.floor(input.seats));
-  const foreverComp = Boolean(billing?.compAllPlans && !billing.discountEndsAt);
-  if (foreverComp) {
+  if (coveredByPlanCode(billing)) {
     const until = billing?.discountEndsAt
       ? ` Free through ${billing.discountEndsAt.toLocaleDateString("en-US", { timeZone: "America/Denver" })}.`
       : "";
@@ -606,7 +607,7 @@ export async function applyWorkspaceBillingAction(
     plan === "FREE" ? Math.max(0, seats) : Math.max(5, seats);
   const { billingWorkspaceId } = await resolveBillingWorkspaceId(workspaceId);
   let taxUseChanged = false;
-  let foreverComp = false;
+  let covered = false;
   let previousTaxUse = parseTaxUse(null);
   let previousAutoClose = false;
   let taxUse = parseTaxUse(String(formData.get("taxUse") ?? ""));
@@ -617,6 +618,7 @@ export async function applyWorkspaceBillingAction(
         taxUse: true,
         compAllPlans: true,
         discountEndsAt: true,
+        stripeSubscriptionId: true,
         autoCloseEmptySeats: true,
       },
     });
@@ -627,7 +629,7 @@ export async function applyWorkspaceBillingAction(
       taxUse = previousTaxUse;
     }
     taxUseChanged = previousTaxUse !== taxUse;
-    foreverComp = Boolean(fresh.compAllPlans && !fresh.discountEndsAt);
+    covered = coveredByPlanCode(fresh);
     const { fenceCurrentSeatOp } = await import("@/lib/billing-sync");
     await fenceCurrentSeatOp(billingWorkspaceId);
     await prisma.workspaceBilling.update({
@@ -679,17 +681,17 @@ export async function applyWorkspaceBillingAction(
       };
     }
   }
-  if (foreverComp) {
-    let stillForever = false;
+  if (covered) {
+    let stillCovered = false;
     try {
-    stillForever = await withBillingSeatSerialization(
+    stillCovered = await withBillingSeatSerialization(
       billingWorkspaceId,
       async () => {
         const fresh = await prisma.workspaceBilling.findUnique({
           where: { workspaceId: billingWorkspaceId },
-          select: { compAllPlans: true, discountEndsAt: true },
+          select: { compAllPlans: true, discountEndsAt: true, stripeSubscriptionId: true },
         });
-        if (!fresh?.compAllPlans || fresh.discountEndsAt) return false;
+        if (!coveredByPlanCode(fresh)) return false;
         const { fenceCurrentSeatOp } = await import("@/lib/billing-sync");
         await fenceCurrentSeatOp(billingWorkspaceId);
         await prisma.$transaction(async (tx) => {
@@ -697,9 +699,9 @@ export async function applyWorkspaceBillingAction(
           await tx.$executeRaw`SELECT id FROM "WorkspaceBilling" WHERE "workspaceId" = ${billingWorkspaceId} FOR UPDATE`;
           const locked = await tx.workspaceBilling.findUnique({
             where: { workspaceId: billingWorkspaceId },
-            select: { compAllPlans: true, discountEndsAt: true },
+            select: { compAllPlans: true, discountEndsAt: true, stripeSubscriptionId: true },
           });
-          if (!locked?.compAllPlans || locked.discountEndsAt) {
+          if (!coveredByPlanCode(locked)) {
             throw new Error("COMP_CHANGED");
           }
           await tx.workspaceBilling.update({
@@ -726,9 +728,9 @@ export async function applyWorkspaceBillingAction(
       if (!(error instanceof Error) || error.message !== "COMP_CHANGED") {
         throw error;
       }
-      stillForever = false;
+      stillCovered = false;
     }
-    if (!stillForever) {
+    if (!stillCovered) {
       await rollbackBillingDraft();
       return {
         ok: false,
@@ -779,11 +781,16 @@ export async function applyWorkspaceBillingAction(
         await rollbackBillingDraftLocked();
         return { ok: false, error: liveSeatError };
       }
-      const liveForever = await prisma.workspaceBilling.findUnique({
+      const liveCover = await prisma.workspaceBilling.findUnique({
         where: { workspaceId: billingWorkspaceId },
-        select: { compAllPlans: true, discountEndsAt: true, taxUse: true },
+        select: {
+          compAllPlans: true,
+          discountEndsAt: true,
+          stripeSubscriptionId: true,
+          taxUse: true,
+        },
       });
-      if (Boolean(liveForever?.compAllPlans && !liveForever.discountEndsAt) !== foreverComp) {
+      if (coveredByPlanCode(liveCover) !== covered) {
         await rollbackBillingDraftLocked();
         return {
           ok: false,
@@ -791,7 +798,7 @@ export async function applyWorkspaceBillingAction(
         };
       }
       if (!String(formData.get("taxUse") ?? "").trim()) {
-        taxUse = parseTaxUse(liveForever?.taxUse ?? previousTaxUse);
+        taxUse = parseTaxUse(liveCover?.taxUse ?? previousTaxUse);
       }
       const liveBilling = await prisma.workspaceBilling.findUnique({
         where: { workspaceId: billingWorkspaceId },

@@ -46,7 +46,8 @@ export function billingChargeTiming(opts: {
   if (opts.hasSubscription) return opts.dueCents > 0 ? "next_invoice" : "none";
   // Without one, the change opens a checkout, except Free's included seats.
   const included = opts.nextPlan === "FREE" && seatPortionCents(opts.nextSeats) === 0;
-  return included ? "none" : "today";
+  // A full discount or a plan code can leave nothing to collect at checkout.
+  return included || opts.dueCents === 0 ? "none" : "today";
 }
 
 export const BILLING_CHARGE_LABEL: Record<BillingCharge, string> = {
@@ -54,6 +55,26 @@ export const BILLING_CHARGE_LABEL: Record<BillingCharge, string> = {
   next_invoice: "Prorated, on your next invoice",
   none: "Nothing to pay now",
 };
+
+/**
+ * A plan code covers the whole bill: for good, or until its end date while no
+ * card subscription exists to carry the change.
+ */
+export function coveredByPlanCode(
+  billing:
+    | {
+        compAllPlans: boolean;
+        discountEndsAt: Date | null;
+        stripeSubscriptionId: string | null;
+      }
+    | null
+    | undefined,
+  now = new Date(),
+) {
+  if (!billing?.compAllPlans) return false;
+  if (!billing.discountEndsAt) return true;
+  return !billing.stripeSubscriptionId && billing.discountEndsAt > now;
+}
 
 /** Pre-tax amounts for a plan or seat change on the one workspace subscription. */
 export function quoteBillingChange(opts: {
