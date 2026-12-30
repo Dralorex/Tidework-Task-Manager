@@ -8,6 +8,10 @@ export const dynamic = "force-dynamic";
 type Body = {
   endpoint?: string;
   keys?: { p256dh?: string; auth?: string };
+  /** Restore a missing row only; never move a device to another account. */
+  sync?: boolean;
+  /** The subscription this one replaces. */
+  oldEndpoint?: string;
 };
 
 export async function POST(request: Request) {
@@ -46,6 +50,23 @@ export async function POST(request: Request) {
 
   const userAgent = request.headers.get("user-agent")?.slice(0, 240) ?? null;
 
+  const oldEndpoint = String(body.oldEndpoint ?? "").trim();
+  if (oldEndpoint && oldEndpoint !== endpoint) {
+    await prisma.webPushSubscription.deleteMany({
+      where: { userId: user.id, endpoint: oldEndpoint },
+    });
+  }
+
+  if (body.sync === true) {
+    const existing = await prisma.webPushSubscription.findUnique({
+      where: { endpoint },
+      select: { userId: true },
+    });
+    if (existing && existing.userId !== user.id) {
+      return NextResponse.json({ ok: true, ownedByOther: true });
+    }
+  }
+
   await prisma.webPushSubscription.upsert({
     where: { endpoint },
     create: {
@@ -77,18 +98,16 @@ export async function DELETE(request: Request) {
     const body = (await request.json()) as { endpoint?: string };
     endpoint = String(body.endpoint ?? "").trim();
   } catch {
-    /* optional body — delete all for user */
+    /* handled below */
+  }
+  // Without an endpoint this would remove every phone the person uses.
+  if (!endpoint) {
+    return NextResponse.json({ ok: false, error: "Missing endpoint." }, { status: 400 });
   }
 
-  if (endpoint) {
-    await prisma.webPushSubscription.deleteMany({
-      where: { userId: user.id, endpoint },
-    });
-  } else {
-    await prisma.webPushSubscription.deleteMany({
-      where: { userId: user.id },
-    });
-  }
+  await prisma.webPushSubscription.deleteMany({
+    where: { userId: user.id, endpoint },
+  });
 
   return NextResponse.json({ ok: true });
 }

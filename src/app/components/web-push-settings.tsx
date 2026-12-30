@@ -7,16 +7,27 @@ import {
   sendTestWebPushAction,
 } from "@/app/actions/notifications";
 import {
-  canOfferWebPushPrompt,
-  isIosDevice,
-  isStandaloneDisplay,
+  currentPushEndpoint,
+  pushSupport,
   resubscribeIfPushKeyChanged,
   subscribeWebPush,
   unsubscribeWebPush,
   writePushPromptPref,
 } from "@/lib/web-push-client";
+import type { TestWebPushDevice } from "@/app/actions/notifications";
 
-type Status = "loading" | "unsupported" | "ios-tab" | "off" | "on" | "denied";
+type Status = "loading" | "unsupported" | "not-installed" | "off" | "on" | "denied";
+
+function deviceLine(device: TestWebPushDevice, help: string) {
+  const name = device.current ? `This device (${device.label})` : device.label;
+  const text = {
+    sent: "sent — accepted by the push service",
+    "no-subscription": `no subscription. ${help || "Tap Enable notifications here."}`,
+    gone: `endpoint gone (${device.status}) and removed. Turn notifications on again on that device.`,
+    error: `error ${device.status ?? "(no answer from the push service)"}`,
+  }[device.outcome];
+  return `${device.current && device.label === "This device" ? "This device" : name}: ${text}`;
+}
 
 type ServerPushStatus = {
   configured: boolean;
@@ -45,6 +56,8 @@ export function WebPushSettings({
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [help, setHelp] = useState("");
+  const [report, setReport] = useState<string[]>([]);
   const [server, setServer] = useState<ServerPushStatus>({
     configured: initialConfigured,
     pairValid: initialPairValid,
@@ -85,16 +98,10 @@ export function WebPushSettings({
       void resubscribeIfPushKeyChanged().then((result) => {
         if (!result.ok) setError(result.error);
       });
-      if (!("Notification" in window) || !("serviceWorker" in navigator)) {
-        setStatus("unsupported");
-        return;
-      }
-      if (isIosDevice() && !isStandaloneDisplay()) {
-        setStatus("ios-tab");
-        return;
-      }
-      if (Notification.permission === "denied") {
-        setStatus("denied");
+      const support = pushSupport();
+      if (support.state !== "ready") {
+        setHelp(support.help);
+        setStatus(support.state);
         return;
       }
       try {
@@ -107,16 +114,21 @@ export function WebPushSettings({
     })();
   }, []);
 
-  async function enable() {
+  async function enable(fresh = false) {
     setBusy(true);
     setMessage(null);
     setError(null);
-    const result = await subscribeWebPush();
+    setReport([]);
+    const result = await subscribeWebPush({ fresh });
     await refreshServerStatus();
     setBusy(false);
     if (!result.ok) {
       setError(result.error);
-      if (Notification.permission === "denied") setStatus("denied");
+      const support = pushSupport();
+      if (support.state !== "ready") {
+        setHelp(support.help);
+        setStatus(support.state);
+      }
       return;
     }
     setStatus("on");
@@ -129,35 +141,61 @@ export function WebPushSettings({
     setBusy(true);
     setMessage(null);
     setError(null);
-    await unsubscribeWebPush();
+    setReport([]);
+    const result = await unsubscribeWebPush();
     await refreshServerStatus();
     setBusy(false);
+    if (!result.ok) {
+      setError(result.error);
+      return;
+    }
     setStatus("off");
     setMessage("Phone notifications turned off on this device.");
   }
 
+  /** Repairs this device the same way opening the app does, then reports. */
   async function sendTest() {
     setBusy(true);
     setMessage(null);
     setError(null);
-    const sub = await subscribeWebPush();
-    if (!sub.ok) {
-      setBusy(false);
-      setError(sub.error);
-      await refreshServerStatus();
-      return;
+    setReport([]);
+    const support = pushSupport();
+    const synced = await resubscribeIfPushKeyChanged();
+    const local =
+      support.state === "denied"
+        ? `This device: permission denied. ${support.help}`
+        : support.state !== "ready"
+          ? `This device: ${support.state === "not-installed" ? "not installed" : "not supported"}. ${support.help}`
+          : null;
+    try {
+      const endpoint = local ? undefined : await currentPushEndpoint();
+      if (endpoint) setStatus("on");
+      const result = await sendTestWebPushAction(endpoint);
+      const devices = result.devices ?? [];
+      const thisDeviceHelp = synced.ok ? "" : synced.error;
+      setReport([
+        ...(local ? [local] : []),
+        ...devices
+          .filter((device) => !(local && device.outcome === "no-subscription" && device.current))
+          .map((device) => deviceLine(device, device.current ? thisDeviceHelp : "")),
+      ]);
+      // A dead address must not be saved again on the next visit.
+      if (devices.some((device) => device.current && device.outcome === "gone")) {
+        await unsubscribeWebPush();
+        setStatus("off");
+      }
+      if (!result.ok) setError(result.error);
+      else {
+        setMessage(
+          `Test sent to ${result.sent} of ${result.attempted} device(s). If one shows nothing within a minute, check that phone’s own notification and focus settings.`,
+        );
+      }
+    } catch {
+      if (local) setReport([local]);
+      setError("Couldn’t reach the server to send the test. Check your connection.");
     }
-    setStatus("on");
-    const result = await sendTestWebPushAction();
     await refreshServerStatus();
     setBusy(false);
-    if (!result?.ok) {
-      setError(result?.error ?? "Test send failed.");
-      return;
-    }
-    setMessage(
-      `Test sent to ${result.sent} of ${result.attempted} device(s) (server has ${result.subscriptionCount} saved). Lock the phone or leave Rowgon — you should see “Rowgon test” within a few seconds.`,
-    );
   }
 
   function resetPrompt() {
@@ -221,21 +259,17 @@ export function WebPushSettings({
         {status === "loading" ? <p>Checking this device…</p> : null}
 
         {status === "unsupported" ? (
-          <p>This browser doesn’t support web push notifications.</p>
+          <p>This browser doesn’t support web push notifications. {help}</p>
         ) : null}
 
-        {status === "ios-tab" ? (
+        {status === "not-installed" ? (
           <p>
-            On iPhone, open Rowgon from your <strong>Home Screen</strong> (Share →
-            Add to Home Screen), then come back here to enable notifications.
+            Add Rowgon to your <strong>Home Screen</strong> first. {help}
           </p>
         ) : null}
 
         {status === "denied" ? (
-          <p>
-            Notifications are blocked in browser settings. Enable them for this
-            site, then try again.
-          </p>
+          <p>Notifications are blocked. {help}</p>
         ) : null}
 
         {pairBroken ? (
@@ -274,11 +308,6 @@ export function WebPushSettings({
               Tip: on iPhone use the Home Screen app (not Safari/Chrome tabs). Use
               “Send test” first — if that fails, chat pushes won’t work either.
             </p>
-            {!canOfferWebPushPrompt() && status === "off" ? (
-              <p className="text-[color:var(--tide-deep)]/55">
-                Push isn’t available in this browsing mode.
-              </p>
-            ) : null}
             <div className="flex flex-wrap gap-2">
               {status === "off" ? (
                 <button
@@ -294,15 +323,7 @@ export function WebPushSettings({
                   <button
                     type="button"
                     disabled={busy || pairBroken}
-                    onClick={() => void sendTest()}
-                    className="tide-btn-primary disabled:opacity-60"
-                  >
-                    {busy ? "Working…" : "Send test notification"}
-                  </button>
-                  <button
-                    type="button"
-                    disabled={busy || pairBroken}
-                    onClick={() => void enable()}
+                    onClick={() => void enable(true)}
                     className="tide-btn-secondary disabled:opacity-60"
                   >
                     Re-save this device
@@ -326,6 +347,25 @@ export function WebPushSettings({
               </button>
             </div>
           </>
+        ) : null}
+
+        {status !== "loading" ? (
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void sendTest()}
+            className="tide-btn-primary disabled:opacity-60"
+          >
+            {busy ? "Working…" : "Send test notification"}
+          </button>
+        ) : null}
+
+        {report.length > 0 ? (
+          <ul aria-label="Test result per device" className="space-y-1">
+            {report.map((line, i) => (
+              <li key={i}>{line}</li>
+            ))}
+          </ul>
         ) : null}
 
         {canRepairKeys ? (

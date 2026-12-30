@@ -52,14 +52,26 @@ export function vapidKeysMatch(publicKey: string, privateKey: string): boolean {
   }
 }
 
+const DEFAULT_SUBJECT = "mailto:noreply@rowgon.com";
+
+/**
+ * Push services refuse a subject that isn't a mailto: or https: URL, and the
+ * library throws on a bare address such as "Team <a@b.com>".
+ */
+export function vapidSubject(raw: string | null | undefined): string {
+  const value = raw?.trim() ?? "";
+  if (/^https:\/\/\S+$/.test(value)) return value;
+  const email = value.match(/[^\s<>:]+@[^\s<>]+\.[^\s<>]+/)?.[0];
+  return email ? `mailto:${email}` : DEFAULT_SUBJECT;
+}
+
 function envCreds(): VapidCreds | null {
   const publicKey = process.env.WEB_PUSH_VAPID_PUBLIC_KEY?.trim();
   const privateKey = process.env.WEB_PUSH_VAPID_PRIVATE_KEY?.trim();
   if (!publicKey || !privateKey) return null;
-  const subject =
-    process.env.WEB_PUSH_VAPID_SUBJECT?.trim() ||
-    process.env.EMAIL_REPLY_TO?.trim() ||
-    "mailto:noreply@rowgon.com";
+  const subject = vapidSubject(
+    process.env.WEB_PUSH_VAPID_SUBJECT?.trim() || process.env.EMAIL_REPLY_TO,
+  );
   return { publicKey, privateKey, subject, source: "env" };
 }
 
@@ -72,7 +84,7 @@ async function dbCreds(): Promise<VapidCreds | null> {
     return {
       publicKey: row.publicKey.trim(),
       privateKey: row.privateKey.trim(),
-      subject: row.subject?.trim() || "mailto:noreply@rowgon.com",
+      subject: vapidSubject(row.subject),
       source: "database",
     };
   } catch (err) {
@@ -156,66 +168,88 @@ async function ensureVapid(): Promise<boolean> {
   return true;
 }
 
+export type WebPushDeviceResult = {
+  id: string;
+  endpoint: string;
+  userAgent: string | null;
+  /** "sent" means the push service accepted it, not that the phone showed it. */
+  outcome: "sent" | "gone" | "error";
+  /** HTTP status from the push service, when it answered. */
+  status?: number;
+};
+
 export type WebPushSendResult = {
   attempted: number;
   sent: number;
   stale: number;
   failed: number;
+  devices: WebPushDeviceResult[];
   lastError?: string;
 };
 
+const TITLE_LIMIT = 120;
+const BODY_LIMIT = 300;
+
+/** Push services reject payloads near 4 KB, so long messages are shortened. */
+function clip(text: string, limit: number) {
+  const chars = Array.from(text);
+  return chars.length <= limit ? text : `${chars.slice(0, limit - 1).join("")}…`;
+}
+
+function nothingSent(lastError?: string): WebPushSendResult {
+  return { attempted: 0, sent: 0, stale: 0, failed: 0, devices: [], lastError };
+}
+
 /**
  * Send OS / lock-screen notifications to subscribed browsers.
- * Gone subscriptions (410/404) are deleted.
+ * Gone subscriptions (410/404) are deleted. Never throws: the change that
+ * raised the alert has already been saved.
  */
 export async function sendWebPushToUsers(
   userIds: string[],
   payload: WebPushPayload,
 ): Promise<WebPushSendResult> {
-  const empty: WebPushSendResult = {
-    attempted: 0,
-    sent: 0,
-    stale: 0,
-    failed: 0,
-  };
+  try {
+    return await deliver(userIds, payload);
+  } catch (err) {
+    console.error("[web-push] send could not run", err);
+    return nothingSent("Couldn’t send push notifications.");
+  }
+}
+
+async function deliver(
+  userIds: string[],
+  payload: WebPushPayload,
+): Promise<WebPushSendResult> {
   const unique = [...new Set(userIds.filter(Boolean))];
-  if (unique.length === 0) return empty;
+  if (unique.length === 0) return nothingSent();
   if (!(await ensureVapid())) {
     console.error("[web-push] not configured or VAPID pair invalid");
-    return {
-      ...empty,
-      lastError:
-        "Web push not configured or VAPID public/private keys don’t match.",
-    };
+    return nothingSent(
+      "Web push not configured or VAPID public/private keys don’t match.",
+    );
   }
 
   const subs = await prisma.webPushSubscription.findMany({
     where: { userId: { in: unique } },
   });
   if (subs.length === 0) {
-    console.warn(
-      "[web-push] no subscriptions for users",
-      unique.length,
-      unique.slice(0, 3),
-    );
-    return empty;
+    console.warn("[web-push] no subscriptions for users", unique.length);
+    return nothingSent();
   }
 
   const body = JSON.stringify({
-    title: payload.title,
-    body: payload.body,
+    title: clip(payload.title, TITLE_LIMIT),
+    body: clip(payload.body, BODY_LIMIT),
     url: payload.url ?? "/app/notifications",
     tag: payload.tag,
   });
-
-  const staleIds: string[] = [];
-  let sent = 0;
-  let failed = 0;
-  let lastError: string | undefined;
   const urgency = payload.urgency ?? "high";
+  let lastError: string | undefined;
 
-  await Promise.all(
-    subs.map(async (sub) => {
+  const devices = await Promise.all(
+    subs.map(async (sub): Promise<WebPushDeviceResult> => {
+      const device = { id: sub.id, endpoint: sub.endpoint, userAgent: sub.userAgent };
       try {
         await webpush.sendNotification(
           {
@@ -223,32 +257,30 @@ export async function sendWebPushToUsers(
             keys: { p256dh: sub.p256dh, auth: sub.auth },
           },
           body,
-          { TTL: 60 * 60 * 12, urgency },
+          { TTL: 60 * 60 * 12, urgency, timeout: 10_000 },
         );
-        sent += 1;
+        return { ...device, outcome: "sent" };
       } catch (err) {
-        const status =
-          err && typeof err === "object" && "statusCode" in err
-            ? Number((err as { statusCode?: number }).statusCode)
-            : 0;
+        const failure = (err ?? {}) as { statusCode?: unknown; body?: unknown };
+        const status = Number(failure.statusCode) || undefined;
         if (status === 404 || status === 410) {
-          staleIds.push(sub.id);
-        } else {
-          failed += 1;
-          const hint =
-            status === 403
-              ? " (HTTP 403 — usually VAPID public/private mismatch)"
-              : status
-                ? ` (HTTP ${status})`
-                : "";
-          lastError =
-            (err instanceof Error ? err.message : "unknown send error") + hint;
-          console.error("[web-push] send failed", sub.id, status || "", err);
+          return { ...device, outcome: "gone", status };
         }
+        const message = err instanceof Error ? err.message : "unknown send error";
+        lastError = status ? `${message} (HTTP ${status})` : message;
+        console.error(
+          "[web-push] send failed",
+          sub.id,
+          status ?? "no status",
+          message,
+          typeof failure.body === "string" ? failure.body.slice(0, 200) : "",
+        );
+        return { ...device, outcome: "error", status };
       }
     }),
   );
 
+  const staleIds = devices.filter((d) => d.outcome === "gone").map((d) => d.id);
   if (staleIds.length > 0) {
     await prisma.webPushSubscription.deleteMany({
       where: { id: { in: staleIds } },
@@ -257,9 +289,10 @@ export async function sendWebPushToUsers(
 
   return {
     attempted: subs.length,
-    sent,
+    sent: devices.filter((d) => d.outcome === "sent").length,
     stale: staleIds.length,
-    failed,
+    failed: devices.filter((d) => d.outcome === "error").length,
+    devices,
     lastError,
   };
 }
@@ -268,9 +301,6 @@ export async function sendWebPushToUsers(
 export async function sendWebPushMessages(
   messages: { userId: string; payload: WebPushPayload }[],
 ): Promise<void> {
-  if (messages.length === 0) return;
-  if (!(await ensureVapid())) return;
-
   const byKey = new Map<string, { userIds: string[]; payload: WebPushPayload }>();
   for (const m of messages) {
     if (!m.userId) continue;

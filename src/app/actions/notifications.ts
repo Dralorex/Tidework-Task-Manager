@@ -4,6 +4,7 @@ import { revalidatePath } from "next/cache";
 import { requireUser } from "@/lib/auth";
 import { pushAlertInboxForUsers } from "@/lib/ably-server";
 import { prisma } from "@/lib/db";
+import { pushDeviceLabel } from "@/lib/push-device";
 import { canManageWebPushKeys } from "@/lib/web-push-admin";
 import {
   getWebPushVapidStatus,
@@ -53,12 +54,35 @@ export async function markNotificationReadAction(
   return { ok: true };
 }
 
-export type TestWebPushResult =
-  | { ok: true; sent: number; attempted: number; subscriptionCount: number }
-  | { ok: false; error: string; subscriptionCount?: number };
+export type TestWebPushDevice = {
+  label: string;
+  current: boolean;
+  outcome: "sent" | "no-subscription" | "gone" | "error";
+  status?: number;
+};
 
-/** Send one lock-screen push to the current user’s saved subscriptions. */
-export async function sendTestWebPushAction(): Promise<TestWebPushResult> {
+export type TestWebPushResult =
+  | {
+      ok: true;
+      sent: number;
+      attempted: number;
+      subscriptionCount: number;
+      devices: TestWebPushDevice[];
+    }
+  | {
+      ok: false;
+      error: string;
+      subscriptionCount?: number;
+      devices?: TestWebPushDevice[];
+    };
+
+/**
+ * Send one lock-screen push to each of the current user’s saved devices and
+ * report what happened to each. `currentEndpoint` marks the asking device.
+ */
+export async function sendTestWebPushAction(
+  currentEndpoint?: string,
+): Promise<TestWebPushResult> {
   const user = await requireUser();
   const vapid = await getWebPushVapidStatus();
   if (!vapid.configured) {
@@ -105,10 +129,21 @@ export async function sendTestWebPushAction(): Promise<TestWebPushResult> {
     urgency: "high",
   });
 
+  const devices: TestWebPushDevice[] = result.devices.map((device) => ({
+    label: pushDeviceLabel(device.userAgent),
+    current: device.endpoint === currentEndpoint,
+    outcome: device.outcome,
+    status: device.status,
+  }));
+  if (!devices.some((device) => device.current)) {
+    devices.unshift({ label: "This device", current: true, outcome: "no-subscription" });
+  }
+
   if (result.sent === 0) {
     return {
       ok: false,
       subscriptionCount: count,
+      devices,
       error:
         result.failed > 0
           ? canManageWebPushKeys(user)
@@ -116,7 +151,7 @@ export async function sendTestWebPushAction(): Promise<TestWebPushResult> {
             : "Phone notifications could not be delivered. Try again later."
           : result.stale > 0
             ? "Saved subscriptions were stale and removed. Tap Re-save on this device, then Send test again."
-            : "No active subscriptions to send to. Tap Enable notifications again.",
+            : (result.lastError ?? "No active subscriptions to send to. Tap Enable notifications again."),
     };
   }
 
@@ -125,10 +160,10 @@ export async function sendTestWebPushAction(): Promise<TestWebPushResult> {
     sent: result.sent,
     attempted: result.attempted,
     subscriptionCount: count,
+    devices,
   };
 }
 
-/** Save a matching VAPID pair to the DB (overrides broken Vercel env). */
 export async function saveWebPushVapidAction(
   _prev: ActionResult | null,
   formData: FormData,

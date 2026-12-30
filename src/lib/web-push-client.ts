@@ -74,6 +74,48 @@ function urlBase64ToUint8Array(base64String: string): BufferSource {
   return arr;
 }
 
+export type PushSupport =
+  | { state: "ready" }
+  | { state: "not-installed" | "unsupported" | "denied"; help: string };
+
+/** What stands between this device and push, and what the person can do. */
+export function pushSupport(): PushSupport {
+  const ios = isIosDevice();
+  // A Safari tab on iPhone has no push APIs at all, so this check comes first.
+  if (ios && !isStandaloneDisplay()) {
+    return {
+      state: "not-installed",
+      help: "In Safari, tap Share, then Add to Home Screen. Open Rowgon from that icon and turn notifications on there (needs iOS 16.4 or later).",
+    };
+  }
+  if (
+    !("serviceWorker" in navigator) ||
+    !("PushManager" in window) ||
+    !("Notification" in window)
+  ) {
+    return {
+      state: "unsupported",
+      help: ios
+        ? "Update this iPhone or iPad to iOS 16.4 or later, then open Rowgon from the Home Screen again."
+        : "This browser can’t receive push notifications. On Android use Chrome, Firefox or Samsung Internet, and leave private browsing.",
+    };
+  }
+  if (Notification.permission === "denied") {
+    return { state: "denied", help: deniedHelp(ios) };
+  }
+  return { state: "ready" };
+}
+
+function deniedHelp(ios: boolean) {
+  if (ios) {
+    return "Open the iPhone Settings app, tap Notifications, tap Rowgon, turn on Allow Notifications, then reopen Rowgon.";
+  }
+  if (/Android/.test(navigator.userAgent)) {
+    return "Open this site’s settings from the address bar (or your browser’s Site settings), set Notifications to Allow, and check Android Settings, Apps, your browser, Notifications is on. Then reload.";
+  }
+  return "Open this site’s settings from the address bar, set Notifications to Allow, then reload.";
+}
+
 export async function registerPushServiceWorker(): Promise<ServiceWorkerRegistration | null> {
   if (!("serviceWorker" in navigator)) return null;
   try {
@@ -84,87 +126,135 @@ export async function registerPushServiceWorker(): Promise<ServiceWorkerRegistra
   }
 }
 
-export async function subscribeWebPush(): Promise<
-  { ok: true } | { ok: false; error: string }
-> {
-  if (!("PushManager" in window) || !("Notification" in window)) {
-    return { ok: false, error: "This browser doesn’t support push notifications." };
-  }
-
-  const vapidRes = await fetch("/api/push/vapid-public", { credentials: "same-origin" });
-  const vapid = (await vapidRes.json()) as {
+async function serverPushKey(): Promise<string | null> {
+  const res = await fetch("/api/push/vapid-public", { credentials: "same-origin" });
+  if (!res.ok) throw new Error(`Push setup check failed (${res.status}).`);
+  const data = (await res.json()) as {
     configured?: boolean;
     publicKey?: string | null;
   };
-  if (!vapid.configured || !vapid.publicKey) {
-    return { ok: false, error: "Push notifications aren’t set up on the server yet." };
-  }
+  return data.configured && data.publicKey ? data.publicKey : null;
+}
 
+function rememberedKey(): string {
+  try {
+    return localStorage.getItem(VAPID_KEY) ?? "";
+  } catch {
+    return "";
+  }
+}
+
+function rememberKey(key: string | null) {
+  try {
+    if (key) localStorage.setItem(VAPID_KEY, key);
+    else localStorage.removeItem(VAPID_KEY);
+  } catch {
+    /* private mode */
+  }
+}
+
+/** Was this subscription created with the server's current public key? */
+function madeWithKey(sub: PushSubscription, publicKey: string): boolean {
+  const bound = sub.options?.applicationServerKey;
+  if (!bound) return rememberedKey() === publicKey;
+  const have = new Uint8Array(bound);
+  const want = urlBase64ToUint8Array(publicKey) as Uint8Array;
+  return have.length === want.length && have.every((byte, i) => byte === want[i]);
+}
+
+async function saveSubscription(
+  sub: PushSubscription,
+  extra: { sync?: boolean; oldEndpoint?: string },
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  let detail = "";
+  try {
+    const res = await fetch("/api/push/subscribe", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ ...sub.toJSON(), ...extra }),
+    });
+    if (res.ok) return { ok: true };
+    detail = ((await res.json()) as { error?: string }).error ?? "";
+  } catch {
+    /* offline or not JSON */
+  }
+  return {
+    ok: false,
+    error: `Couldn’t save this device’s push subscription. ${detail}`.trim(),
+  };
+}
+
+export async function subscribeWebPush(
+  options: { fresh?: boolean } = {},
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  const support = pushSupport();
+  if (support.state !== "ready") return { ok: false, error: support.help };
+
+  // Ask before any network wait: iPhone and Firefox only show the question
+  // while the tap that asked for it is still fresh.
   const permission = await Notification.requestPermission();
   if (permission !== "granted") {
-    return { ok: false, error: "Notification permission was not granted." };
+    return {
+      ok: false,
+      error:
+        permission === "denied"
+          ? deniedHelp(isIosDevice())
+          : "Notification permission was not granted. Tap Enable again and choose Allow.",
+    };
   }
 
-  const reg = await registerPushServiceWorker();
-  if (!reg) return { ok: false, error: "Couldn’t register the notification worker." };
-
-  await navigator.serviceWorker.ready;
-
-  // Always recreate so we bind the current VAPID public key and re-POST to
-  // the server (Settings can look "on" from a local sub that never saved).
-  const existing = await reg.pushManager.getSubscription();
-  if (existing) {
-    await existing.unsubscribe().catch(() => {});
-  }
-
-  let sub: PushSubscription;
   try {
-    sub = await reg.pushManager.subscribe({
+    const publicKey = await serverPushKey();
+    if (!publicKey) {
+      return { ok: false, error: "Push notifications aren’t set up on the server yet." };
+    }
+    const reg = await registerPushServiceWorker();
+    if (!reg) return { ok: false, error: "Couldn’t register the notification worker." };
+    await navigator.serviceWorker.ready;
+
+    let sub = await reg.pushManager.getSubscription();
+    let oldEndpoint: string | undefined;
+    if (sub && (options.fresh || !madeWithKey(sub, publicKey))) {
+      oldEndpoint = sub.endpoint;
+      await sub.unsubscribe().catch(() => {});
+      sub = null;
+    }
+    sub ??= await reg.pushManager.subscribe({
       userVisibleOnly: true,
-      applicationServerKey: urlBase64ToUint8Array(vapid.publicKey),
+      applicationServerKey: urlBase64ToUint8Array(publicKey),
     });
+
+    const saved = await saveSubscription(sub, { oldEndpoint });
+    if (!saved.ok) return saved;
+    writePushPromptPref(null);
+    rememberKey(publicKey);
+    return { ok: true };
   } catch (err) {
     console.error("[web-push] subscribe failed", err);
     return {
       ok: false,
-      error:
-        "Couldn’t create a push subscription. On iPhone, open Rowgon from the Home Screen and try again.",
+      error: isIosDevice()
+        ? "Couldn’t create a push subscription. Open Rowgon from the Home Screen and tap Enable again."
+        : "Couldn’t create a push subscription. Check your connection and tap Enable again.",
     };
   }
-
-  const res = await fetch("/api/push/subscribe", {
-    method: "POST",
-    credentials: "same-origin",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify(sub.toJSON()),
-  });
-  if (!res.ok) {
-    let detail = "";
-    try {
-      const data = (await res.json()) as { error?: string };
-      detail = data.error ? ` ${data.error}` : "";
-    } catch {
-      /* ignore */
-    }
-    return {
-      ok: false,
-      error: `Couldn’t save this device’s push subscription.${detail}`.trim(),
-    };
-  }
-  writePushPromptPref(null);
-  try {
-    localStorage.setItem(VAPID_KEY, vapid.publicKey);
-  } catch {
-    /* private mode */
-  }
-  return { ok: true };
 }
 
+let refreshing: Promise<{ ok: true } | { ok: false; error: string }> | null = null;
+
 /**
- * Existing device subscriptions are bound to the public key they were created
- * with. After a key rotation, subscribe again with the current key.
+ * Keep this device's saved subscription working: subscribe again after a key
+ * change or expiry, and restore the server's copy if it went missing.
  */
-export async function resubscribeIfPushKeyChanged(): Promise<
+export function resubscribeIfPushKeyChanged() {
+  refreshing ??= refreshSubscription().finally(() => {
+    refreshing = null;
+  });
+  return refreshing;
+}
+
+async function refreshSubscription(): Promise<
   { ok: true } | { ok: false; error: string }
 > {
   if (!("serviceWorker" in navigator) || !("PushManager" in window)) {
@@ -176,29 +266,22 @@ export async function resubscribeIfPushKeyChanged(): Promise<
   try {
     const reg = await navigator.serviceWorker.getRegistration("/");
     const sub = await reg?.pushManager.getSubscription();
-    if (!sub) return { ok: true };
-    const vapidRes = await fetch("/api/push/vapid-public", {
-      credentials: "same-origin",
-    });
-    const vapid = (await vapidRes.json()) as {
-      configured?: boolean;
-      publicKey?: string | null;
-    };
-    if (!vapid.configured || !vapid.publicKey) return { ok: true };
-    let previous = "";
-    try {
-      previous = localStorage.getItem(VAPID_KEY) ?? "";
-    } catch {
-      previous = "";
+    // Nothing remembered means this person never turned it on, or turned it off.
+    if (!sub) return rememberedKey() ? subscribeWebPush() : { ok: true };
+    const publicKey = await serverPushKey();
+    if (!publicKey) return { ok: true };
+    if (madeWithKey(sub, publicKey)) {
+      rememberKey(publicKey);
+      return saveSubscription(sub, { sync: true });
     }
-    if (previous && previous === vapid.publicKey) return { ok: true };
-    const dropped = await sub.unsubscribe();
-    if (!dropped) {
+    const oldEndpoint = sub.endpoint;
+    if (!(await sub.unsubscribe())) {
       return {
         ok: false,
         error: "Couldn’t drop the old push subscription after the key change.",
       };
     }
+    if (oldEndpoint) await forgetEndpoint(oldEndpoint);
     return subscribeWebPush();
   } catch (err) {
     const message =
@@ -207,23 +290,39 @@ export async function resubscribeIfPushKeyChanged(): Promise<
   }
 }
 
-export async function unsubscribeWebPush(): Promise<void> {
-  if (!("serviceWorker" in navigator)) return;
+/** This browser's push address, if it has one. */
+export async function currentPushEndpoint(): Promise<string | undefined> {
+  if (!("serviceWorker" in navigator)) return undefined;
+  try {
+    const reg = await navigator.serviceWorker.getRegistration("/");
+    return (await reg?.pushManager.getSubscription())?.endpoint;
+  } catch {
+    return undefined;
+  }
+}
+
+async function forgetEndpoint(endpoint: string) {
+  const res = await fetch("/api/push/subscribe", {
+    method: "DELETE",
+    credentials: "same-origin",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ endpoint }),
+  }).catch(() => null);
+  return Boolean(res?.ok);
+}
+
+export async function unsubscribeWebPush(): Promise<
+  { ok: true } | { ok: false; error: string }
+> {
+  rememberKey(null);
+  if (!("serviceWorker" in navigator)) return { ok: true };
   const reg = await navigator.serviceWorker.getRegistration("/");
   const sub = await reg?.pushManager.getSubscription();
-  if (sub) {
-    const endpoint = sub.endpoint;
-    await sub.unsubscribe().catch(() => {});
-    await fetch("/api/push/subscribe", {
-      method: "DELETE",
-      credentials: "same-origin",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ endpoint }),
-    }).catch(() => {});
-  } else {
-    await fetch("/api/push/subscribe", {
-      method: "DELETE",
-      credentials: "same-origin",
-    }).catch(() => {});
-  }
+  if (!sub) return { ok: true };
+  const endpoint = sub.endpoint;
+  const dropped = await sub.unsubscribe().catch(() => false);
+  const forgotten = await forgetEndpoint(endpoint);
+  return dropped || forgotten
+    ? { ok: true }
+    : { ok: false, error: "Couldn’t turn notifications off. Try again." };
 }

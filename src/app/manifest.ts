@@ -6,7 +6,9 @@ export default function manifest(): MetadataRoute.Manifest {
     short_name: "Rowgon",
     description:
       "Team tasks with claim, review, nested folders, and urgency sorting.",
+    id: "/app",
     start_url: "/app",
+    scope: "/",
     display: "standalone",
     background_color: "#FDFBF5",
     theme_color: "#0A3D45",

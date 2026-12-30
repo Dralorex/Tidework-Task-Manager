@@ -28,7 +28,10 @@ export function WebPushPrompt() {
 
     void registerPushServiceWorker().then(() => {
       void resubscribeIfPushKeyChanged().then((result) => {
-        if (!result.ok) setError(result.error);
+        if (result.ok) return;
+        // Without the panel a device that stopped receiving would say nothing.
+        setError(result.error);
+        setOpen(true);
       });
     });
 
