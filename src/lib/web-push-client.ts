@@ -2,6 +2,11 @@
 
 const PROMPT_KEY = "rowgon_web_push_prompt_v1";
 const VAPID_KEY = "rowgon_web_push_vapid_v1";
+/** The account this browser subscribed for, and the address it got. */
+const OWNER_KEY = "rowgon_web_push_owner_v1";
+const ENDPOINT_KEY = "rowgon_web_push_endpoint_v1";
+/** Set by "Turn off", so nothing turns it back on by itself. */
+const OFF_KEY = "rowgon_web_push_off_v1";
 
 export type PushPromptPref =
   | { status: "never" }
@@ -136,18 +141,18 @@ async function serverPushKey(): Promise<string | null> {
   return data.configured && data.publicKey ? data.publicKey : null;
 }
 
-function rememberedKey(): string {
+function read(key: string): string {
   try {
-    return localStorage.getItem(VAPID_KEY) ?? "";
+    return localStorage.getItem(key) ?? "";
   } catch {
     return "";
   }
 }
 
-function rememberKey(key: string | null) {
+function write(key: string, value: string | null) {
   try {
-    if (key) localStorage.setItem(VAPID_KEY, key);
-    else localStorage.removeItem(VAPID_KEY);
+    if (value) localStorage.setItem(key, value);
+    else localStorage.removeItem(key);
   } catch {
     /* private mode */
   }
@@ -156,16 +161,23 @@ function rememberKey(key: string | null) {
 /** Was this subscription created with the server's current public key? */
 function madeWithKey(sub: PushSubscription, publicKey: string): boolean {
   const bound = sub.options?.applicationServerKey;
-  if (!bound) return rememberedKey() === publicKey;
+  if (!bound) return read(VAPID_KEY) === publicKey;
   const have = new Uint8Array(bound);
   const want = urlBase64ToUint8Array(publicKey) as Uint8Array;
   return have.length === want.length && have.every((byte, i) => byte === want[i]);
 }
 
+export type PushResult =
+  | { ok: true; transferred?: boolean }
+  | { ok: false; error: string; ownedByOther?: boolean };
+
+export const OTHER_ACCOUNT_HELP =
+  "This device is subscribed to another account. Turn notifications on here to move them to this account.";
+
 async function saveSubscription(
   sub: PushSubscription,
-  extra: { sync?: boolean; oldEndpoint?: string },
-): Promise<{ ok: true } | { ok: false; error: string }> {
+  extra: { sync?: boolean; owner?: string; oldEndpoint?: string },
+): Promise<PushResult> {
   let detail = "";
   try {
     const res = await fetch("/api/push/subscribe", {
@@ -174,8 +186,21 @@ async function saveSubscription(
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ ...sub.toJSON(), ...extra }),
     });
-    if (res.ok) return { ok: true };
-    detail = ((await res.json()) as { error?: string }).error ?? "";
+    const data = (await res.json()) as {
+      userId?: string;
+      transferred?: boolean;
+      ownedByOther?: boolean;
+      error?: string;
+    };
+    if (res.ok) {
+      write(ENDPOINT_KEY, sub.endpoint);
+      write(OWNER_KEY, data.userId ?? null);
+      return { ok: true, transferred: data.transferred };
+    }
+    if (data.ownedByOther) {
+      return { ok: false, ownedByOther: true, error: OTHER_ACCOUNT_HELP };
+    }
+    detail = data.error ?? "";
   } catch {
     /* offline or not JSON */
   }
@@ -185,9 +210,10 @@ async function saveSubscription(
   };
 }
 
+/** Turning notifications on by hand: the one way a device changes account. */
 export async function subscribeWebPush(
   options: { fresh?: boolean } = {},
-): Promise<{ ok: true } | { ok: false; error: string }> {
+): Promise<PushResult> {
   const support = pushSupport();
   if (support.state !== "ready") return { ok: false, error: support.help };
 
@@ -203,7 +229,16 @@ export async function subscribeWebPush(
           : "Notification permission was not granted. Tap Enable again and choose Allow.",
     };
   }
+  write(OFF_KEY, null);
+  return attach({ fresh: options.fresh });
+}
 
+/** Subscribe with the current key and save it. `owner` marks a background restore. */
+async function attach(options: {
+  fresh?: boolean;
+  owner?: string;
+  oldEndpoint?: string;
+}): Promise<PushResult> {
   try {
     const publicKey = await serverPushKey();
     if (!publicKey) {
@@ -214,7 +249,7 @@ export async function subscribeWebPush(
     await navigator.serviceWorker.ready;
 
     let sub = await reg.pushManager.getSubscription();
-    let oldEndpoint: string | undefined;
+    let oldEndpoint = options.oldEndpoint;
     if (sub && (options.fresh || !madeWithKey(sub, publicKey))) {
       oldEndpoint = sub.endpoint;
       await sub.unsubscribe().catch(() => {});
@@ -225,11 +260,14 @@ export async function subscribeWebPush(
       applicationServerKey: urlBase64ToUint8Array(publicKey),
     });
 
-    const saved = await saveSubscription(sub, { oldEndpoint });
+    const saved = await saveSubscription(sub, {
+      oldEndpoint,
+      ...(options.owner && { sync: true, owner: options.owner }),
+    });
     if (!saved.ok) return saved;
     writePushPromptPref(null);
-    rememberKey(publicKey);
-    return { ok: true };
+    write(VAPID_KEY, publicKey);
+    return saved;
   } catch (err) {
     console.error("[web-push] subscribe failed", err);
     return {
@@ -241,11 +279,25 @@ export async function subscribeWebPush(
   }
 }
 
-let refreshing: Promise<{ ok: true } | { ok: false; error: string }> | null = null;
+/** Who is signed in, and whose row is this address? Null when signed out. */
+async function lookUpOwner(endpoint: string | undefined) {
+  const res = await fetch("/api/push/status", {
+    method: "POST",
+    credentials: "same-origin",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ endpoint }),
+  });
+  if (res.status === 401) return null;
+  if (!res.ok) throw new Error(`Push status check failed (${res.status}).`);
+  return (await res.json()) as { userId?: string; state?: "mine" | "other" | "none" };
+}
+
+let refreshing: Promise<PushResult> | null = null;
 
 /**
  * Keep this device's saved subscription working: subscribe again after a key
- * change or expiry, and restore the server's copy if it went missing.
+ * change or expiry, and restore the server's copy if it went missing. It only
+ * ever does that for the account that turned notifications on.
  */
 export function resubscribeIfPushKeyChanged() {
   refreshing ??= refreshSubscription().finally(() => {
@@ -254,25 +306,37 @@ export function resubscribeIfPushKeyChanged() {
   return refreshing;
 }
 
-async function refreshSubscription(): Promise<
-  { ok: true } | { ok: false; error: string }
-> {
+async function refreshSubscription(): Promise<PushResult> {
   if (!("serviceWorker" in navigator) || !("PushManager" in window)) {
     return { ok: true };
   }
   if (typeof Notification === "undefined" || Notification.permission !== "granted") {
     return { ok: true };
   }
+  if (read(OFF_KEY)) return { ok: true };
   try {
-    const reg = await navigator.serviceWorker.getRegistration("/");
-    const sub = await reg?.pushManager.getSubscription();
+    const sub = await currentSubscription();
     // Nothing remembered means this person never turned it on, or turned it off.
-    if (!sub) return rememberedKey() ? subscribeWebPush() : { ok: true };
+    if (!sub && !read(VAPID_KEY)) return { ok: true };
+    const who = await lookUpOwner(sub?.endpoint);
+    if (!who) return { ok: true };
+    const owner = read(OWNER_KEY);
+    const rememberedHere = owner !== "" && who.userId === owner;
+    if (!sub) {
+      return rememberedHere
+        ? attach({ owner, oldEndpoint: read(ENDPOINT_KEY) || undefined })
+        : { ok: true };
+    }
     const publicKey = await serverPushKey();
     if (!publicKey) return { ok: true };
+    if (who.state === "other") {
+      return { ok: false, ownedByOther: true, error: OTHER_ACCOUNT_HELP };
+    }
+    const ours = who.state === "mine" || rememberedHere;
     if (madeWithKey(sub, publicKey)) {
-      rememberKey(publicKey);
-      return saveSubscription(sub, { sync: true });
+      if (!ours) return { ok: true };
+      write(VAPID_KEY, publicKey);
+      return saveSubscription(sub, { sync: true, owner: who.userId });
     }
     const oldEndpoint = sub.endpoint;
     if (!(await sub.unsubscribe())) {
@@ -281,8 +345,7 @@ async function refreshSubscription(): Promise<
         error: "Couldn’t drop the old push subscription after the key change.",
       };
     }
-    if (oldEndpoint) await forgetEndpoint(oldEndpoint);
-    return subscribeWebPush();
+    return ours ? attach({ owner: who.userId, oldEndpoint }) : { ok: true };
   } catch (err) {
     const message =
       err instanceof Error ? err.message : "Couldn’t refresh this device’s push subscription.";
@@ -290,15 +353,57 @@ async function refreshSubscription(): Promise<
   }
 }
 
+async function currentSubscription() {
+  if (!("serviceWorker" in navigator)) return null;
+  const reg = await navigator.serviceWorker.getRegistration("/");
+  return (await reg?.pushManager.getSubscription()) ?? null;
+}
+
 /** This browser's push address, if it has one. */
 export async function currentPushEndpoint(): Promise<string | undefined> {
-  if (!("serviceWorker" in navigator)) return undefined;
   try {
-    const reg = await navigator.serviceWorker.getRegistration("/");
-    return (await reg?.pushManager.getSubscription())?.endpoint;
+    return (await currentSubscription())?.endpoint;
   } catch {
     return undefined;
   }
+}
+
+/** What Settings shows for this device when push is possible here. */
+export async function devicePushState(): Promise<"on" | "off" | "other"> {
+  try {
+    const sub = await currentSubscription();
+    if (!sub || Notification.permission !== "granted" || read(OFF_KEY)) return "off";
+    const who = await lookUpOwner(sub.endpoint).catch(() => undefined);
+    return who?.state === "other" ? "other" : "on";
+  } catch {
+    return "off";
+  }
+}
+
+/** The address last saved from this browser, even if the browser has lost it. */
+export function savedPushEndpoint() {
+  return read(ENDPOINT_KEY);
+}
+
+export function savedPushOwner() {
+  return read(OWNER_KEY);
+}
+
+/** Drop the browser subscription and everything remembered about it. */
+export async function dropBrowserPush() {
+  const sub = await currentSubscription().catch(() => null);
+  const dropped = sub ? await sub.unsubscribe().catch(() => false) : true;
+  write(VAPID_KEY, null);
+  write(OWNER_KEY, null);
+  write(ENDPOINT_KEY, null);
+  // A subscription that would not go must not be saved again.
+  if (!dropped) write(OFF_KEY, "1");
+  return dropped;
+}
+
+/** Stop restoring for this account; the browser subscription stays. */
+export function forgetPushOwner() {
+  write(OWNER_KEY, null);
 }
 
 async function forgetEndpoint(endpoint: string) {
@@ -311,18 +416,23 @@ async function forgetEndpoint(endpoint: string) {
   return Boolean(res?.ok);
 }
 
-export async function unsubscribeWebPush(): Promise<
-  { ok: true } | { ok: false; error: string }
-> {
-  rememberKey(null);
-  if (!("serviceWorker" in navigator)) return { ok: true };
-  const reg = await navigator.serviceWorker.getRegistration("/");
-  const sub = await reg?.pushManager.getSubscription();
-  if (!sub) return { ok: true };
-  const endpoint = sub.endpoint;
-  const dropped = await sub.unsubscribe().catch(() => false);
-  const forgotten = await forgetEndpoint(endpoint);
-  return dropped || forgotten
-    ? { ok: true }
-    : { ok: false, error: "Couldn’t turn notifications off. Try again." };
+/** Turn off on this device, for good: it stays off until Enable is tapped. */
+export async function unsubscribeWebPush(): Promise<PushResult> {
+  write(OFF_KEY, "1");
+  const sub = await currentSubscription().catch(() => null);
+  const endpoint = sub?.endpoint ?? read(ENDPOINT_KEY);
+  const dropped = sub ? await sub.unsubscribe().catch(() => false) : true;
+  const forgotten = endpoint ? await forgetEndpoint(endpoint) : true;
+  write(VAPID_KEY, null);
+  write(OWNER_KEY, null);
+  if (forgotten) write(ENDPOINT_KEY, null);
+  if (dropped && forgotten) return { ok: true };
+  return {
+    ok: false,
+    error: forgotten
+      ? "This browser wouldn’t drop its push subscription. The server no longer sends to it, and this device stays off."
+      : dropped
+        ? "Turned off in this browser, but the server copy couldn’t be removed. Try again when you’re online."
+        : "Couldn’t turn notifications off. Try again.",
+  };
 }

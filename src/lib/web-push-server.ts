@@ -2,6 +2,7 @@ import "server-only";
 import { createECDH } from "crypto";
 import webpush from "web-push";
 import { prisma } from "@/lib/db";
+import { isPushServiceUrl } from "@/lib/push-subscription-rules";
 
 export type WebPushPayload = {
   title: string;
@@ -250,6 +251,12 @@ async function deliver(
   const devices = await Promise.all(
     subs.map(async (sub): Promise<WebPushDeviceResult> => {
       const device = { id: sub.id, endpoint: sub.endpoint, userAgent: sub.userAgent };
+      // Rows saved before addresses were checked are not sent to blindly.
+      if (!isPushServiceUrl(sub.endpoint)) {
+        lastError = "Unsupported push address.";
+        console.error("[web-push] unsupported push address", sub.id);
+        return { ...device, outcome: "error" };
+      }
       try {
         await webpush.sendNotification(
           {

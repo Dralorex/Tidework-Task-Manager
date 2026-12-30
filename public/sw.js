@@ -103,6 +103,18 @@ function keyBytes(base64) {
 self.addEventListener("pushsubscriptionchange", (event) => {
   event.waitUntil(
     (async () => {
+      // Replace it only for the account that owns the old one. Signed out, or
+      // signed in as someone else, nothing is created: opening the app as the
+      // owner restores it.
+      const oldEndpoint = event.oldSubscription?.endpoint;
+      if (!oldEndpoint) return;
+      const check = await fetch("/api/push/status", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ endpoint: oldEndpoint }),
+      });
+      if (!check.ok || (await check.json()).state !== "mine") return;
       const res = await fetch("/api/push/vapid-public", { credentials: "same-origin" });
       const { publicKey } = await res.json();
       if (!publicKey) throw new Error("Push is not set up on the server.");
@@ -119,7 +131,7 @@ self.addEventListener("pushsubscriptionchange", (event) => {
         body: JSON.stringify({
           ...subscription.toJSON(),
           sync: true,
-          oldEndpoint: event.oldSubscription?.endpoint,
+          oldEndpoint,
         }),
       });
       // Reopening the app retries through the normal refresh.

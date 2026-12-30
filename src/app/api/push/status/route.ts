@@ -36,3 +36,25 @@ export async function GET() {
     subscriptionCount,
   });
 }
+
+/** Whose is this browser's push address? Says only mine, another's, or nobody's. */
+export async function POST(request: Request) {
+  const user = await getCurrentUser();
+  if (!user) {
+    return NextResponse.json({ ok: false, error: "Unauthorized." }, { status: 401 });
+  }
+  let endpoint = "";
+  try {
+    endpoint = String(((await request.json()) as { endpoint?: string }).endpoint ?? "").trim();
+  } catch {
+    /* no address: nobody's */
+  }
+  const row = endpoint
+    ? await prisma.webPushSubscription.findUnique({
+        where: { endpoint },
+        select: { userId: true },
+      })
+    : null;
+  const state = !row ? "none" : row.userId === user.id ? "mine" : "other";
+  return NextResponse.json({ userId: user.id, state });
+}

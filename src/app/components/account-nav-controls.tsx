@@ -13,6 +13,7 @@ import {
   QUICK_SETTING_LINKS,
   type QuickSettings,
 } from "@/lib/quick-settings";
+import { releaseDevicePush } from "@/lib/release-device-push";
 
 export type NavAccount = {
   userId: string;
@@ -216,6 +217,8 @@ export function AppHamburgerMenu({
         className={menuItemClass(true)}
         onClick={() => {
           startTransition(async () => {
+            const current = accounts.find((account) => account.active);
+            if (current) await releaseDevicePush(current.userId);
             await signOutCurrentAction();
           });
         }}

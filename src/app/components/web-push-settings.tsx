@@ -8,7 +8,10 @@ import {
 } from "@/app/actions/notifications";
 import {
   currentPushEndpoint,
+  devicePushState,
+  OTHER_ACCOUNT_HELP,
   pushSupport,
+  savedPushEndpoint,
   resubscribeIfPushKeyChanged,
   subscribeWebPush,
   unsubscribeWebPush,
@@ -16,13 +19,21 @@ import {
 } from "@/lib/web-push-client";
 import type { TestWebPushDevice } from "@/app/actions/notifications";
 
-type Status = "loading" | "unsupported" | "not-installed" | "off" | "on" | "denied";
+type Status =
+  | "loading"
+  | "unsupported"
+  | "not-installed"
+  | "off"
+  | "on"
+  | "other"
+  | "denied";
 
 function deviceLine(device: TestWebPushDevice, help: string) {
   const name = device.current ? `This device (${device.label})` : device.label;
   const text = {
     sent: "sent — accepted by the push service",
     "no-subscription": `no subscription. ${help || "Tap Enable notifications here."}`,
+    "other-account": `not sent. ${OTHER_ACCOUNT_HELP}`,
     gone: `endpoint gone (${device.status}) and removed. Turn notifications on again on that device.`,
     error: `error ${device.status ?? "(no answer from the push service)"}`,
   }[device.outcome];
@@ -104,13 +115,7 @@ export function WebPushSettings({
         setStatus(support.state);
         return;
       }
-      try {
-        const reg = await navigator.serviceWorker.getRegistration("/");
-        const sub = await reg?.pushManager.getSubscription();
-        setStatus(sub && Notification.permission === "granted" ? "on" : "off");
-      } catch {
-        setStatus("off");
-      }
+      setStatus(await devicePushState());
     })();
   }, []);
 
@@ -133,7 +138,9 @@ export function WebPushSettings({
     }
     setStatus("on");
     setMessage(
-      "Phone notifications are on for this device. Use “Send test” to confirm.",
+      result.transferred
+        ? "Alerts on this device now go to this account. The other account no longer gets them here."
+        : "Phone notifications are on for this device. Use “Send test” to confirm.",
     );
   }
 
@@ -147,6 +154,7 @@ export function WebPushSettings({
     setBusy(false);
     if (!result.ok) {
       setError(result.error);
+      setStatus(await devicePushState());
       return;
     }
     setStatus("off");
@@ -169,7 +177,7 @@ export function WebPushSettings({
           : null;
     try {
       const endpoint = local ? undefined : await currentPushEndpoint();
-      if (endpoint) setStatus("on");
+      if (!local) setStatus(await devicePushState());
       const result = await sendTestWebPushAction(endpoint);
       const devices = result.devices ?? [];
       const thisDeviceHelp = synced.ok ? "" : synced.error;
@@ -184,8 +192,15 @@ export function WebPushSettings({
         await unsubscribeWebPush();
         setStatus("off");
       }
+      const elsewhere = devices.some(
+        (device) => device.current && device.outcome === "other-account",
+      );
       if (!result.ok) setError(result.error);
-      else {
+      else if (elsewhere) {
+        setError(
+          `This device did not get the test: it is subscribed to another account. Sent to ${result.sent} of ${result.attempted} of your other device(s).`,
+        );
+      } else {
         setMessage(
           `Test sent to ${result.sent} of ${result.attempted} device(s). If one shows nothing within a minute, check that phone’s own notification and focus settings.`,
         );
@@ -268,6 +283,20 @@ export function WebPushSettings({
           </p>
         ) : null}
 
+        {status === "other" ? (
+          <div className="space-y-2">
+            <p>{OTHER_ACCOUNT_HELP}</p>
+            <button
+              type="button"
+              disabled={busy || pairBroken}
+              onClick={() => void enable()}
+              className="tide-btn-primary disabled:opacity-60"
+            >
+              {busy ? "Enabling…" : "Enable notifications"}
+            </button>
+          </div>
+        ) : null}
+
         {status === "denied" ? (
           <p>Notifications are blocked. {help}</p>
         ) : null}
@@ -338,6 +367,16 @@ export function WebPushSettings({
                   </button>
                 </>
               )}
+              {status === "off" && savedPushEndpoint() ? (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void disable()}
+                  className="tide-btn-secondary disabled:opacity-60"
+                >
+                  Turn off on this device
+                </button>
+              ) : null}
               <button
                 type="button"
                 onClick={resetPrompt}

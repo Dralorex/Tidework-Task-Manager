@@ -151,6 +151,7 @@ export async function confirmAccountDeletionAction(
       where: { subjectId: user.id },
     });
     await tx.membership.deleteMany({ where: { userId: user.id } });
+    await tx.webPushSubscription.deleteMany({ where: { userId: user.id } });
     const theirs = {
       OR: [
         { invitedById: user.id },

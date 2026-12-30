@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createECDH } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { after, before, beforeEach, describe, it, mock } from "node:test";
 import { runInNewContext } from "node:vm";
@@ -6,16 +7,15 @@ import webpush from "web-push";
 import { canSeedTestDatabase, randomSessionToken } from "../../e2e/fixtures/guard";
 import { installDom } from "./test-support/dom";
 
-let sessionToken = "";
+const jar = new Map<string, string>();
 
 mock.module("server-only", { namedExports: {} });
 mock.module("next/headers", {
   namedExports: {
     cookies: async () => ({
-      get: (name: string) =>
-        name === "rowgon_session" && sessionToken ? { value: sessionToken } : undefined,
-      set: () => {},
-      delete: () => {},
+      get: (name: string) => (jar.has(name) ? { value: jar.get(name)! } : undefined),
+      set: (name: string, value: string) => void jar.set(name, value),
+      delete: (name: string) => void jar.delete(name),
     }),
     headers: async () => new Headers(),
   },
@@ -28,7 +28,21 @@ mock.module("next/cache", {
   },
 });
 
+const redirects: string[] = [];
+mock.module("next/navigation", {
+  namedExports: {
+    redirect: (to: string) => void redirects.push(to),
+    useRouter: () => ({ refresh: () => {}, push: () => {}, replace: () => {} }),
+    usePathname: () => "/app",
+    useSearchParams: () => new URLSearchParams(),
+  },
+});
+
 const dom = installDom();
+/** Real-looking browser keys: a P-256 point and a 16-byte secret. */
+const P256DH = createECDH("prime256v1").generateKeys("base64url");
+const AUTH = Buffer.alloc(16, 7).toString("base64url");
+const PUSH = "https://fcm.googleapis.com/fcm/send";
 const skipDb = canSeedTestDatabase() ? false : "Needs a local or test-named database.";
 const stamp = `push_send_${Date.now()}`;
 
@@ -66,6 +80,8 @@ type Phone = {
   subscription: FakeSubscription | null;
   made: number;
   log: string[];
+  /** The browser refuses to drop its subscription. */
+  stuck: boolean;
 };
 type FakeSubscription = {
   endpoint: string;
@@ -74,15 +90,16 @@ type FakeSubscription = {
   unsubscribe: () => Promise<boolean>;
 };
 
-const phone: Phone = { subscription: null, made: 0, log: [] };
+const phone: Phone = { subscription: null, made: 0, log: [], stuck: false };
 
 function subscriptionWith(key: Uint8Array): FakeSubscription {
-  const endpoint = `https://push.test/${stamp}/${phone.made++}`;
+  const endpoint = `${PUSH}/${stamp}/${phone.made++}`;
   const sub: FakeSubscription = {
     endpoint,
     options: { applicationServerKey: key.slice().buffer as ArrayBuffer },
-    toJSON: () => ({ endpoint, keys: { p256dh: "p256", auth: "auth" } }),
+    toJSON: () => ({ endpoint, keys: { p256dh: P256DH, auth: AUTH } }),
     unsubscribe: async () => {
+      if (phone.stuck) return false;
       if (phone.subscription === sub) phone.subscription = null;
       return true;
     },
@@ -160,7 +177,9 @@ describe("phone push delivery", { skip: skipDb, concurrency: false }, async () =
     headers.set("user-agent", dom.window.navigator.userAgent);
     const request = new Request(`http://localhost${path}`, { ...init, headers });
     if (path === "/api/push/vapid-public") return keyRoute.GET();
-    if (path === "/api/push/status") return statusRoute.GET();
+    if (path === "/api/push/status") {
+      return init?.method === "POST" ? statusRoute.POST(request) : statusRoute.GET();
+    }
     if (path === "/api/push/subscribe") {
       return init?.method === "DELETE" ? route.DELETE(request) : route.POST(request);
     }
@@ -168,7 +187,7 @@ describe("phone push delivery", { skip: skipDb, concurrency: false }, async () =
   };
 
   const signIn = (who: keyof typeof people) => {
-    sessionToken = people[who].token;
+    jar.set("rowgon_session", people[who].token);
   };
   const rows = (who: keyof typeof people = "me") =>
     prisma.webPushSubscription.findMany({
@@ -179,9 +198,9 @@ describe("phone push delivery", { skip: skipDb, concurrency: false }, async () =
     prisma.webPushSubscription.create({
       data: {
         userId: people[who].id,
-        endpoint: `https://push.test/${stamp}/${name}`,
-        p256dh: "p256",
-        auth: "auth",
+        endpoint: `${PUSH}/${stamp}/${name}`,
+        p256dh: P256DH,
+        auth: AUTH,
         userAgent,
       },
     });
@@ -213,6 +232,18 @@ describe("phone push delivery", { skip: skipDb, concurrency: false }, async () =
     answers.clear();
     phone.subscription = null;
     phone.log = [];
+    phone.stuck = false;
+    jar.clear();
+    // Signing out deletes the session, so each test gets live ones.
+    for (const { id, token } of Object.values(people)) {
+      await prisma.session.upsert({
+        where: { token },
+        create: { token, userId: id, expiresAt: new Date(Date.now() + 60 * 60 * 1000) },
+        update: {},
+      });
+    }
+    signIn("me");
+    redirects.length = 0;
     dom.window.localStorage.clear();
     setBrowser({});
   });
@@ -225,11 +256,11 @@ describe("phone push delivery", { skip: skipDb, concurrency: false }, async () =
 
   it("asks for permission before any network wait, then stores a row", async () => {
     setBrowser({ permission: "default" });
-    assert.deepEqual(await client.subscribeWebPush(), { ok: true });
+    assert.deepEqual(await client.subscribeWebPush(), { ok: true, transferred: false });
     assert.equal(phone.log[0], "ask");
     const [row] = await rows();
     assert.equal(row.endpoint, phone.subscription!.endpoint);
-    assert.equal(row.p256dh, "p256");
+    assert.equal(row.p256dh, P256DH);
   });
 
   it("delivers to every saved device and reports each one", async () => {
@@ -296,7 +327,7 @@ describe("phone push delivery", { skip: skipDb, concurrency: false }, async () =
     assert.equal(none.ok, false);
     assert.match(none.ok ? "" : none.error, /No push subscription saved/);
     await addDevice("elsewhere", iphone);
-    const result = await actions.sendTestWebPushAction("https://push.test/unknown");
+    const result = await actions.sendTestWebPushAction(`${PUSH}/unknown`);
     assert.equal(result.devices![0].outcome, "no-subscription");
     assert.equal(result.devices![0].current, true);
   });
@@ -357,7 +388,10 @@ describe("phone push delivery", { skip: skipDb, concurrency: false }, async () =
     });
     const before = phone.subscription.endpoint;
 
-    assert.deepEqual(await client.resubscribeIfPushKeyChanged(), { ok: true });
+    assert.deepEqual(await client.resubscribeIfPushKeyChanged(), {
+      ok: true,
+      transferred: false,
+    });
     assert.notEqual(phone.subscription!.endpoint, before);
     assert.deepEqual(
       Buffer.from(phone.subscription!.options.applicationServerKey).toString("base64url"),
@@ -388,8 +422,308 @@ describe("phone push delivery", { skip: skipDb, concurrency: false }, async () =
     assert.deepEqual(await client.unsubscribeWebPush(), { ok: true });
     await client.resubscribeIfPushKeyChanged();
     assert.equal(phone.subscription, null);
-    // The row from before the expiry stays until the service answers 410.
+    // The expired address is replaced, then turning off removes the new one.
+    assert.equal((await rows()).length, 0);
+  });
+
+  /** Both accounts saved on this device, the way signing in leaves them. */
+  async function rosterBoth() {
+    const { upsertRosterAccount } = await import("./account-roster");
+    for (const who of ["other", "me"] as const) {
+      await upsertRosterAccount({
+        userId: people[who].id,
+        username: `${stamp}_${who}`,
+        label: who,
+        token: people[who].token,
+        expiresAt: new Date(Date.now() + 60 * 60 * 1000),
+      });
+    }
+  }
+
+  /** Renders a component and clicks its buttons as a person would. */
+  async function screen(element: unknown) {
+    const { act } = await import("react");
+    const { createRoot } = await import("react-dom/client");
+    const host = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(host);
+    const wait = () => new Promise((resolve) => setTimeout(resolve, 30));
+    const until = async (done: () => unknown) => {
+      for (let i = 0; i < 200 && !done(); i++) await act(wait);
+    };
+    await act(async () => root.render(element as never));
+    return {
+      text: () => host.textContent ?? "",
+      until,
+      async click(match: (button: HTMLButtonElement) => boolean) {
+        const find = () => [...document.querySelectorAll("button")].find(match);
+        await until(find);
+        await act(async () => find()!.click());
+      },
+      async close() {
+        await act(async () => root.unmount());
+        host.remove();
+      },
+    };
+  }
+
+  const nav = (who: keyof typeof people) =>
+    (["me", "other"] as const).map((name) => ({
+      userId: people[name].id,
+      username: name,
+      label: name,
+      active: name === who,
+    }));
+  const named = (text: string) => (b: HTMLButtonElement) => b.textContent === text;
+
+  const alertFriend = async (from: keyof typeof people) => {
+    const to = from === "me" ? "other" : "me";
+    signIn(from);
+    const form = new globalThis.FormData();
+    form.set("username", `${stamp}_${to}`);
+    await prisma.friendship.deleteMany({
+      where: { OR: [{ requesterId: people.me.id }, { requesterId: people.other.id }] },
+    });
+    assert.equal((await social.sendFriendRequestAction(null, form)).ok, true);
+  };
+
+  it("sends nothing to this device after signing out", async () => {
+    await rosterBoth();
+    await client.subscribeWebPush();
+    const { createElement } = await import("react");
+    const { AppHamburgerMenu } = await import("../app/components/account-nav-controls");
+    const view = await screen(
+      createElement(AppHamburgerMenu, {
+        accounts: nav("me"),
+        quickSettings: {} as never,
+      }),
+    );
+    await view.click((b) => b.getAttribute("aria-label") === "Menu");
+    await view.click(named("Sign Out"));
+    await view.until(() => redirects.length);
+    await view.close();
+
+    assert.equal((await rows()).length, 0);
+    assert.equal(phone.subscription, null);
+    delivered.length = 0;
+    await alertFriend("other");
+    assert.equal(delivered.length, 0);
+    signIn("me");
+    await client.resubscribeIfPushKeyChanged();
+    assert.equal(phone.subscription, null, "opening again does not turn it back on");
+  });
+
+  it("releases the device when that account is removed from it", async () => {
+    await rosterBoth();
+    await client.subscribeWebPush();
+    signIn("other");
+    const { createElement } = await import("react");
+    const { RemoveDeviceAccountForm } = await import(
+      "../app/components/remove-device-account-form"
+    );
+    const view = await screen(
+      createElement(RemoveDeviceAccountForm, { userId: people.me.id }),
+    );
+    await view.click(named("Remove"));
+    await view.until(() => !phone.subscription);
+    await view.close();
+    assert.equal((await rows()).length, 0);
+    assert.equal(phone.subscription, null);
+  });
+
+  it("does not let one account release a device for someone not saved on it", async () => {
+    await client.subscribeWebPush();
+    signIn("other");
+    await assert.rejects(
+      actions.releasePushForAccountAction(people.me.id, phone.subscription!.endpoint),
+    );
     assert.equal((await rows()).length, 1);
+  });
+
+  it("says the device belongs to another account, until that account is told to take it", async () => {
+    await client.subscribeWebPush();
+    const endpoint = phone.subscription!.endpoint;
+    signIn("other");
+
+    const refreshed = await client.resubscribeIfPushKeyChanged();
+    assert.equal(refreshed.ok, false);
+    assert.equal("ownedByOther" in refreshed && refreshed.ownedByOther, true);
+
+    const tested = await actions.sendTestWebPushAction(endpoint);
+    assert.equal(tested.ok, false);
+    assert.match(tested.ok ? "" : tested.error, /another account/);
+    assert.equal(delivered.length, 0);
+
+    const { createElement } = await import("react");
+    const { WebPushSettings } = await import("../app/components/web-push-settings");
+    const view = await screen(createElement(WebPushSettings, {}));
+    await view.until(() => view.text().includes("another account"));
+    assert.match(view.text(), /subscribed to another account/);
+    assert.equal((await rows("other")).length, 0);
+    await view.click(named("Enable notifications"));
+    await view.until(() => view.text().includes("now go to this account"));
+    assert.match(view.text(), /The other account no longer gets them here/);
+    await view.close();
+
+    assert.equal((await rows()).length, 0);
+    assert.equal((await rows("other")).length, 1);
+  });
+
+  it("shows a test as not delivered here when only other devices got it", async () => {
+    await client.subscribeWebPush();
+    await addDevice("their-phone", iphone, "other");
+    signIn("other");
+    const text = await settings(test);
+    assert.match(text, /This device did not get the test/);
+    assert.match(text, /This device: not sent\./);
+    assert.deepEqual(delivered.map((d) => d.endpoint), [`${PUSH}/${stamp}/their-phone`]);
+  });
+
+  it("creates nothing for another account or a signed-out browser after expiry", async () => {
+    await client.subscribeWebPush();
+    const oldSubscription = phone.subscription!;
+    for (const as of ["other", null] as const) {
+      if (as) signIn(as);
+      else jar.clear();
+      phone.subscription = null;
+      phone.log = [];
+      await worker().fire("pushsubscriptionchange", { oldSubscription });
+      await client.resubscribeIfPushKeyChanged();
+      assert.equal(phone.subscription, null);
+      assert.ok(!phone.log.includes("subscribe"));
+    }
+    assert.equal((await rows("other")).length, 0);
+    assert.equal((await rows()).length, 1);
+  });
+
+  it("refuses a background save that would move or invent a subscription", async () => {
+    await client.subscribeWebPush();
+    const save = async (body: object) => {
+      const response = await route.POST(
+        new Request("http://localhost/api/push/subscribe", {
+          method: "POST",
+          body: JSON.stringify({ keys: { p256dh: P256DH, auth: AUTH }, ...body }),
+        }),
+      );
+      return response.status;
+    };
+    const mine = phone.subscription!.endpoint;
+    signIn("other");
+    assert.equal(await save({ endpoint: mine, sync: true, owner: people.other.id }), 409);
+    assert.equal(
+      await save({
+        endpoint: `${PUSH}/${stamp}/next`,
+        oldEndpoint: mine,
+        sync: true,
+        owner: people.other.id,
+      }),
+      409,
+    );
+    assert.equal(await save({ endpoint: `${PUSH}/${stamp}/new`, sync: true, owner: people.me.id }), 409);
+    assert.equal((await rows("other")).length, 0);
+    assert.deepEqual((await rows()).map((r) => r.endpoint), [mine]);
+  });
+
+  it("stays off when the browser will not drop its subscription", async () => {
+    await client.subscribeWebPush();
+    phone.stuck = true;
+    const result = await client.unsubscribeWebPush();
+    assert.equal(result.ok, false);
+    assert.match(result.ok ? "" : result.error, /stays off/);
+    assert.equal((await rows()).length, 0);
+    await client.resubscribeIfPushKeyChanged();
+    assert.equal((await rows()).length, 0);
+    assert.equal(await client.devicePushState(), "off");
+
+    phone.stuck = false;
+    assert.equal((await client.subscribeWebPush()).ok, true);
+    assert.equal((await rows()).length, 1);
+  });
+
+  it("removes this device's row when the browser has already lost the subscription", async () => {
+    await client.subscribeWebPush();
+    phone.subscription = null;
+    assert.deepEqual(await client.unsubscribeWebPush(), { ok: true });
+    assert.equal((await rows()).length, 0);
+  });
+
+  it("refuses addresses and keys that no push service would give", async () => {
+    const save = async (endpoint: string, p256dh = P256DH, auth = AUTH) => {
+      const response = await route.POST(
+        new Request("http://localhost/api/push/subscribe", {
+          method: "POST",
+          body: JSON.stringify({ endpoint, keys: { p256dh, auth } }),
+        }),
+      );
+      return response.status;
+    };
+    for (const endpoint of [
+      "http://fcm.googleapis.com/fcm/send/a",
+      "https://10.0.0.5/push",
+      "https://127.0.0.1/push",
+      "https://[::1]/push",
+      "https://169.254.169.254/latest",
+      "https://localhost/push",
+      "https://fcm.googleapis.com.attacker.example/a",
+      "https://attacker.example/a",
+      "https://user@fcm.googleapis.com/a",
+      "https://fcm.googleapis.com:8443/a",
+      "not a url",
+    ]) {
+      assert.equal(await save(endpoint), 400, endpoint);
+    }
+    const good = `${PUSH}/${stamp}/keys`;
+    for (const [p256dh, auth] of [
+      ["p256", AUTH],
+      [P256DH.slice(0, -4), AUTH],
+      [Buffer.alloc(65, 1).toString("base64url"), AUTH],
+      [P256DH, "auth"],
+      [P256DH, Buffer.alloc(32).toString("base64url")],
+      [`${P256DH.slice(0, -1)}!`, AUTH],
+    ]) {
+      assert.equal(await save(good, p256dh, auth), 400, `${p256dh} ${auth}`);
+    }
+    assert.equal((await rows()).length, 0);
+
+    for (const endpoint of [
+      `https://fcm.googleapis.com/wp/${stamp}`,
+      `https://updates.push.services.mozilla.com/wpush/v2/${stamp}`,
+      `https://web.push.apple.com/${stamp}`,
+      `https://wns2-par02p.notify.windows.com/w/?token=${stamp}`,
+    ]) {
+      assert.equal(await save(endpoint), 200, endpoint);
+    }
+  });
+
+  it("caps devices per account, but still lets a saved one refresh", async () => {
+    for (let i = 0; i < 19; i++) await addDevice(`cap${i}`, iphone);
+    assert.equal((await client.subscribeWebPush()).ok, true);
+    const held = phone.subscription;
+    const again = await client.subscribeWebPush();
+    assert.equal(again.ok, true, "an existing device is not a new one");
+
+    phone.subscription = null;
+    const over = await client.subscribeWebPush();
+    assert.equal(over.ok, false);
+    assert.match(over.ok ? "" : over.error, /already has 20 devices/);
+    assert.equal((await rows()).length, 20);
+    // Replacing one of the twenty is still allowed.
+    dom.window.localStorage.clear();
+    phone.subscription = held;
+    assert.equal((await client.subscribeWebPush({ fresh: true })).ok, true);
+    assert.equal((await rows()).length, 20);
+  });
+
+  it("does not send to an unsupported address saved earlier", async () => {
+    await prisma.webPushSubscription.create({
+      data: { userId: people.me.id, endpoint: `https://10.0.0.5/${stamp}`, p256dh: P256DH, auth: AUTH },
+    });
+    const log = mock.method(console, "error", () => {});
+    try {
+      await actions.sendTestWebPushAction();
+    } finally {
+      log.mock.restore();
+    }
+    assert.equal(delivered.length, 0);
   });
 
   it("refuses to remove every device at once", async () => {

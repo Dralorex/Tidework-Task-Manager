@@ -5,6 +5,7 @@ import { requireUser } from "@/lib/auth";
 import { pushAlertInboxForUsers } from "@/lib/ably-server";
 import { prisma } from "@/lib/db";
 import { pushDeviceLabel } from "@/lib/push-device";
+import { findRosterAccount } from "@/lib/account-roster";
 import { canManageWebPushKeys } from "@/lib/web-push-admin";
 import {
   getWebPushVapidStatus,
@@ -57,7 +58,7 @@ export async function markNotificationReadAction(
 export type TestWebPushDevice = {
   label: string;
   current: boolean;
-  outcome: "sent" | "no-subscription" | "gone" | "error";
+  outcome: "sent" | "no-subscription" | "other-account" | "gone" | "error";
   status?: number;
 };
 
@@ -109,15 +110,31 @@ export async function sendTestWebPushAction(
     };
   }
 
+  const here = currentEndpoint
+    ? await prisma.webPushSubscription.findUnique({
+        where: { endpoint: currentEndpoint },
+        select: { userId: true },
+      })
+    : null;
+  // Never counted as this person's device, and never sent to.
+  const elsewhere = Boolean(here && here.userId !== user.id);
+  const thisDevice: TestWebPushDevice = {
+    label: "This device",
+    current: true,
+    outcome: elsewhere ? "other-account" : "no-subscription",
+  };
+
   const count = await prisma.webPushSubscription.count({
     where: { userId: user.id },
   });
   if (count === 0) {
     return {
       ok: false,
-      error:
-        "No push subscription saved on the server for your account. Tap Enable / Re-save on this device, then try again.",
+      error: elsewhere
+        ? "This device is subscribed to another account, so the test was not sent to it."
+        : "No push subscription saved on the server for your account. Tap Enable / Re-save on this device, then try again.",
       subscriptionCount: 0,
+      devices: currentEndpoint ? [thisDevice] : undefined,
     };
   }
 
@@ -136,7 +153,7 @@ export async function sendTestWebPushAction(
     status: device.status,
   }));
   if (!devices.some((device) => device.current)) {
-    devices.unshift({ label: "This device", current: true, outcome: "no-subscription" });
+    devices.unshift(thisDevice);
   }
 
   if (result.sent === 0) {
@@ -202,4 +219,23 @@ export async function rotateWebPushVapidAction(): Promise<
   revalidatePath("/app/settings");
   revalidatePath("/app/settings/phone");
   return { ok: true, publicKey: result.publicKey };
+}
+
+/**
+ * Before sign-out or removal: stop one account's alerts to this device. Only an
+ * account saved on this device can be released. `kept` means another account
+ * still uses the address, so the browser must not drop it.
+ */
+export async function releasePushForAccountAction(
+  userId: string,
+  endpoint: string,
+): Promise<{ kept: boolean }> {
+  const user = await requireUser();
+  if (userId !== user.id && !(await findRosterAccount(userId))) {
+    throw new Error("That account isn’t saved on this device.");
+  }
+  await prisma.webPushSubscription.deleteMany({ where: { userId, endpoint } });
+  return {
+    kept: (await prisma.webPushSubscription.count({ where: { endpoint } })) > 0,
+  };
 }
