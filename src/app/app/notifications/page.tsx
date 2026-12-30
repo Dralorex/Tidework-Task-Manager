@@ -52,7 +52,10 @@ type NotifMeta = {
 function parseMeta(meta: string | null): NotifMeta {
   if (!meta) return {};
   try {
-    return JSON.parse(meta) as NotifMeta;
+    const parsed: unknown = JSON.parse(meta);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? (parsed as NotifMeta)
+      : {};
   } catch {
     return {};
   }

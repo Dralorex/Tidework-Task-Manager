@@ -310,6 +310,12 @@ describe("hidden and missing ids answer identically", { skip: skipDb }, async ()
     ["ROLE_CHANGED", "meta that is not an object", (taskId) => JSON.stringify([taskId])],
     ["WORKSPACE_INVITE", "a task id that is not a string", (taskId) => JSON.stringify({ taskId: [taskId] })],
   ];
+  // Valid JSON that is not an object, under types whose page reads a meta field.
+  for (const type of ["WORKSPACE_INVITE", "FRIEND_REQUEST", "BIRTHDAY_SHARE_PROMPT", "TASK_ASSIGNED"]) {
+    for (const shape of ["null", "123", '"x"']) {
+      alerts.push([type, `meta ${shape}`, () => shape]);
+    }
+  }
 
   function alert(userId: string, type: string, meta: string | null) {
     return prisma.notification.create({
