@@ -318,6 +318,121 @@ describe("alwaysAccessible is a view floor for the creator too", { skip: skipDb 
       const claim = await outcome(() => tasks.claimTaskAction(null, form({ workspaceId, taskId: inside.id })));
       assert.equal(claim.ok, false);
     });
+    const savedTemplate = (name: string, tree: unknown) =>
+      prisma.folderTemplate.create({
+        data: { workspaceId, name: `${name}-${count}`, treeJson: JSON.stringify(tree) },
+      });
+
+    it("lets a member who holds folder admin apply it there, but not at the top", async () => {
+      const { target, templateId } = await setup(false, true);
+      await prisma.membership.update({
+        where: { workspaceId_userId: { workspaceId, userId: holder.id } },
+        data: { role: "MEMBER" },
+      });
+      try {
+        session.token = holder.token;
+        const top = await outcome(() =>
+          templates.applyFolderTemplateAction(null, form({ workspaceId, templateId })),
+        );
+        assert.equal(top.ok, false, JSON.stringify(top));
+        const under = await apply(target.folderId, templateId);
+        assert.equal(under.ok, true, JSON.stringify(under));
+        assert.equal((await made(target.folderId)).length, 1);
+      } finally {
+        await prisma.membership.update({
+          where: { workspaceId_userId: { workspaceId, userId: holder.id } },
+          data: { role: "EDITOR" },
+        });
+      }
+    });
+
+    it("under a restricted child of an always-accessible folder, only its admin gets in", async () => {
+      const { target, templateId } = await setup(true, true);
+      const child = await prisma.folder.findUniqueOrThrow({ where: { id: target.folderId } });
+      // Access is the least of the folder and every folder above it.
+      await prisma.folderRole.updateMany({
+        where: { folderId: child.parentId!, roleId },
+        data: { canClaim: true, canAdmin: true },
+      });
+      session.token = outsider.token;
+      const refused = await apply(target.folderId, templateId);
+      assert.equal(refused.ok, false, JSON.stringify(refused));
+      assert.equal((await made(target.folderId)).length, 0);
+      session.token = holder.token;
+      const result = await apply(target.folderId, templateId);
+      assert.equal(result.ok, true, JSON.stringify(result));
+      const restriction = await prisma.folder.findUniqueOrThrow({
+        where: { id: target.folderId },
+        include: { requiredRoles: true },
+      });
+      const flags = (rows: Array<{ roleId: string; canView: boolean; canClaim: boolean; canAdmin: boolean }>) =>
+        rows.map((row) => [row.roleId, row.canView, row.canClaim, row.canAdmin]).sort();
+      const [first] = await made(target.folderId);
+      for (const folder of [first!, first!.children[0]!]) {
+        assert.equal(folder.hideFromUnauthorized, true);
+        assert.deepEqual(flags(folder.requiredRoles), flags(restriction.requiredRoles));
+      }
+    });
+
+    it("leaves nothing when one folder cannot be made, and makes one tree on retry", async () => {
+      const { target } = await setup(false, true);
+      // Postgres refuses a NUL in text, so the third folder fails for real.
+      const broken = await savedTemplate("broken", [
+        { name: "First", children: [{ name: "Second" }, { name: "Third\u0000" }] },
+      ]);
+      session.token = holder.token;
+      const failed = await apply(target.folderId, broken.id);
+      assert.equal(failed.ok, false, JSON.stringify(failed));
+      assert.equal(await prisma.folder.count({ where: { workspaceId, name: { in: ["First", "Second"] } } }), 0);
+      await prisma.folderTemplate.update({
+        where: { id: broken.id },
+        data: { treeJson: JSON.stringify([{ name: "First", children: [{ name: "Second" }] }]) },
+      });
+      const retried = await apply(target.folderId, broken.id);
+      assert.equal(retried.ok, true, JSON.stringify(retried));
+      assert.equal(await prisma.folder.count({ where: { workspaceId, name: { in: ["First", "Second"] } } }), 2);
+      await prisma.folder.deleteMany({ where: { workspaceId, name: "Second" } });
+      await prisma.folder.deleteMany({ where: { workspaceId, name: "First" } });
+    });
+
+    for (const change of ["the grant is withdrawn", "the folder is archived", "the person is removed"] as const) {
+      it(`refuses when ${change} after the first check`, async () => {
+        const { target, templateId } = await setup(false, true);
+        session.token = holder.token;
+        const holderRow = await prisma.membership.findUniqueOrThrow({
+          where: { workspaceId_userId: { workspaceId, userId: holder.id } },
+        });
+        const lookup = prisma.folderTemplate.findFirst.bind(prisma.folderTemplate);
+        let changed = false;
+        prisma.folderTemplate.findFirst = (async (args: Parameters<typeof lookup>[0]) => {
+          changed = true;
+          if (change === "the grant is withdrawn") {
+            await prisma.folderRole.updateMany({
+              where: { folderId: target.folderId, roleId },
+              data: { canAdmin: false },
+            });
+          } else if (change === "the folder is archived") {
+            await prisma.folder.update({ where: { id: target.folderId }, data: { archivedAt: new Date() } });
+          } else {
+            await prisma.membership.delete({ where: { id: holderRow.id } });
+          }
+          return lookup(args);
+        }) as unknown as typeof prisma.folderTemplate.findFirst;
+        try {
+          const result = await apply(target.folderId, templateId);
+          assert.equal(changed, true);
+          assert.equal(result.ok, false, JSON.stringify(result));
+          assert.equal((await made(target.folderId)).length, 0);
+        } finally {
+          prisma.folderTemplate.findFirst = lookup as typeof prisma.folderTemplate.findFirst;
+          if (change === "the person is removed") {
+            await prisma.membership.create({
+              data: { workspaceId, userId: holder.id, role: "EDITOR", customRoles: { create: { roleId } } },
+            });
+          }
+        }
+      });
+    }
   });
 
   it("a creator who holds a grant still gets the writes the grant allows", async () => {

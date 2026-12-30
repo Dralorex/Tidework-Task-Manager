@@ -16,8 +16,13 @@ import {
   canManagePeople,
   requireMembership,
 } from "@/lib/permissions";
-import { assertCanAccessFolder, assertFolderPermission } from "@/lib/folder-access";
-import { inheritedChildAccess } from "@/lib/folder-permissions";
+import type { Prisma } from "@/generated/prisma/client";
+import { loadMembershipFolderAccess } from "@/lib/folder-access";
+import {
+  canAccessFolder,
+  canFolderPermission,
+  inheritedChildAccess,
+} from "@/lib/folder-permissions";
 import type { ActionResult } from "@/app/actions/auth";
 
 function revalidateWorkspace(workspaceId: string) {
@@ -25,13 +30,14 @@ function revalidateWorkspace(workspaceId: string) {
 }
 
 async function createTree(
+  db: Prisma.TransactionClient,
   workspaceId: string,
   nodes: FolderTemplateNode[],
   parentId: string | null,
   inherited: ReturnType<typeof inheritedChildAccess>,
 ) {
   for (const node of nodes) {
-    const created = await prisma.folder.create({
+    const created = await db.folder.create({
       data: {
         workspaceId,
         parentId,
@@ -45,9 +51,74 @@ async function createTree(
       },
     });
     if (node.children?.length) {
-      await createTree(workspaceId, node.children, created.id, inherited);
+      await createTree(db, workspaceId, node.children, created.id, inherited);
     }
   }
+}
+
+/**
+ * The same bar as creating one folder here by hand: editors and above at the
+ * top level, and folder admin under a parent, whatever the workspace role.
+ */
+async function templateTarget(
+  db: Prisma.TransactionClient,
+  workspaceId: string,
+  userId: string,
+  parentId: string | null,
+): Promise<
+  | { ok: true; inherited: ReturnType<typeof inheritedChildAccess> }
+  | { ok: false; error: string }
+> {
+  const membership = await db.membership.findUnique({
+    where: { workspaceId_userId: { workspaceId, userId } },
+    select: { id: true, role: true },
+  });
+  if (!membership) {
+    return { ok: false, error: "Parent folder not found." };
+  }
+  if (!parentId && !canEditContent(membership.role)) {
+    return { ok: false, error: "Members can’t apply folder templates." };
+  }
+  const workspace = await db.workspace.findUniqueOrThrow({
+    where: { id: workspaceId },
+  });
+  if (isArchived(workspace)) {
+    return {
+      ok: false,
+      error: "This workspace is archived. Restore it to add folders.",
+    };
+  }
+  if (!parentId) return { ok: true, inherited: null };
+
+  const parent = await db.folder.findFirst({
+    where: { id: parentId, workspaceId },
+    include: { requiredRoles: true },
+  });
+  const access = await loadMembershipFolderAccess({
+    workspaceId,
+    membershipId: membership.id,
+    membershipRole: membership.role,
+    db,
+  });
+  const may = (permission: "view" | "admin") =>
+    access.byId.has(parentId) &&
+    canFolderPermission(parentId, access.byId, access.userRoleIds, permission, {
+      membershipRole: access.membershipRole,
+    });
+  if (
+    !parent ||
+    !canAccessFolder(parentId, access.byId, access.userRoleIds, {
+      membershipRole: access.membershipRole,
+    }) ||
+    !may("view")
+  ) {
+    return { ok: false, error: "Parent folder not found." };
+  }
+  if (isArchived(parent)) {
+    return { ok: false, error: "That folder is archived. Restore it first." };
+  }
+  if (!may("admin")) return { ok: false, error: "You can’t manage this folder." };
+  return { ok: true, inherited: inheritedChildAccess(parent) };
 }
 
 export async function applyFolderTemplateAction(
@@ -60,50 +131,9 @@ export async function applyFolderTemplateAction(
   const parentRaw = String(formData.get("parentId") ?? "").trim();
   const parentId = parentRaw || null;
 
-  const membership = await requireMembership(workspaceId, user.id);
-  if (!canEditContent(membership.role)) {
-    return { ok: false, error: "Members can’t apply folder templates." };
-  }
-
-  const workspace = await prisma.workspace.findUniqueOrThrow({
-    where: { id: workspaceId },
-  });
-  if (isArchived(workspace)) {
-    return {
-      ok: false,
-      error: "This workspace is archived. Restore it to add folders.",
-    };
-  }
-
-  let inherited: ReturnType<typeof inheritedChildAccess> = null;
-  if (parentId) {
-    const parent = await prisma.folder.findFirst({
-      where: { id: parentId, workspaceId },
-      include: { requiredRoles: true },
-    });
-    const access = await assertCanAccessFolder({
-      workspaceId,
-      folderId: parentId,
-      membershipId: membership.id,
-      membershipRole: membership.role,
-    });
-    if (!parent || !access.ok) {
-      return { ok: false, error: "Parent folder not found." };
-    }
-    if (isArchived(parent)) {
-      return { ok: false, error: "That folder is archived. Restore it first." };
-    }
-    // Same bar as creating one folder here by hand.
-    const admin = await assertFolderPermission({
-      workspaceId,
-      folderId: parentId,
-      membershipId: membership.id,
-      membershipRole: membership.role,
-      permission: "admin",
-    });
-    if (!admin.ok) return { ok: false, error: admin.error };
-    inherited = inheritedChildAccess(parent);
-  }
+  await requireMembership(workspaceId, user.id);
+  const early = await templateTarget(prisma, workspaceId, user.id, parentId);
+  if (!early.ok) return early;
 
   let tree: FolderTemplateNode[] | null = null;
   const builtin = getBuiltinTemplate(templateId);
@@ -121,9 +151,27 @@ export async function applyFolderTemplateAction(
     return { ok: false, error: "That template has no folders." };
   }
 
-  await createTree(workspaceId, tree, parentId, inherited);
-  revalidateWorkspace(workspaceId);
-  return { ok: true };
+  let result: ActionResult;
+  try {
+    result = await prisma.$transaction(
+      async (tx): Promise<ActionResult> => {
+        if (parentId) {
+          await tx.$executeRaw`SELECT id FROM "Folder" WHERE id = ${parentId} AND "workspaceId" = ${workspaceId} FOR UPDATE`;
+        }
+        // Asked again under the lock: rights can change after the first look.
+        const target = await templateTarget(tx, workspaceId, user.id, parentId);
+        if (!target.ok) return target;
+        await createTree(tx, workspaceId, tree, parentId, target.inherited);
+        return { ok: true };
+      },
+      { timeout: 30_000, maxWait: 10_000 },
+    );
+  } catch (error) {
+    console.error("[folder-template:apply]", error);
+    return { ok: false, error: "Could not apply that template. No folders were added." };
+  }
+  if (result.ok) revalidateWorkspace(workspaceId);
+  return result;
 }
 
 export async function saveFolderTemplateAction(
