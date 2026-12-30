@@ -6,28 +6,7 @@ import {
   notificationNeedsTaskCopyCheck,
   notificationShowsTaskCopy,
 } from "@/lib/notification-task-copy";
-
-type TaskMeta = { taskId?: string; hasTaskKey: boolean; malformed: boolean };
-
-/** Anything that is not an object with a string task id, or none, is malformed. */
-function taskMeta(meta: string | null): TaskMeta {
-  if (meta == null) return { hasTaskKey: false, malformed: false };
-  try {
-    const parsed: unknown = JSON.parse(meta);
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-      return { hasTaskKey: false, malformed: true };
-    }
-    if (!Object.prototype.hasOwnProperty.call(parsed, "taskId")) {
-      return { hasTaskKey: false, malformed: false };
-    }
-    const id = (parsed as { taskId: unknown }).taskId;
-    return typeof id === "string" && id
-      ? { taskId: id, hasTaskKey: true, malformed: false }
-      : { hasTaskKey: true, malformed: true };
-  } catch {
-    return { hasTaskKey: false, malformed: true };
-  }
-}
+import { readNotifMeta } from "@/lib/notification-meta";
 
 /**
  * Which alerts may show their stored title and body to this user. Every screen
@@ -37,10 +16,10 @@ export async function taskCopyVisibility(
   userId: string,
   rows: Array<{ id: string; type: string; meta: string | null }>,
 ) {
-  const metas = rows.map((row) => taskMeta(row.meta));
+  const metas = rows.map((row) => readNotifMeta(row.meta));
   const taskIds = [
     ...new Set(
-      metas.map((meta) => meta.taskId).filter((id): id is string => Boolean(id)),
+      metas.map((meta) => meta.fields.taskId).filter((id): id is string => Boolean(id)),
     ),
   ];
   const tasks =
@@ -73,18 +52,19 @@ export async function taskCopyVisibility(
   const showTaskCopyByNotification = new Map<string, boolean>();
   for (const [index, row] of rows.entries()) {
     const meta = metas[index]!;
-    const task = meta.taskId ? (taskById.get(meta.taskId) ?? null) : null;
+    const { taskId } = meta.fields;
+    const task = taskId ? (taskById.get(taskId) ?? null) : null;
     let show = !meta.malformed && isKnownAlertType(row.type);
     if (
       show &&
       notificationNeedsTaskCopyCheck({
         type: row.type,
-        taskId: meta.taskId,
+        taskId,
         carriesTaskCopy: meta.hasTaskKey,
       })
     ) {
       show = notificationShowsTaskCopy({
-        taskId: meta.taskId,
+        taskId,
         task,
         canSeeFolder: Boolean(
           task && accessibleByWorkspace.get(task.workspaceId)?.has(task.folderId),

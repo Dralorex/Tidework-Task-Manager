@@ -316,6 +316,17 @@ describe("hidden and missing ids answer identically", { skip: skipDb }, async ()
       alerts.push([type, `meta ${shape}`, () => shape]);
     }
   }
+  // Objects whose fields are the wrong type: these reach database lookups.
+  for (const [type, shape] of [
+    ["WORKSPACE_INVITE", '{"token":123}'],
+    ["FRIEND_REQUEST", '{"friendshipId":{}}'],
+    ["BIRTHDAY_SHARE_PROMPT", '{"viewerId":123,"kind":"friend"}'],
+    ["BIRTHDAY_SHARE_PROMPT", '{"workspaceId":["x"],"kind":"workspace"}'],
+    ["BIRTHDAY_SHARE_PROMPT", '{"viewerId":123}'],
+    ["WORKSPACE_BIRTHDAY_REQUEST", '{"requestId":["x"]}'],
+  ]) {
+    alerts.push([type, `meta ${shape}`, () => shape]);
+  }
 
   function alert(userId: string, type: string, meta: string | null) {
     return prisma.notification.create({

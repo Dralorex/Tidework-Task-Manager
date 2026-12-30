@@ -1,3 +1,4 @@
+import { readNotifMeta, type NotifMeta } from "@/lib/notification-meta";
 import { PageInfoTip } from "@/app/components/page-info-tip";
 import { LocalTime } from "@/app/components/local-time";
 import {
@@ -34,31 +35,8 @@ export const metadata = {
   description: "Invites, reviews, and workspace alerts.",
 };
 
-type NotifMeta = {
-  token?: string;
-  inviteId?: string;
-  workspaceId?: string;
-  folderId?: string;
-  taskId?: string | null;
-  friendshipId?: string;
-  requestId?: string;
-  groupId?: string;
-  fromUserId?: string;
-  viewerId?: string;
-  subjectId?: string;
-  kind?: "friend" | "workspace";
-};
-
 function parseMeta(meta: string | null): NotifMeta {
-  if (!meta) return {};
-  try {
-    const parsed: unknown = JSON.parse(meta);
-    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
-      ? (parsed as NotifMeta)
-      : {};
-  } catch {
-    return {};
-  }
+  return readNotifMeta(meta).fields;
 }
 
 function typeLabel(type: string) {
