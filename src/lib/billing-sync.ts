@@ -505,6 +505,7 @@ async function withBillingSeatLock<T>(
     $executeRaw: typeof prisma.$executeRaw;
     workspaceBilling: typeof prisma.workspaceBilling;
     seatBump: typeof prisma.seatBump;
+    seatSyncOutbox: typeof prisma.seatSyncOutbox;
   }) => Promise<T>,
 ): Promise<T> {
   return prisma.$transaction(async (tx) => {
@@ -1334,13 +1335,15 @@ export async function compensateSeatBump(bumpId: string) {
   const bump = await prisma.seatBump.findUnique({ where: { id: bumpId } });
   if (!bump) return;
   const { billingWorkspaceId } = await resolveBillingWorkspaceId(bump.workspaceId);
+  // The queued Stripe sync written with the shrink, if this call shrank.
+  let queued: { id: string; updatedAt: Date } | null = null;
   if (!bump.compensatedAt) {
     await withBillingSeatLock(billingWorkspaceId, async (tx) => {
       const current = await tx.seatBump.findUnique({ where: { id: bumpId } });
       if (!current || current.compensatedAt) return;
       const billing = await tx.workspaceBilling.findUnique({
         where: { workspaceId: billingWorkspaceId },
-        select: { seatQuantity: true },
+        select: { seatQuantity: true, stripeSubscriptionId: true, compAllPlans: true },
       });
       if (!billing) throw new Error("Workspace billing is missing.");
       const restored = Math.max(0, billing.seatQuantity - current.amount);
@@ -1352,6 +1355,14 @@ export async function compensateSeatBump(bumpId: string) {
         where: { id: bumpId },
         data: { compensatedAt: new Date() },
       });
+      if (billing.stripeSubscriptionId && !billing.compAllPlans) {
+        // Written with the shrink: Stripe catches up even if nothing below runs.
+        queued = await tx.seatSyncOutbox.upsert({
+          where: { workspaceId: billingWorkspaceId },
+          create: { workspaceId: billingWorkspaceId },
+          update: { attempts: 0, lastError: null },
+        });
+      }
     });
   }
   try {
@@ -1359,6 +1370,12 @@ export async function compensateSeatBump(bumpId: string) {
   } catch (error) {
     await enqueueSeatSyncRetry(billingWorkspaceId, error);
     throw error;
+  }
+  const sent = queued as { id: string; updatedAt: Date } | null;
+  if (sent) {
+    await prisma.seatSyncOutbox.deleteMany({
+      where: { id: sent.id, updatedAt: sent.updatedAt },
+    });
   }
 }
 

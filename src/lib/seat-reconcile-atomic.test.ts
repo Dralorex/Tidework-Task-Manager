@@ -594,7 +594,9 @@ describe(
         if (id) await prisma.workspace.delete({ where: { id } }).catch(() => null);
       }
       await prisma.user.deleteMany({
-        where: { username: { startsWith: stamp } },
+        where: {
+          OR: [{ username: { startsWith: stamp } }, { deletedUsername: { startsWith: stamp } }],
+        },
       });
     });
 
@@ -3979,6 +3981,175 @@ describe(
         const changes = stripeState.itemChanges.length;
         await retryPendingSeatSyncs();
         assert.equal(stripeState.itemChanges.length, changes);
+      });
+
+      async function deleteAccount(who: { id: string; session: string }) {
+        const user = await prisma.user.findUniqueOrThrow({ where: { id: who.id } });
+        const email = user.email ?? `${user.username}@example.com`;
+        await prisma.user.update({ where: { id: who.id }, data: { email } });
+        await prisma.emailVerification.create({
+          data: {
+            userId: who.id,
+            email,
+            code: "123456",
+            expiresAt: new Date(Date.now() + day),
+          },
+        });
+        sessionToken = who.session;
+        const { confirmAccountDeletionAction } = await import("../app/actions/account");
+        await confirmAccountDeletionAction(null, form({ code: "123456" })).then(
+          (result) => assert.fail(result.ok ? "no redirect" : result.error),
+          (err: unknown) => {
+            const digest = String((err as { digest?: string }).digest ?? "");
+            if (!digest.startsWith("NEXT_REDIRECT")) throw err;
+          },
+        );
+        const gone = await prisma.user.findUniqueOrThrow({ where: { id: who.id } });
+        assert.ok(gone.deletedAt, "account deleted");
+      }
+
+      /** Six seats bought and used: the owner, four members, and an admin who invites. */
+      async function wsWithInviter() {
+        const ws = await paidWorkspace({ plan: "TEAM", seats: 6, members: 5 });
+        const admin = await makeUser(`${ws.tag}-admin`);
+        await prisma.membership.create({
+          data: { workspaceId: ws.workspaceId, userId: admin.id, role: "ADMIN" },
+        });
+        const session = await makeSession(admin.id);
+        const sent = await invite({ ...ws, ownerSession: session }, `${ws.tag}-inv`);
+        await expectSeats(ws.workspaceId, 7, "invite added one");
+        return { ws, sent, inviter: { id: admin.id, session } };
+      }
+
+      const failingRelease = <T,>(run: () => Promise<T>) =>
+        withMethod(
+          prisma,
+          "$transaction",
+          (original) => (args) =>
+            typeof args === "function" && String(args).includes("seatBump") && String(args).includes("settle")
+              ? Promise.reject(new Error("database went away"))
+              : original(args),
+          run,
+        );
+
+      for (const who of ["inviter", "invitee"] as const) {
+        it(`releases the seat when the ${who} of a pending invite deletes their account`, async () => {
+          const { ws, sent, inviter } = await wsWithInviter();
+          await deleteAccount(
+            who === "inviter" ? inviter : { id: sent.person.id, session: sent.session },
+          );
+          await expectSeats(ws.workspaceId, 6, "released at deletion");
+          const row = await prisma.invite.findUniqueOrThrow({ where: { id: sent.id } });
+          assert.equal(row.status, "EXPIRED");
+          assert.equal(row.targetUsername, null);
+          assert.equal(row.targetEmail, null);
+          assert.notEqual(row.token, sent.token);
+          await convergeOnce(ws.workspaceId, 6);
+        });
+
+        it(`still releases it later when the release fails as the ${who} is deleted`, async () => {
+          const { ws, sent, inviter } = await wsWithInviter();
+          await failingRelease(() =>
+            deleteAccount(
+              who === "inviter" ? inviter : { id: sent.person.id, session: sent.session },
+            ),
+          );
+          await expectSeats(ws.workspaceId, 7, "release failed");
+          assert.equal(await pendingRelease(sent.id), true);
+          await convergeOnce(ws.workspaceId, 6);
+          assert.equal(await pendingRelease(sent.id), false);
+        });
+
+        it(`keeps a marker that is awaiting retry when the ${who} deletes their account`, async () => {
+          const { ws, sent, inviter } = await wsWithInviter();
+          await failingRelease(() => decline(sent));
+          assert.equal(await pendingRelease(sent.id), true);
+          await failingRelease(() =>
+            deleteAccount(
+              who === "inviter" ? inviter : { id: sent.person.id, session: sent.session },
+            ),
+          );
+          await expectSeats(ws.workspaceId, 7, "still waiting");
+          await convergeOnce(ws.workspaceId, 6);
+        });
+      }
+
+      it("releases a bump whose invite row is already gone", async () => {
+        const { ws, sent } = await wsWithInviter();
+        await prisma.invite.delete({ where: { id: sent.id } });
+        await convergeOnce(ws.workspaceId, 6);
+      });
+
+      it("converges when an invite rollback cannot reach Stripe or queue the retry", async () => {
+        const ws = await paidWorkspace({ plan: "TEAM", seats: 6, members: 6 });
+        const person = await makeUser(`${ws.tag}-inv`);
+        sessionToken = ws.ownerSession;
+        // Stripe applies the seventh seat, reports a failure, and then stays down.
+        failAfter = "meta";
+        let queueRefused = 0;
+        const result = await withMethod(
+          prisma.invite,
+          "deleteMany",
+          (original) => (args) => {
+            stripeWritesDown = true;
+            return original(args);
+          },
+          () =>
+            withMethod(
+              prisma.seatSyncOutbox,
+              "upsert",
+              () => () => {
+                queueRefused += 1;
+                return Promise.reject(new Error("database went away"));
+              },
+              () =>
+                inviteMemberAction(
+                  null,
+                  form({ workspaceId: ws.workspaceId, target: person.username, role: "MEMBER" }),
+                ),
+            ),
+        ).finally(() => {
+          stripeWritesDown = false;
+        });
+        assert.equal(result.ok, false);
+        assert.ok(queueRefused > 0, "the second queue write failed");
+        assert.equal(await prisma.invite.count({ where: { workspaceId: ws.workspaceId } }), 0);
+        assert.equal(stripeSeats(ws.sub), 7, "Stripe still has the extra seat");
+        assert.equal(await queuedFor(ws.workspaceId), 1);
+        await convergeOnce(ws.workspaceId, 6);
+      });
+
+      it("converges when an accept that adds a seat cannot reach Stripe or queue the retry", async () => {
+        const ws = await paidWorkspace({ plan: "TEAM", seats: 6, members: 6 });
+        const person = await makeUser(`${ws.tag}-inv`);
+        const session = await makeSession(person.id);
+        const { ownerId } = await prisma.workspace.findUniqueOrThrow({
+          where: { id: ws.workspaceId },
+        });
+        const row = await prisma.invite.create({
+          data: {
+            workspaceId: ws.workspaceId,
+            token: `${stamp}-${ws.tag}-late`,
+            targetUsername: person.username,
+            role: "MEMBER",
+            invitedById: ownerId,
+            expiresAt: new Date(Date.now() + day),
+          },
+        });
+        sessionToken = session;
+        stripeWritesDown = true;
+        const result = await withMethod(
+          prisma.seatSyncOutbox,
+          "upsert",
+          () => () => Promise.reject(new Error("database went away")),
+          () => acceptInviteAction(null, form({ token: row.token })),
+        ).finally(() => {
+          stripeWritesDown = false;
+        });
+        assert.equal(result.ok, false);
+        assert.equal(stripeSeats(ws.sub), 6);
+        assert.equal(await queuedFor(ws.workspaceId), 1);
+        await convergeOnce(ws.workspaceId, 7);
       });
     });
   },

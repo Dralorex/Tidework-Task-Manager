@@ -457,6 +457,7 @@ export async function acceptInviteAction(
     invite.workspaceId,
   );
   let bumpedBy = 0;
+  let queued: { id: string; updatedAt: Date } | null = null;
   try {
     await prisma.$transaction(async (tx) => {
       await tx.$executeRaw`SELECT id FROM "Workspace" WHERE id = ${billingWorkspaceId} FOR UPDATE`;
@@ -549,6 +550,20 @@ export async function acceptInviteAction(
         where: { id: invite.id },
         data: { status: "ACCEPTED" },
       });
+      // Queued with the acceptance, so a failed Stripe call cannot drop the charge.
+      if (bumpedBy > 0) {
+        const paid = await tx.workspaceBilling.findUnique({
+          where: { workspaceId: billingWorkspaceId },
+          select: { compAllPlans: true, stripeSubscriptionId: true },
+        });
+        if (paid?.stripeSubscriptionId && !paid.compAllPlans) {
+          queued = await tx.seatSyncOutbox.upsert({
+            where: { workspaceId: billingWorkspaceId },
+            create: { workspaceId: billingWorkspaceId },
+            update: { attempts: 0, lastError: null },
+          });
+        }
+      }
       // The reservation is now a member, so its seat is no longer releasable.
       await tx.seatBump.updateMany({
         where: { inviteId: invite.id, compensatedAt: null },
@@ -573,6 +588,12 @@ export async function acceptInviteAction(
       try {
         if (billing.stripeSubscriptionId) {
           await reconcileSubscriptionSeatsToDb(billingWorkspaceId);
+          const sent = queued as { id: string; updatedAt: Date } | null;
+          if (sent) {
+            await prisma.seatSyncOutbox.deleteMany({
+              where: { id: sent.id, updatedAt: sent.updatedAt },
+            });
+          }
         }
       } catch (syncErr) {
         const { enqueueSeatSyncRetry } = await import("@/lib/billing-sync");

@@ -130,6 +130,27 @@ export async function expirePendingInvites() {
     },
     select: { id: true, workspaceId: true, status: true },
   });
+  // A bump whose invite row is gone has nothing left to hold its seat.
+  const known = await prisma.invite.findMany({
+    where: { id: { in: failedReleaseIds } },
+    select: { id: true },
+  });
+  const knownIds = new Set(known.map((row) => row.id));
+  const orphans = await prisma.seatBump.findMany({
+    where: {
+      compensatedAt: null,
+      inviteId: { in: failedReleaseIds.filter((id) => !knownIds.has(id)) },
+    },
+    select: { inviteId: true, workspaceId: true },
+    distinct: ["inviteId"],
+  });
+  for (const orphan of orphans) {
+    expired.push({
+      id: orphan.inviteId as string,
+      workspaceId: orphan.workspaceId,
+      status: "EXPIRED",
+    });
+  }
   let released = 0;
   for (const invite of expired) {
     try {
