@@ -1,5 +1,7 @@
 "use server";
 
+import { RetryTransaction, withConflictRetry } from "@/lib/db-conflict";
+import { folderChain } from "@/lib/folder-locks";
 import { revalidatePath } from "next/cache";
 import { isArchived } from "@/lib/archive";
 import { requireUser } from "@/lib/auth";
@@ -75,24 +77,20 @@ async function lockApplyRights(
   await tx.$executeRaw`SELECT id FROM "Workspace" WHERE id = ${workspaceId} FOR SHARE`;
   await tx.$executeRaw`SELECT id FROM "Membership" WHERE "workspaceId" = ${workspaceId} AND "userId" = ${userId} FOR SHARE`;
 
-  const locked: string[] = [];
   if (parentId) {
-    // The parent is written beside, so applies under it take turns.
-    await tx.$executeRaw`SELECT id FROM "Folder" WHERE id = ${parentId} AND "workspaceId" = ${workspaceId} FOR UPDATE`;
-    locked.push(parentId);
-    // Walk upwards one lock at a time, reading each parent once it is held.
-    let id = parentId;
-    for (;;) {
-      const folder = await tx.folder.findFirst({
-        where: { id, workspaceId },
-        select: { parentId: true },
-      });
-      if (!folder?.parentId || locked.includes(folder.parentId)) break;
-      id = folder.parentId;
-      await tx.$executeRaw`SELECT id FROM "Folder" WHERE id = ${id} FOR SHARE`;
-      locked.push(id);
+    const chain = await folderChain(tx, workspaceId, parentId);
+    for (const id of chain) {
+      // The parent is written beside, so applies under it take turns.
+      if (id === parentId) {
+        await tx.$executeRaw`SELECT id FROM "Folder" WHERE id = ${id} FOR UPDATE`;
+      } else {
+        await tx.$executeRaw`SELECT id FROM "Folder" WHERE id = ${id} FOR SHARE`;
+      }
     }
-    await tx.$executeRaw`SELECT id FROM "FolderRole" WHERE "folderId" = ANY(${locked}) FOR SHARE`;
+    // A move that landed while we waited means the wrong folders are held.
+    const now = await folderChain(tx, workspaceId, parentId);
+    if (now.join() !== chain.join()) throw new RetryTransaction("Folder moved.");
+    await tx.$executeRaw`SELECT id FROM "FolderRole" WHERE "folderId" = ANY(${chain}) FOR SHARE`;
   }
   await tx.$executeRaw`SELECT mr.id FROM "MembershipRole" mr JOIN "Membership" m ON m.id = mr."membershipId" WHERE m."workspaceId" = ${workspaceId} AND m."userId" = ${userId} FOR SHARE OF mr`;
   await tx.$executeRaw`SELECT r.id FROM "WorkspaceRole" r JOIN "MembershipRole" mr ON mr."roleId" = r.id JOIN "Membership" m ON m.id = mr."membershipId" WHERE m."workspaceId" = ${workspaceId} AND m."userId" = ${userId} FOR SHARE OF r`;
@@ -191,7 +189,7 @@ export async function applyFolderTemplateAction(
 
   let result: ActionResult;
   try {
-    result = await prisma.$transaction(
+    result = await withConflictRetry(() => prisma.$transaction(
       async (tx): Promise<ActionResult> => {
         await lockApplyRights(tx, workspaceId, user.id, parentId);
         // Asked again under the locks: rights can change after the first look.
@@ -201,7 +199,7 @@ export async function applyFolderTemplateAction(
         return { ok: true };
       },
       { timeout: 30_000, maxWait: 10_000 },
-    );
+    ));
   } catch (error) {
     console.error("[folder-template:apply]", error);
     return { ok: false, error: "Could not apply that template. No folders were added." };

@@ -3,7 +3,7 @@
  * nothing else, even on a task they claimed. A real grant still wins.
  */
 import assert from "node:assert/strict";
-import { after, before, describe, it } from "node:test";
+import { after, before, describe, it, mock } from "node:test";
 import { canSeedTestDatabase } from "../../e2e/fixtures/guard";
 import { form, makeUser, mockNext, session } from "./test-support/server";
 
@@ -534,14 +534,19 @@ describe("alwaysAccessible is a view floor for the creator too", { skip: skipDb 
       return { revoke, run, created, restore };
     }
 
-    /** Stops the template's first new folder until the returned release is called. */
-    async function pauseInserts() {
+    /** Stops a matching write until the returned release is called. */
+    async function pauseInserts(
+      table = "Folder",
+      event = "INSERT",
+      condition = "NEW.name = 'Made'",
+    ) {
       await prisma.$executeRawUnsafe(`CREATE OR REPLACE FUNCTION test_pause_made() RETURNS trigger AS $$
-        BEGIN IF NEW.name = 'Made' THEN PERFORM pg_advisory_xact_lock(741852); END IF; RETURN NEW; END
+        BEGIN IF ${condition} THEN PERFORM pg_advisory_xact_lock(741852); END IF;
+        IF TG_OP = 'DELETE' THEN RETURN OLD; END IF; RETURN NEW; END
         $$ LANGUAGE plpgsql`);
-      await prisma.$executeRawUnsafe(`DROP TRIGGER IF EXISTS test_pause_made ON "Folder"`);
+      await prisma.$executeRawUnsafe(`DROP TRIGGER IF EXISTS test_pause_made ON "${table}"`);
       await prisma.$executeRawUnsafe(
-        `CREATE TRIGGER test_pause_made BEFORE INSERT ON "Folder" FOR EACH ROW EXECUTE FUNCTION test_pause_made()`,
+        `CREATE TRIGGER test_pause_made BEFORE ${event} ON "${table}" FOR EACH ROW EXECUTE FUNCTION test_pause_made()`,
       );
       let release!: () => void;
       const released = new Promise<void>((resolve) => (release = resolve));
@@ -573,7 +578,7 @@ describe("alwaysAccessible is a view floor for the creator too", { skip: skipDb 
           await holder;
         },
         async remove() {
-          await prisma.$executeRawUnsafe(`DROP TRIGGER IF EXISTS test_pause_made ON "Folder"`);
+          await prisma.$executeRawUnsafe(`DROP TRIGGER IF EXISTS test_pause_made ON "${table}"`);
           await prisma.$executeRawUnsafe("DROP FUNCTION IF EXISTS test_pause_made()");
         },
       };
@@ -636,6 +641,127 @@ describe("alwaysAccessible is a view floor for the creator too", { skip: skipDb 
           await target.restore();
         }
       });
+    }
+
+    const rowLockWaiter = async () => {
+      for (let i = 0; i < 200; i++) {
+        const [row] = await prisma.$queryRawUnsafe<{ n: number }[]>(
+          "SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND wait_event IN ('transactionid', 'tuple')",
+        );
+        if (row!.n > 0) return;
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+      assert.fail("nothing is waiting on a row");
+    };
+
+    it("waits for the folder above while holding nothing beneath it", async () => {
+      const { templateId } = await setup(false, true);
+      const above = await prisma.folder.create({ data: { workspaceId, name: `Top ${++count}` } });
+      const parent = await prisma.folder.create({
+        data: { workspaceId, parentId: above.id, name: `Low ${count}` },
+      });
+      session.token = owner.token;
+      let release!: () => void;
+      const released = new Promise<void>((resolve) => (release = resolve));
+      let holding!: () => void;
+      const held = new Promise<void>((resolve) => (holding = resolve));
+      // Someone locking top-down: the folder above first, then the one below.
+      const writer = prisma.$transaction(
+        async (tx) => {
+          await tx.$executeRaw`SELECT id FROM "Folder" WHERE id = ${above.id} FOR UPDATE`;
+          holding();
+          await released;
+          await tx.$executeRaw`SELECT id FROM "Folder" WHERE id = ${parent.id} FOR UPDATE NOWAIT`;
+        },
+        { timeout: 30_000 },
+      );
+      await held;
+      const applying = apply(parent.id, templateId);
+      await rowLockWaiter();
+      release();
+      await writer;
+      const result = await applying;
+      assert.equal(result.ok, true, JSON.stringify(result));
+      assert.equal(await prisma.folder.count({ where: { parentId: parent.id } }), 1);
+      await prisma.folder.deleteMany({ where: { id: above.id } });
+    });
+
+    for (const [change, table, event] of [
+      ["their grant on the folder above is withdrawn", "FolderRole", "INSERT OR UPDATE OR DELETE"],
+      ["the custom role is deleted", "WorkspaceRole", "DELETE"],
+    ] as const) {
+      it(`lets an apply finish cleanly behind the lock when ${change}`, async () => {
+        const target = await revocable(change);
+        const pause = await pauseInserts(table, event, "true");
+        const log = mock.method(console, "warn", () => {});
+        let released = false;
+        try {
+          // The change goes first and holds the folder above.
+          const revoking = target.revoke();
+          await pause.waiting();
+          const applying = target.run();
+          await rowLockWaiter();
+          released = true;
+          await pause.release();
+          const [revoked, result] = [await revoking, await applying];
+          assert.equal(revoked.ok, true, JSON.stringify(revoked));
+          assert.equal(result.ok, false, JSON.stringify(result));
+          assert.doesNotMatch(JSON.stringify(result), /deadlock/i);
+          assert.equal(await target.created(), 0);
+          assert.equal(log.mock.callCount(), 0, "no conflict had to be retried");
+        } finally {
+          if (!released) await pause.release();
+          log.mock.restore();
+          await pause.remove();
+          await target.restore();
+        }
+      });
+
+      for (const times of ["once", "every time"] as const) {
+        it(`${times === "once" ? "retries" : "reports cleanly"} a deadlock ${times} when ${change}`, async () => {
+          const target = await revocable(change);
+          await prisma.$executeRawUnsafe("DROP SEQUENCE IF EXISTS test_deadlocks");
+          await prisma.$executeRawUnsafe("CREATE SEQUENCE test_deadlocks");
+          await prisma.$executeRawUnsafe(`CREATE OR REPLACE FUNCTION test_deadlock() RETURNS trigger AS $$
+            BEGIN
+              IF ${times === "once" ? "nextval('test_deadlocks') = 1" : "true"} THEN
+                RAISE EXCEPTION 'deadlock detected' USING ERRCODE = '40P01';
+              END IF;
+              IF TG_OP = 'DELETE' THEN RETURN OLD; END IF; RETURN NEW;
+            END $$ LANGUAGE plpgsql`);
+          await prisma.$executeRawUnsafe(
+            `CREATE TRIGGER test_deadlock BEFORE ${event} ON "${table}" FOR EACH ROW EXECUTE FUNCTION test_deadlock()`,
+          );
+          const warn = mock.method(console, "warn", () => {});
+          const error = mock.method(console, "error", () => {});
+          const grants = () =>
+            prisma.folderRole.findMany({
+              where: { folder: { workspaceId } },
+              select: { folderId: true, roleId: true, canAdmin: true },
+              orderBy: [{ folderId: "asc" }, { roleId: "asc" }],
+            });
+          try {
+            const before = await grants();
+            const revoked = (await target.revoke()) as { ok: boolean; error?: string };
+            if (times === "once") {
+              assert.equal(revoked.ok, true, JSON.stringify(revoked));
+              assert.notDeepEqual(await grants(), before);
+            } else {
+              assert.equal(revoked.ok, false, JSON.stringify(revoked));
+              assert.match(revoked.error!, /try again/);
+              assert.deepEqual(await grants(), before);
+              assert.equal(warn.mock.callCount(), 3, "three attempts, no more");
+            }
+          } finally {
+            warn.mock.restore();
+            error.mock.restore();
+            await prisma.$executeRawUnsafe(`DROP TRIGGER IF EXISTS test_deadlock ON "${table}"`);
+            await prisma.$executeRawUnsafe("DROP FUNCTION IF EXISTS test_deadlock()");
+            await prisma.$executeRawUnsafe("DROP SEQUENCE IF EXISTS test_deadlocks");
+            await target.restore();
+          }
+        });
+      }
     }
   });
 

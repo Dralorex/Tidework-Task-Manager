@@ -1,5 +1,7 @@
 "use server";
 
+import { BUSY_MESSAGE, withConflictRetry } from "@/lib/db-conflict";
+import { orderTopDown } from "@/lib/folder-locks";
 import { revalidatePath } from "next/cache";
 import type { ActionResult } from "@/app/actions/auth";
 import { requireUser } from "@/lib/auth";
@@ -91,8 +93,19 @@ export async function deleteWorkspaceRoleAction(
   });
   if (!role) return { ok: false, error: "Role not found." };
 
-  await prisma.$transaction(async (tx) => {
+  try {
+    await withConflictRetry(() => prisma.$transaction(async (tx) => {
     const now = new Date();
+    // Memberships, then folders from the top down, then grants and the role:
+    // the order a template apply takes them in.
+    await tx.$executeRaw`SELECT m.id FROM "Membership" m JOIN "MembershipRole" mr ON mr."membershipId" = m.id WHERE mr."roleId" = ${roleId} ORDER BY m.id FOR UPDATE OF m`;
+    const granted = await tx.folderRole.findMany({
+      where: { roleId, folder: { workspaceId } },
+      select: { folderId: true },
+    });
+    for (const id of await orderTopDown(tx, workspaceId, granted.map((g) => g.folderId))) {
+      await tx.$executeRaw`SELECT id FROM "Folder" WHERE id = ${id} FOR UPDATE`;
+    }
     // Writes already past their checks compare these stamps and stop.
     await tx.membership.updateMany({
       where: { workspaceId, customRoles: { some: { roleId } } },
@@ -112,7 +125,15 @@ export async function deleteWorkspaceRoleAction(
       data: { hideFromUnauthorized: true },
     });
     await tx.workspaceRole.delete({ where: { id: roleId } });
-  });
+    }));
+  } catch (error) {
+    console.error("[roles:delete]", error);
+    const busy = error instanceof Error && error.message === BUSY_MESSAGE;
+    return {
+      ok: false,
+      error: busy ? BUSY_MESSAGE : "Could not delete that role. Nothing was changed.",
+    };
+  }
   touched(workspaceId);
   return { ok: true };
 }
@@ -854,7 +875,7 @@ async function writeFolderGrantPlan(opts: {
     selectedRoleIds: string[];
   };
 }) {
-  await prisma.$transaction(async (tx) => {
+  await withConflictRetry(() => prisma.$transaction(async (tx) => {
     await tx.$executeRaw`SELECT id FROM "Folder" WHERE id = ${opts.folderId} FOR UPDATE`;
     const lockedFolder = await tx.folder.findUniqueOrThrow({
       where: { id: opts.folderId },
@@ -1049,7 +1070,7 @@ async function writeFolderGrantPlan(opts: {
     }
     const { cascadeFolderRestrictions } = await import("@/lib/folder-access");
     await cascadeFolderRestrictions(opts.workspaceId, opts.folderId, tx);
-  });
+  }));
   const { syncWorkspaceSideChats } = await import("@/lib/side-chats");
   await syncWorkspaceSideChats(opts.workspaceId);
   touched(opts.workspaceId);
