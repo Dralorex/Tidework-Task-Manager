@@ -120,6 +120,25 @@ const stripeMock = {
         checkoutSessions.push(data);
         return { id: `cs_${checkoutSessions.length}`, url: "https://checkout.test/pay" };
       },
+      // Pages stay open until a test marks them paid, or they are expired.
+      list: async (opts: { customer: string; status: string }) => ({
+        data: checkoutSessions.flatMap((row, i) => {
+          const page = row as unknown as {
+            customer?: string;
+            status?: string;
+            metadata?: Record<string, string>;
+          };
+          return page.customer === opts.customer && (page.status ?? "open") === opts.status
+            ? [{ id: `cs_${i + 1}`, metadata: page.metadata }]
+            : [];
+        }),
+      }),
+      expire: async (id: string) => {
+        const page = checkoutSessions[Number(id.slice(3)) - 1] as unknown as { status?: string };
+        if (page.status === "complete") throw new Error("Only open sessions can expire.");
+        page.status = "expired";
+        return { id };
+      },
     },
   },
   products: {
@@ -4002,6 +4021,7 @@ describe(
       ) {
         const data = (sent as unknown as { subscription_data: { metadata: Record<string, string> } })
           .subscription_data;
+        (sent as unknown as { status: string }).status = "complete";
         const id = `${stamp}-${ws.tag}-bought`;
         stripeState.subscriptions.set(id, {
           id,
@@ -4120,6 +4140,165 @@ describe(
           [billing.plan, billing.seatQuantity, billing.compAllPlans, billing.discountEndsAt?.getTime()],
           ["TEAM", 7, true, ends.getTime()],
         );
+      });
+
+      /** A code that ended a minute ago: an open checkout page still holds it. */
+      async function justLapsed() {
+        const ws = await lapsedCode();
+        await prisma.workspaceBilling.update({
+          where: { workspaceId: ws.workspaceId },
+          data: { discountEndsAt: new Date(Date.now() - 60_000) },
+        });
+        return ws;
+      }
+
+      /** TEAM/7 bought through checkout, then comped to ENTERPRISE/100 until now. */
+      async function compOverPaid() {
+        const ws = await lapsedCode();
+        const got = await quoteThenApply(ws, "TEAM", 7);
+        const sub = payCheckout(ws, got.sessions[0]!);
+        await handleCheckoutCompleted({ subscription: sub } as never);
+        await boughtSurvives(ws.workspaceId, sub);
+        await prisma.workspaceBilling.update({
+          where: { workspaceId: ws.workspaceId },
+          data: {
+            plan: "ENTERPRISE",
+            seatQuantity: 100,
+            compAllPlans: true,
+            discountPercent: 100,
+            discountEndsAt: past(),
+          },
+        });
+        return { ...ws, sub };
+      }
+
+      const billingOf = (workspaceId: string) =>
+        prisma.workspaceBilling.findUniqueOrThrow({ where: { workspaceId } });
+
+      const openBump = (workspaceId: string) =>
+        prisma.seatBump.create({ data: { workspaceId, amount: 1 } });
+
+      const stillOpen = async (id: string) =>
+        (await prisma.seatBump.findUniqueOrThrow({ where: { id } })).compensatedAt === null;
+
+      it("puts the paid plan and seats back when a code over a subscription ends", async () => {
+        const ws = await compOverPaid();
+        const bump = await openBump(ws.workspaceId);
+        await runSeatRenewalStub();
+        const billing = await billingOf(ws.workspaceId);
+        assert.deepEqual(
+          [billing.plan, billing.seatQuantity, billing.stripeSubscriptionId],
+          ["TEAM", 7, ws.sub],
+        );
+        assert.deepEqual([billing.compAllPlans, billing.discountEndsAt], [false, null]);
+        assert.equal(stripeSeats(ws.sub), 7);
+        assert.equal(stripeState.subscriptions.get(ws.sub)!.metadata.plan, "TEAM");
+        assert.ok(await stillOpen(bump.id));
+      });
+
+      for (const how of ["canceled", "missing"] as const) {
+        it(`drops to Free when the recorded subscription is ${how}`, async () => {
+          const ws = await compOverPaid();
+          const retrieve = stripeMock.subscriptions.retrieve;
+          if (how === "canceled") {
+            stripeState.subscriptions.get(ws.sub)!.status = "canceled";
+          } else {
+            stripeState.subscriptions.delete(ws.sub);
+            stripeMock.subscriptions.retrieve = (async (id: string) => {
+              if (id !== ws.sub) return retrieve(id);
+              throw Object.assign(new Error("No such subscription"), { code: "resource_missing" });
+            }) as typeof retrieve;
+          }
+          try {
+            await runSeatRenewalStub();
+          } finally {
+            stripeMock.subscriptions.retrieve = retrieve;
+          }
+          const billing = await billingOf(ws.workspaceId);
+          assert.deepEqual(
+            [billing.plan, billing.seatQuantity, billing.stripeSubscriptionId, billing.compAllPlans],
+            ["FREE", 5, null, false],
+          );
+        });
+      }
+
+      it("changes nothing when Stripe cannot say what the recorded subscription is", async () => {
+        const ws = await compOverPaid();
+        const retrieve = stripeMock.subscriptions.retrieve;
+        stripeMock.subscriptions.retrieve = (async (id: string) => {
+          if (id !== ws.sub) return retrieve(id);
+          throw new Error("Stripe is down");
+        }) as typeof retrieve;
+        try {
+          await runSeatRenewalStub();
+        } finally {
+          stripeMock.subscriptions.retrieve = retrieve;
+        }
+        const billing = await billingOf(ws.workspaceId);
+        assert.deepEqual([billing.plan, billing.compAllPlans], ["ENTERPRISE", true]);
+      });
+
+      it("waits for an open checkout page instead of dropping the plan under it", async () => {
+        const ws = await justLapsed();
+        const got = await quoteThenApply(ws, "TEAM", 7);
+        const bump = await openBump(ws.workspaceId);
+        await runSeatRenewalStub();
+        assert.equal((await billingOf(ws.workspaceId)).plan, "ENTERPRISE");
+        assert.ok(await stillOpen(bump.id));
+        const sub = payCheckout(ws, got.sessions[0]!);
+        await handleCheckoutCompleted({ subscription: sub } as never);
+        // Completing checkout is what marks the seats bought, not the hourly job.
+        await boughtSurvives(ws.workspaceId, sub);
+      });
+
+      it("never shows Free or voids seat bumps when payment lands mid-run", async () => {
+        const ws = await justLapsed();
+        const got = await quoteThenApply(ws, "TEAM", 7);
+        const bump = await openBump(ws.workspaceId);
+        const list = stripeMock.checkout.sessions.list;
+        let reached!: () => void;
+        let go!: () => void;
+        const atStripe = new Promise<void>((resolve) => (reached = resolve));
+        const resume = new Promise<void>((resolve) => (go = resolve));
+        stripeMock.checkout.sessions.list = (async (opts) => {
+          const answer = await list(opts);
+          if (opts.customer === ws.customer) {
+            reached();
+            await resume;
+          }
+          return answer;
+        }) as typeof list;
+        try {
+          const cron = runSeatRenewalStub();
+          await atStripe;
+          // Paid right after the hourly job looked; the webhook has to wait.
+          const sub = payCheckout(ws, got.sessions[0]!);
+          let synced = false;
+          // The subscription event, which leaves seat bumps as they are.
+          const webhook = syncSubscriptionToWorkspace(
+            (await stripeMock.subscriptions.retrieve(sub)) as never,
+          ).then(() => (synced = true));
+          await new Promise((resolve) => setTimeout(resolve, 300));
+          assert.equal(synced, false, "the webhook waits for the hourly job");
+          go();
+          await Promise.all([cron, webhook]);
+          await boughtSurvives(ws.workspaceId, sub);
+          assert.ok(await stillOpen(bump.id), "a drop to Free would have voided it");
+        } finally {
+          stripeMock.checkout.sessions.list = list;
+        }
+      });
+
+      it("expires a checkout page left open a day past the code, then drops", async () => {
+        const ws = await lapsedCode();
+        const got = await quoteThenApply(ws, "TEAM", 7);
+        await prisma.workspaceBilling.update({
+          where: { workspaceId: ws.workspaceId },
+          data: { discountEndsAt: new Date(Date.now() - 2 * day) },
+        });
+        await runSeatRenewalStub();
+        assert.equal((got.sessions[0] as unknown as { status: string }).status, "expired");
+        assert.equal((await billingOf(ws.workspaceId)).plan, "FREE");
       });
 
       it("quotes the price again once a timed plan code has ended", async () => {
