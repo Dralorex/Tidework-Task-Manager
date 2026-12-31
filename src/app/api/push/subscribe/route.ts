@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
-import { getCurrentUser } from "@/lib/auth";
+import { getCurrentSessionId, getCurrentUser } from "@/lib/auth";
+import { deviceUserAgent, thisDeviceRows } from "@/lib/push-subscription-scope";
 import { prisma } from "@/lib/db";
 import { isWebPushConfigured } from "@/lib/web-push-server";
 import {
@@ -51,7 +52,8 @@ export async function POST(request: Request) {
     return refuse(400, "Those subscription keys aren’t valid.");
   }
 
-  const userAgent = request.headers.get("user-agent")?.slice(0, 240) ?? null;
+  const userAgent = deviceUserAgent(request.headers.get("user-agent"));
+  const sessionId = await getCurrentSessionId();
   const oldEndpoint = String(body.oldEndpoint ?? "").trim();
   const sync = body.sync === true;
 
@@ -81,13 +83,27 @@ export async function POST(request: Request) {
     // Only the person turning it on by hand may retire another account's row.
     const replaced = old && (!sync || old.userId === user.id) ? oldEndpoint : null;
     if (existing?.userId !== user.id) {
+      // Rows nothing can be sent to don't take up a place.
+      const rows = await tx.webPushSubscription.findMany({
+        where: { userId: user.id },
+        select: { id: true, endpoint: true, session: { select: { expiresAt: true } } },
+      });
+      const now = new Date();
+      const dead = rows.filter(
+        (row) =>
+          !isPushServiceUrl(row.endpoint) ||
+          (row.session && row.session.expiresAt <= now),
+      );
+      await tx.webPushSubscription.deleteMany({
+        where: { id: { in: dead.map((row) => row.id) } },
+      });
       const saved = await tx.webPushSubscription.count({
         where: { userId: user.id, ...(replaced && { endpoint: { not: replaced } }) },
       });
       if (saved >= MAX_PUSH_DEVICES) {
         return refuse(
           409,
-          `This account already has ${MAX_PUSH_DEVICES} devices with notifications. Turn one off, or send a test notification to clear dead ones.`,
+          `This account already has ${MAX_PUSH_DEVICES} devices with notifications. Turn them off on a device you still have, or send a test from Settings to clear ones the push service says are gone. Resetting your password removes them all.`,
         );
       }
     }
@@ -96,8 +112,9 @@ export async function POST(request: Request) {
     }
     await tx.webPushSubscription.upsert({
       where: { endpoint },
-      create: { userId: user.id, endpoint, p256dh, auth, userAgent },
-      update: { userId: user.id, p256dh, auth, userAgent },
+      create: { userId: user.id, endpoint, p256dh, auth, userAgent, sessionId },
+      // Saving again from a running sign-in renews it.
+      update: { userId: user.id, p256dh, auth, userAgent, sessionId },
     });
 
     const transferred =
@@ -114,13 +131,39 @@ export async function DELETE(request: Request) {
   }
 
   let endpoint = "";
+  let thisDevice = false;
+  let legacy = false;
   try {
-    const body = (await request.json()) as { endpoint?: string };
+    const body = (await request.json()) as {
+      endpoint?: string;
+      thisDevice?: boolean;
+      legacy?: boolean;
+    };
     endpoint = String(body.endpoint ?? "").trim();
+    thisDevice = body.thisDevice === true;
+    legacy = body.legacy === true;
   } catch {
     /* handled below */
   }
-  // Without an endpoint this would remove every phone the person uses.
+
+  // The browser lost its address: remove what is recognisably this device's,
+  // and count what can't be told apart.
+  if (!endpoint && thisDevice) {
+    const sessionId = await getCurrentSessionId();
+    const userAgent = deviceUserAgent(request.headers.get("user-agent"));
+    const { count } =
+      sessionId || (legacy && userAgent)
+        ? await prisma.webPushSubscription.deleteMany({
+            where: thisDeviceRows({ userId: user.id, sessionId, userAgent, legacy }),
+          })
+        : { count: 0 };
+    const unidentified = await prisma.webPushSubscription.count({
+      where: { userId: user.id, sessionId: null },
+    });
+    return NextResponse.json({ ok: true, removed: count, unidentified });
+  }
+
+  // Without either, this would remove every phone the person uses.
   if (!endpoint) {
     return NextResponse.json({ ok: false, error: "Missing endpoint." }, { status: 400 });
   }

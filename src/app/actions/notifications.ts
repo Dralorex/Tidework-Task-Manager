@@ -6,6 +6,13 @@ import { pushAlertInboxForUsers } from "@/lib/ably-server";
 import { prisma } from "@/lib/db";
 import { pushDeviceLabel } from "@/lib/push-device";
 import { findRosterAccount } from "@/lib/account-roster";
+import { headers } from "next/headers";
+import { getCurrentSessionId } from "@/lib/auth";
+import {
+  deviceUserAgent,
+  liveSubscriptions,
+  thisDeviceRows,
+} from "@/lib/push-subscription-scope";
 import { canManageWebPushKeys } from "@/lib/web-push-admin";
 import {
   getWebPushVapidStatus,
@@ -61,7 +68,7 @@ export async function markNotificationReadAction(
 export type TestWebPushDevice = {
   label: string;
   current: boolean;
-  outcome: "sent" | "no-subscription" | "other-account" | "gone" | "error";
+  outcome: "sent" | "no-subscription" | "other-account" | "gone" | "unsupported" | "error";
   status?: number;
 };
 
@@ -128,7 +135,7 @@ export async function sendTestWebPushAction(
   };
 
   const count = await prisma.webPushSubscription.count({
-    where: { userId: user.id },
+    where: { userId: user.id, ...liveSubscriptions() },
   });
   if (count === 0) {
     return {
@@ -169,7 +176,9 @@ export async function sendTestWebPushAction(
           ? canManageWebPushKeys(user)
             ? `Push provider rejected the send (${result.attempted} device(s)${result.lastError ? `: ${result.lastError}` : ""}). If you see 403, the VAPID keys don’t match — repair or rotate them below.`
             : "Phone notifications could not be delivered. Try again later."
-          : result.stale > 0
+          : result.devices.some((d) => d.outcome === "unsupported")
+            ? "Saved addresses that aren’t from a supported push service were removed. Tap Enable notifications, then Send test again."
+            : result.stale > 0
             ? "Saved subscriptions were stale and removed. Tap Re-save on this device, then Send test again."
             : (result.lastError ?? "No active subscriptions to send to. Tap Enable notifications again."),
     };
@@ -242,18 +251,36 @@ export async function rotateWebPushVapidAction(): Promise<
 /**
  * Before sign-out or removal: stop one account's alerts to this device. Only an
  * account saved on this device can be released. `kept` means another account
- * still uses the address, so the browser must not drop it.
+ * still uses the address, so the browser must not drop it. With no address to
+ * go by, the rows recognisably this device's are removed.
  */
 export async function releasePushForAccountAction(
   userId: string,
   endpoint: string,
+  opts: { legacy?: boolean } = {},
 ): Promise<{ kept: boolean }> {
   const user = await requireUser();
-  if (userId !== user.id && !(await findRosterAccount(userId))) {
+  const saved = userId === user.id ? null : await findRosterAccount(userId);
+  if (userId !== user.id && !saved) {
     throw new Error("That account isn’t saved on this device.");
   }
-  await prisma.webPushSubscription.deleteMany({ where: { userId, endpoint } });
-  return {
-    kept: (await prisma.webPushSubscription.count({ where: { endpoint } })) > 0,
-  };
+  if (endpoint) {
+    await prisma.webPushSubscription.deleteMany({ where: { userId, endpoint } });
+    return {
+      kept: (await prisma.webPushSubscription.count({ where: { endpoint } })) > 0,
+    };
+  }
+  const sessionId = saved
+    ? ((await prisma.session.findFirst({
+        where: { token: saved.token, userId },
+        select: { id: true },
+      }))?.id ?? null)
+    : await getCurrentSessionId();
+  const userAgent = deviceUserAgent((await headers()).get("user-agent"));
+  if (sessionId || (opts.legacy && userAgent)) {
+    await prisma.webPushSubscription.deleteMany({
+      where: thisDeviceRows({ userId, sessionId, userAgent, legacy: Boolean(opts.legacy) }),
+    });
+  }
+  return { kept: false };
 }

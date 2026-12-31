@@ -17,7 +17,8 @@ mock.module("next/headers", {
       set: (name: string, value: string) => void jar.set(name, value),
       delete: (name: string) => void jar.delete(name),
     }),
-    headers: async () => new Headers(),
+    // Server actions see the same browser name the fetches send.
+    headers: async () => new Headers({ "user-agent": dom.window.navigator.userAgent }),
   },
 });
 mock.module("next/cache", {
@@ -178,7 +179,7 @@ describe("phone push delivery", { skip: skipDb, concurrency: false }, async () =
     const request = new Request(`http://localhost${path}`, { ...init, headers });
     if (path === "/api/push/vapid-public") return keyRoute.GET();
     if (path === "/api/push/status") {
-      return init?.method === "POST" ? statusRoute.POST(request) : statusRoute.GET();
+      return init?.method === "POST" ? statusRoute.POST(request) : statusRoute.GET(request);
     }
     if (path === "/api/push/subscribe") {
       return init?.method === "DELETE" ? route.DELETE(request) : route.POST(request);
@@ -234,12 +235,19 @@ describe("phone push delivery", { skip: skipDb, concurrency: false }, async () =
     phone.log = [];
     phone.stuck = false;
     jar.clear();
+    // Sign-ins left by an earlier test would keep unrecorded devices live.
+    await prisma.session.deleteMany({
+      where: {
+        userId: { in: [people.me.id, people.other.id] },
+        token: { notIn: [people.me.token, people.other.token] },
+      },
+    });
     // Signing out deletes the session, so each test gets live ones.
     for (const { id, token } of Object.values(people)) {
       await prisma.session.upsert({
         where: { token },
         create: { token, userId: id, expiresAt: new Date(Date.now() + 60 * 60 * 1000) },
-        update: {},
+        update: { expiresAt: new Date(Date.now() + 60 * 60 * 1000) },
       });
     }
     signIn("me");
@@ -724,6 +732,174 @@ describe("phone push delivery", { skip: skipDb, concurrency: false }, async () =
       log.mock.restore();
     }
     assert.equal(delivered.length, 0);
+  });
+
+  const sessionOf = (who: keyof typeof people) =>
+    prisma.session.findUniqueOrThrow({ where: { token: people[who].token } });
+
+  const expire = (who: keyof typeof people) =>
+    prisma.session.update({
+      where: { token: people[who].token },
+      data: { expiresAt: new Date(Date.now() - 1000) },
+    });
+
+  it("drops every session and device when the password is reset", async () => {
+    await client.subscribeWebPush();
+    await addDevice("their-old-phone", iphone);
+    await prisma.user.update({
+      where: { id: people.me.id },
+      data: { email: `${stamp}@example.test` },
+    });
+    await prisma.passwordResetToken.create({
+      data: { userId: people.me.id, token: "482173", expiresAt: new Date(Date.now() + 600_000) },
+    });
+    jar.clear();
+    const form = new globalThis.FormData();
+    form.set("identifier", `${stamp}_me`);
+    form.set("code", "482173");
+    form.set("password", "a-new-Password-123");
+    form.set("passwordConfirm", "a-new-Password-123");
+    const { resetPasswordAction } = await import("../app/actions/auth");
+    const reset = await resetPasswordAction(null, form);
+    assert.equal(reset, undefined, JSON.stringify(reset));
+
+    assert.equal(
+      await prisma.session.findUnique({ where: { token: people.me.token } }),
+      null,
+    );
+    assert.equal((await rows()).length, 0);
+    signIn("other");
+    delivered.length = 0;
+    await alertFriend("other");
+    assert.equal(delivered.length, 0);
+  });
+
+  it("stops sending when the sign-in that enabled it expires, until opened again", async () => {
+    await client.subscribeWebPush();
+    assert.equal((await rows())[0]!.sessionId, (await sessionOf("me")).id);
+    await expire("me");
+    delivered.length = 0;
+    await alertFriend("other");
+    assert.equal(delivered.length, 0, "the enabling sign-in has ended");
+
+    // Signing in again and opening the app renews it.
+    const token = `${people.me.token}-again`;
+    const fresh = await prisma.session.create({
+      data: { token, userId: people.me.id, expiresAt: new Date(Date.now() + 3_600_000) },
+    });
+    jar.set("rowgon_session", token);
+    delivered.length = 0;
+    const { sendWebPushToUsers } = await import("./web-push-server");
+    await sendWebPushToUsers([people.me.id], { title: "t", body: "b" });
+    assert.equal(delivered.length, 0, "another running sign-in does not revive it");
+    await client.resubscribeIfPushKeyChanged();
+    assert.equal((await rows())[0]!.sessionId, fresh.id);
+    await sendWebPushToUsers([people.me.id], { title: "t", body: "b" });
+    assert.equal(delivered.length, 1);
+    await prisma.session.delete({ where: { id: fresh.id } });
+    assert.equal((await rows()).length, 0, "ending the sign-in removes its device");
+  });
+
+  it("holds an unrecorded device only while its account is signed in somewhere", async () => {
+    await addDevice("before-sessions", iphone);
+    const { sendWebPushToUsers } = await import("./web-push-server");
+    delivered.length = 0;
+    await sendWebPushToUsers([people.me.id], { title: "t", body: "b" });
+    assert.equal(delivered.length, 1);
+    await expire("me");
+    delivered.length = 0;
+    await sendWebPushToUsers([people.me.id], { title: "t", body: "b" });
+    assert.equal(delivered.length, 0);
+  });
+
+  /** A row saved before sign-ins were recorded, by a browser with this name. */
+  const legacyRow = (name: string, userAgent: string) =>
+    prisma.webPushSubscription.create({
+      data: {
+        userId: people.me.id,
+        endpoint: `${PUSH}/${stamp}/${name}`,
+        p256dh: P256DH,
+        auth: AUTH,
+        userAgent,
+      },
+    });
+
+  /** The fake browser's own name, as the server sees it. */
+  const thisBrowser = "ThisPhone/1.0";
+
+  it("turns off a lost legacy subscription, and says so only when it can tell", async () => {
+    setBrowser({ userAgent: thisBrowser });
+    await legacyRow("lost-here", thisBrowser);
+    assert.deepEqual(await client.unsubscribeWebPush(), { ok: true });
+    assert.equal((await rows()).length, 0);
+
+    await legacyRow("lost-here", thisBrowser);
+    await legacyRow("somewhere-else", "OtherPhone/2.0");
+    const result = await client.unsubscribeWebPush();
+    assert.equal(result.ok, false);
+    assert.match(result.ok ? "" : result.error, /1 saved device\(s\).*left in place/);
+    assert.deepEqual(
+      (await rows()).map((r) => r.endpoint),
+      [`${PUSH}/${stamp}/somewhere-else`],
+    );
+  });
+
+  it("removes a lost legacy subscription when signing out", async () => {
+    setBrowser({ userAgent: thisBrowser });
+    await rosterBoth();
+    await legacyRow("lost-here", thisBrowser);
+    await legacyRow("somewhere-else", "OtherPhone/2.0");
+    const { releaseDevicePush } = await import("./release-device-push");
+    await releaseDevicePush(people.me.id);
+    assert.deepEqual(
+      (await rows()).map((r) => r.endpoint),
+      [`${PUSH}/${stamp}/somewhere-else`],
+    );
+  });
+
+  it("offers Turn off, not On, for a row this browser can no longer back", async () => {
+    setBrowser({ userAgent: thisBrowser });
+    await legacyRow("lost-here", thisBrowser);
+    const { createElement } = await import("react");
+    const { WebPushSettings } = await import("../app/components/web-push-settings");
+    const view = await screen(createElement(WebPushSettings, {}));
+    await view.until(() => view.text().includes("Turn off on this device"));
+    assert.doesNotMatch(view.text(), /Turn off notifications/);
+    await view.click(named("Turn off on this device"));
+    await view.until(() => view.text().includes("turned off"));
+    await view.close();
+    assert.equal((await rows()).length, 0);
+  });
+
+  it("is not On when the browser has a subscription the server does not hold", async () => {
+    await client.subscribeWebPush();
+    await prisma.webPushSubscription.deleteMany({ where: { userId: people.me.id } });
+    assert.equal(await client.devicePushState(), "off");
+  });
+
+  it("removes unsupported old addresses, which never count toward the cap", async () => {
+    const stale = async (name: string) =>
+      prisma.webPushSubscription.create({
+        data: {
+          userId: people.me.id,
+          endpoint: `https://10.0.0.5/${stamp}/${name}`,
+          p256dh: P256DH,
+          auth: AUTH,
+        },
+      });
+    for (let i = 0; i < 20; i++) await stale(`cap${i}`);
+    assert.equal((await client.subscribeWebPush()).ok, true);
+    assert.equal((await rows()).length, 1);
+
+    await stale("on-send");
+    const log = mock.method(console, "error", () => {});
+    try {
+      const tested = await actions.sendTestWebPushAction(phone.subscription!.endpoint);
+      assert.equal(tested.ok, true);
+    } finally {
+      log.mock.restore();
+    }
+    assert.equal((await rows()).length, 1);
   });
 
   it("refuses to remove every device at once", async () => {

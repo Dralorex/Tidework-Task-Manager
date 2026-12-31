@@ -2,6 +2,7 @@
 
 import { releasePushForAccountAction } from "@/app/actions/notifications";
 import {
+  canStillShowPush,
   currentPushEndpoint,
   dropBrowserPush,
   forgetPushOwner,
@@ -17,10 +18,11 @@ export async function releaseDevicePush(userId: string) {
   try {
     const endpoint = (await currentPushEndpoint()) ?? savedPushEndpoint();
     const owner = savedPushOwner();
-    if (!endpoint) return;
     let kept = false;
     try {
-      kept = (await releasePushForAccountAction(userId, endpoint)).kept;
+      kept = (
+        await releasePushForAccountAction(userId, endpoint, { legacy: canStillShowPush() })
+      ).kept;
     } catch (err) {
       console.error("[web-push] could not release this device", err);
     }

@@ -334,6 +334,9 @@ export async function resetPasswordAction(
       data: { passwordHash: await hashPassword(password) },
     }),
     prisma.passwordResetToken.deleteMany({ where: { userId: record.userId } }),
+    // Every device signs in again, and none gets alerts until it has.
+    prisma.session.deleteMany({ where: { userId: record.userId } }),
+    prisma.webPushSubscription.deleteMany({ where: { userId: record.userId } }),
   ]);
 
   await createSession(record.userId, { remember: true });

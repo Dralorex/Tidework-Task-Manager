@@ -374,7 +374,9 @@ export async function devicePushState(): Promise<"on" | "off" | "other"> {
     const sub = await currentSubscription();
     if (!sub || Notification.permission !== "granted" || read(OFF_KEY)) return "off";
     const who = await lookUpOwner(sub.endpoint).catch(() => undefined);
-    return who?.state === "other" ? "other" : "on";
+    if (who?.state === "other") return "other";
+    // "On" only when the server holds this address for this account.
+    return who?.state === "mine" ? "on" : "off";
   } catch {
     return "off";
   }
@@ -416,16 +418,40 @@ async function forgetEndpoint(endpoint: string) {
   return Boolean(res?.ok);
 }
 
+/** Whether an old subscription from this browser could still show alerts. */
+export function canStillShowPush() {
+  return typeof Notification !== "undefined" && Notification.permission === "granted";
+}
+
+/** How many rows couldn't be told apart from this device, or null on failure. */
+async function forgetThisDevice(): Promise<number | null> {
+  const res = await fetch("/api/push/subscribe", {
+    method: "DELETE",
+    credentials: "same-origin",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ thisDevice: true, legacy: canStillShowPush() }),
+  }).catch(() => null);
+  if (!res?.ok) return null;
+  return ((await res.json()) as { unidentified?: number }).unidentified ?? 0;
+}
+
 /** Turn off on this device, for good: it stays off until Enable is tapped. */
 export async function unsubscribeWebPush(): Promise<PushResult> {
   write(OFF_KEY, "1");
   const sub = await currentSubscription().catch(() => null);
   const endpoint = sub?.endpoint ?? read(ENDPOINT_KEY);
   const dropped = sub ? await sub.unsubscribe().catch(() => false) : true;
-  const forgotten = endpoint ? await forgetEndpoint(endpoint) : true;
+  const lost = endpoint ? null : await forgetThisDevice();
+  const forgotten = endpoint ? await forgetEndpoint(endpoint) : lost !== null;
   write(VAPID_KEY, null);
   write(OWNER_KEY, null);
   if (forgotten) write(ENDPOINT_KEY, null);
+  if (lost) {
+    return {
+      ok: false,
+      error: `This browser has lost its subscription, so ${lost} saved device(s) on your account couldn’t be checked against it and were left in place. Resetting your password removes them all.`,
+    };
+  }
   if (dropped && forgotten) return { ok: true };
   return {
     ok: false,

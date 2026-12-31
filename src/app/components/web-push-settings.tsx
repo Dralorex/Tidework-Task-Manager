@@ -36,6 +36,7 @@ function deviceLine(device: TestWebPushDevice, help: string) {
     sent: "sent — accepted by the push service",
     "no-subscription": `no subscription. ${help || "Tap Enable notifications here."}`,
     "other-account": `not sent. ${OTHER_ACCOUNT_HELP}`,
+    unsupported: "removed. Its saved address isn’t from a supported push service.",
     gone: `endpoint gone (${device.status}) and removed. Turn notifications on again on that device.`,
     error: `error ${device.status ?? "(no answer from the push service)"}`,
   }[device.outcome];
@@ -48,6 +49,8 @@ type ServerPushStatus = {
   source: "database" | "env" | "none";
   publicKeyPrefix: string | null;
   subscriptionCount: number;
+  /** Saved rows that look like this device's. */
+  onThisDevice?: number;
 };
 
 const justSaved: WebPushOverrideInfo = {
@@ -120,6 +123,7 @@ export function WebPushSettings({
         source?: "database" | "env" | "none";
         publicKeyPrefix?: string | null;
         subscriptionCount?: number;
+        onThisDevice?: number;
       };
       setServer({
         configured: Boolean(data.configured),
@@ -127,6 +131,7 @@ export function WebPushSettings({
         source: data.source ?? "none",
         publicKeyPrefix: data.publicKeyPrefix ?? null,
         subscriptionCount: Number(data.subscriptionCount ?? 0),
+        onThisDevice: Number(data.onThisDevice ?? 0),
       });
     } catch {
       /* ignore */
@@ -136,9 +141,11 @@ export function WebPushSettings({
   useEffect(() => {
     void (async () => {
       void refreshServerStatus();
-      void resubscribeIfPushKeyChanged().then((result) => {
+      // Repair first, so the state shown below is the state after it.
+      const repaired = resubscribeIfPushKeyChanged().then(async (result) => {
         // Another account's device has its own panel below.
         if (!result.ok && !result.ownedByOther) setError(result.error);
+        await refreshServerStatus();
       });
       const support = pushSupport();
       if (support.state !== "ready") {
@@ -146,6 +153,7 @@ export function WebPushSettings({
         setStatus(support.state);
         return;
       }
+      await repaired;
       setStatus(await devicePushState());
     })();
   }, []);
@@ -423,7 +431,7 @@ export function WebPushSettings({
                   </button>
                 </>
               )}
-              {status === "off" && savedPushEndpoint() ? (
+              {status === "off" && (savedPushEndpoint() || server.onThisDevice) ? (
                 <button
                   type="button"
                   disabled={busy}

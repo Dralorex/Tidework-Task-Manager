@@ -3,6 +3,7 @@ import { createECDH } from "crypto";
 import webpush from "web-push";
 import { prisma } from "@/lib/db";
 import { isPushServiceUrl } from "@/lib/push-subscription-rules";
+import { liveSubscriptions } from "@/lib/push-subscription-scope";
 
 export type WebPushPayload = {
   title: string;
@@ -174,7 +175,7 @@ export type WebPushDeviceResult = {
   endpoint: string;
   userAgent: string | null;
   /** "sent" means the push service accepted it, not that the phone showed it. */
-  outcome: "sent" | "gone" | "error";
+  outcome: "sent" | "gone" | "unsupported" | "error";
   /** HTTP status from the push service, when it answered. */
   status?: number;
 };
@@ -232,7 +233,7 @@ async function deliver(
   }
 
   const subs = await prisma.webPushSubscription.findMany({
-    where: { userId: { in: unique } },
+    where: { userId: { in: unique }, ...liveSubscriptions() },
   });
   if (subs.length === 0) {
     console.warn("[web-push] no subscriptions for users", unique.length);
@@ -251,11 +252,10 @@ async function deliver(
   const devices = await Promise.all(
     subs.map(async (sub): Promise<WebPushDeviceResult> => {
       const device = { id: sub.id, endpoint: sub.endpoint, userAgent: sub.userAgent };
-      // Rows saved before addresses were checked are not sent to blindly.
+      // Rows saved before addresses were checked are removed, never sent to.
       if (!isPushServiceUrl(sub.endpoint)) {
-        lastError = "Unsupported push address.";
-        console.error("[web-push] unsupported push address", sub.id);
-        return { ...device, outcome: "error" };
+        console.error("[web-push] removed unsupported push address", sub.id);
+        return { ...device, outcome: "unsupported" };
       }
       try {
         await webpush.sendNotification(
@@ -288,9 +288,10 @@ async function deliver(
   );
 
   const staleIds = devices.filter((d) => d.outcome === "gone").map((d) => d.id);
-  if (staleIds.length > 0) {
+  const unusable = devices.filter((d) => d.outcome === "unsupported").map((d) => d.id);
+  if (staleIds.length + unusable.length > 0) {
     await prisma.webPushSubscription.deleteMany({
-      where: { id: { in: staleIds } },
+      where: { id: { in: [...staleIds, ...unusable] } },
     });
   }
 
