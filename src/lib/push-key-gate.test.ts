@@ -357,6 +357,74 @@ describe("push key admin gate", { skip: skipDb }, async () => {
     }
   });
 
+  it("keeps the newer key source when an older status reply arrives late", async () => {
+    const { act, createElement } = await import("react");
+    const { createRoot } = await import("react-dom/client");
+    const { WebPushSettings } = await import("../app/components/web-push-settings");
+    const webpush = (await import("web-push")).default;
+    const env = webpush.generateVAPIDKeys();
+    process.env.WEB_PUSH_VAPID_PUBLIC_KEY = env.publicKey;
+    process.env.WEB_PUSH_VAPID_PRIVATE_KEY = env.privateKey;
+    signIn("admin");
+    await actions.saveWebPushVapidAction(null, keyForm(webpush.generateVAPIDKeys()));
+
+    const realFetch = globalThis.fetch;
+    const statusRoute = await import("../app/api/push/status/route");
+    // Replies asked for on load are read at once but delivered only when released.
+    let holding = true;
+    let held = 0;
+    let release = () => {};
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    globalThis.fetch = (async () => {
+      const late = holding;
+      const response = await statusRoute.GET();
+      if (late) {
+        held += 1;
+        await gate;
+      }
+      return response;
+    }) as typeof fetch;
+    dom.window.confirm = () => true;
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    const wait = () => new Promise((resolve) => setTimeout(resolve, 30));
+    const until = async (done: () => unknown) => {
+      for (let i = 0; i < 200 && !done(); i++) await act(wait);
+    };
+    try {
+      await act(async () =>
+        root.render(
+          createElement(WebPushSettings, {
+            canRepairKeys: true,
+            initialSource: "database",
+            initialOverride: await server.getWebPushOverrideInfo(),
+          }),
+        ),
+      );
+      await until(() => held >= 2);
+      assert.ok(held >= 1, "no status reply was held back");
+      holding = false;
+      const clear = [...host.querySelectorAll("button")].find(
+        (b) => b.textContent === "Clear database override",
+      )!;
+      await act(async () => clear.click());
+      await until(() => host.textContent!.includes("Keys in use: Vercel environment variables"));
+      assert.match(host.textContent!, /Keys in use: Vercel environment variables/);
+      // The replies from before the clear arrive now.
+      release();
+      await act(wait);
+      await act(wait);
+      assert.match(host.textContent!, /Keys in use: Vercel environment variables/);
+    } finally {
+      release();
+      await act(async () => root.unmount());
+      globalThis.fetch = realFetch;
+      delete process.env.WEB_PUSH_VAPID_PUBLIC_KEY;
+      delete process.env.WEB_PUSH_VAPID_PRIVATE_KEY;
+      signIn(null);
+    }
+  });
+
   it("unsubscribes the old browser subscription after the key changes", async () => {
     const { resubscribeIfPushKeyChanged } = await import("./web-push-client");
     const realFetch = globalThis.fetch;

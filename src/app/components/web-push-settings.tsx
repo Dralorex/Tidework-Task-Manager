@@ -1,7 +1,7 @@
 "use client";
 
 import type { WebPushOverrideInfo } from "@/lib/web-push-server";
-import { useEffect, useState, useTransition } from "react";
+import { useEffect, useRef, useState, useTransition } from "react";
 import {
   clearWebPushVapidOverrideAction,
   rotateWebPushVapidAction,
@@ -113,7 +113,10 @@ export function WebPushSettings({
   const [privateKey, setPrivateKey] = useState("");
   const [pending, startTransition] = useTransition();
 
+  const latestStatusRequest = useRef(0);
+
   async function refreshServerStatus() {
+    const request = ++latestStatusRequest.current;
     try {
       const res = await fetch("/api/push/status", { credentials: "same-origin" });
       if (!res.ok) return;
@@ -125,6 +128,8 @@ export function WebPushSettings({
         subscriptionCount?: number;
         onThisDevice?: number;
       };
+      // An older reply that arrives late must not undo a newer one.
+      if (request !== latestStatusRequest.current) return;
       setServer({
         configured: Boolean(data.configured),
         pairValid: data.pairValid !== false,
