@@ -10,6 +10,11 @@ import { isPlatformAdmin } from "@/lib/platform-admin";
 import { parseQuickSettings } from "@/lib/quick-settings";
 import { personLabel } from "@/lib/utils";
 
+export const metadata = {
+  title: "Profile",
+  description: "Account profile and birthday.",
+};
+
 export default async function ProfilePage() {
   const user = await getCurrentUser();
   if (!user) redirect("/login");

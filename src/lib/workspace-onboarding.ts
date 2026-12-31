@@ -44,6 +44,43 @@ export type WorkspaceOnboardingStep =
 /** High-level course choice after the welcome chooser. */
 export type OnboardingTrack = "full" | "short";
 
+/** Who is seeing first-run help in this workspace. */
+export type OnboardingAudience = "solo" | "owner" | "member";
+
+export function onboardingAudience(args: {
+  canEdit: boolean;
+  memberCount: number;
+}): OnboardingAudience {
+  if (!args.canEdit) return "member";
+  if (args.memberCount <= 1) return "solo";
+  return "owner";
+}
+
+export function onboardingChooserCopy(audience: OnboardingAudience) {
+  if (audience === "member") {
+    return {
+      title: "You’re in this workspace",
+      body: "Work lives in a workspace. Folders group that work. Open a folder, claim a task, do it, then submit it for review.",
+      full: "Got it — I’ll claim work from folders",
+      short: "Show me the short version",
+    };
+  }
+  if (audience === "owner") {
+    return {
+      title: "Set up this team workspace",
+      body: "A workspace holds the team. Folders nest the work. People claim a task, do it, and submit it for review. Invite members when you’re ready.",
+      full: "Yes — teach me the full course",
+      short: "I’m too busy to learn right now — give me the short version",
+    };
+  }
+  return {
+    title: "Start your workspace",
+    body: "You’re working solo. Create a folder, add a task, then claim it when you’re ready. Later, invite people into the same workspace.",
+    full: "Yes — teach me the full course",
+    short: "I’m too busy to learn right now — give me the short version",
+  };
+}
+
 export type OnboardingPrefStatus =
   | "unset"
   | "full"

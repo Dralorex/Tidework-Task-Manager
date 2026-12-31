@@ -88,7 +88,7 @@ function ensurePresence(
     listeners: new Set(),
     presence: opts.memberUsernames.map((m) => ({
       ...m,
-      online: false,
+      online: Boolean(opts.selfId) && m.userId === opts.selfId,
       typing: false,
     })),
     cleanup: null,
@@ -192,9 +192,37 @@ function ensurePresence(
  * Update typing flag on the shared Ably presence member (instant local fan-out).
  * Neon typingAt is still written by setTypingAction for JSON/no-Ably fallback.
  */
+/** Keep the sender online in the members list while a message is in flight. */
+export function markLocalChatOnline(groupId: string) {
+  const entry = shared.get(groupId);
+  if (!entry?.selfUsername) return;
+  const next = entry.presence.map((member) =>
+    member.username === entry.selfUsername
+      ? { ...member, online: true }
+      : member,
+  );
+  entry.presence = next;
+  for (const listener of entry.listeners) listener(next);
+  if (!entry.channel) return;
+  const data = { username: entry.selfUsername, typing: false };
+  void entry.channel.presence.update(data).catch(() => {
+    void entry.channel?.presence.enter(data).catch(() => {});
+  });
+}
+
 export function setLocalChatTyping(groupId: string, typing: boolean) {
   const entry = shared.get(groupId);
-  if (!entry?.channel) return;
+  if (!entry) return;
+  if (entry.selfUsername) {
+    const next = entry.presence.map((member) =>
+      member.username === entry.selfUsername
+        ? { ...member, online: true, typing: false }
+        : member,
+    );
+    entry.presence = next;
+    for (const listener of entry.listeners) listener(next);
+  }
+  if (!entry.channel) return;
   const data = { username: entry.selfUsername, typing };
   void entry.channel.presence.update(data).catch(() => {
     void entry.channel?.presence.enter(data).catch(() => {});
@@ -214,7 +242,7 @@ export function useChatPresence(
   const [presence, setPresence] = useState<ChatPresenceMember[]>(() =>
     memberUsernames.map((m) => ({
       ...m,
-      online: false,
+      online: Boolean(selfId) && m.userId === selfId,
       typing: false,
     })),
   );

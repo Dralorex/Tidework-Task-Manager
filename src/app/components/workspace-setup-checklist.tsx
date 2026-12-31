@@ -272,8 +272,8 @@ export function WorkspaceSetupChecklist({
 
       {step === "folder-accessible" ? (
         <OnboardingPrompt
-          title="Always accessible"
-          body="Optional: let anyone open this folder even when roles are set. Then add the folder."
+          title="Always viewable"
+          body="Optional: let anyone view this folder. Create, edit, and claim still need a role. Then add the folder."
           actionLabel="Toggle Always Accessible"
           onAction={() => clickOnboardingStep("folder-accessible")}
           onNext={() => setStep("folder-submit")}

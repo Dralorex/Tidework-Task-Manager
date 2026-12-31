@@ -3,6 +3,11 @@ import { redirect } from "next/navigation";
 import { EmailPreferencesForm } from "@/app/components/email-preferences-form";
 import { getCurrentUser } from "@/lib/auth";
 
+export const metadata = {
+  title: "Email preferences",
+  description: "Choose which Rowgon emails you receive.",
+};
+
 export default async function EmailPreferencesPage() {
   const user = await getCurrentUser();
   if (!user) redirect("/login");

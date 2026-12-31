@@ -4,6 +4,11 @@ import { SettingsLinkRow } from "@/app/components/settings-link-row";
 import { getCurrentUser } from "@/lib/auth";
 import { parseQuickSettings, QUICK_SETTING_LINKS } from "@/lib/quick-settings";
 
+export const metadata = {
+  title: "Settings",
+  description: "App preferences for this account.",
+};
+
 export default async function SettingsPage() {
   const user = await getCurrentUser();
   if (!user) redirect("/login");

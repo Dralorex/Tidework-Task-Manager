@@ -5,6 +5,11 @@ import { signUpAction } from "@/app/actions/auth";
 import { getCurrentUser } from "@/lib/auth";
 import { redirect } from "next/navigation";
 
+export const metadata = {
+  title: "Create account",
+  description: "Create a Rowgon account with a username and password.",
+};
+
 export default async function SignUpPage({
   searchParams,
 }: {

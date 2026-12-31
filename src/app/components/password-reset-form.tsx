@@ -1,6 +1,6 @@
 "use client";
 
-import { useActionState, useEffect, useState } from "react";
+import { useActionState, useState } from "react";
 import { useFormStatus } from "react-dom";
 import {
   requestPasswordResetAction,
@@ -9,6 +9,7 @@ import {
 } from "@/app/actions/auth";
 import { EmailShortcutChips } from "@/app/components/email-field";
 import { PasswordFields } from "@/app/components/password-fields";
+import { PASSWORD_RESET_NEUTRAL_MESSAGE } from "@/lib/password-reset";
 
 function SubmitButton({ label }: { label: string }) {
   const { pending } = useFormStatus();
@@ -28,9 +29,11 @@ function SubmitButton({ label }: { label: string }) {
  * on the website (no email link).
  */
 export function PasswordResetForm() {
-  const [step, setStep] = useState<"request" | "confirm">("request");
   const [identifier, setIdentifier] = useState("");
-  const [devCode, setDevCode] = useState<string | null>(null);
+  const [identifierFocused, setIdentifierFocused] = useState(false);
+  const [requestDismissed, setRequestDismissed] = useState<ActionResult | null>(
+    null,
+  );
   const [requestState, requestAction] = useActionState(
     requestPasswordResetAction,
     null as ActionResult | null,
@@ -39,18 +42,13 @@ export function PasswordResetForm() {
     resetPasswordAction,
     null as ActionResult | null,
   );
+  const confirming = Boolean(requestState?.ok) && requestState !== requestDismissed;
+  const devCode =
+    confirming && requestState && "resetCode" in requestState
+      ? requestState.resetCode ?? null
+      : null;
 
-  useEffect(() => {
-    if (!requestState?.ok) return;
-    setStep("confirm");
-    setDevCode(
-      "resetCode" in requestState && requestState.resetCode
-        ? requestState.resetCode
-        : null,
-    );
-  }, [requestState]);
-
-  if (step === "confirm") {
+  if (confirming) {
     return (
       <div className="flex w-full flex-col gap-4">
         <p className="text-sm text-[#0A3D45]/75">
@@ -70,8 +68,7 @@ export function PasswordResetForm() {
           </p>
         ) : (
           <p className="rounded-lg bg-[#3DBEAB]/15 px-3 py-2 text-sm text-[#0A3D45]">
-            If that account has an email, we sent a 6-digit code. Check your
-            inbox (and spam).
+            {PASSWORD_RESET_NEUTRAL_MESSAGE}
           </p>
         )}
         <form className="flex w-full flex-col gap-4" action={resetAction}>
@@ -108,8 +105,7 @@ export function PasswordResetForm() {
           type="button"
           className="text-sm text-[#0A3D45]/70 underline-offset-2 hover:underline"
           onClick={() => {
-            setStep("request");
-            setDevCode(null);
+            setRequestDismissed(requestState);
           }}
         >
           Use a different account
@@ -117,8 +113,6 @@ export function PasswordResetForm() {
       </div>
     );
   }
-
-  const [identifierFocused, setIdentifierFocused] = useState(false);
 
   return (
     <form className="flex w-full flex-col gap-4" action={requestAction}>

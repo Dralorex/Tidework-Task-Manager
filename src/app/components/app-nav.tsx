@@ -221,7 +221,7 @@ export function AppNav({
   );
 
   return (
-    <header className="sticky top-0 z-20 border-b border-[color:var(--tide-deep)]/10 bg-[color:var(--header-bg)] backdrop-blur-md">
+    <header className="app-header sticky top-0 z-30 border-b border-[color:var(--tide-deep)]/10 bg-[color:var(--header-bg)]">
       <div className="mx-auto max-w-6xl px-3 pt-2.5 pb-2 md:hidden">
         <div className="flex items-center justify-between gap-3">
           <Link

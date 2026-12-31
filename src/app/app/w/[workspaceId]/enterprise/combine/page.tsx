@@ -7,6 +7,11 @@ import { siblingWorkspaces, topLevelFolderPreview } from "@/lib/enterprise-works
 import { isOwnerOnlyAction, requireMembership } from "@/lib/permissions";
 import { openUndoBatches } from "@/lib/undo";
 
+export const metadata = {
+  title: "Combine workspaces",
+  description: "Combine sibling workspaces.",
+};
+
 export default async function CombineWorkspacesPage({
   params,
   searchParams,

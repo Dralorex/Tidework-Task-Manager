@@ -35,7 +35,7 @@ function daysFromNow(days: number) {
   return d;
 }
 
-// --- Urgency /100 ---
+// --- Urgency ---
 assert.equal(PRIORITY_WEIGHT.CRITICAL, 80);
 assert.equal(PRIORITY_WEIGHT.MINIMAL, 10);
 assert.equal(urgencyParts("MEDIUM", null).total, 40);
@@ -55,6 +55,11 @@ assert.equal(urgencyLevel(10), "calm");
 assert.equal(urgencyLevel(40), "medium");
 assert.equal(urgencyLevel(80), "critical");
 assert.ok(urgencyScore("CRITICAL", daysFromNow(-1)) >= 80);
+assert.ok(
+  urgencyScore("CRITICAL", daysFromNow(-1)) >
+    urgencyScore("MINIMAL", daysFromNow(-1)),
+  "Critical overdue must rank above Minimal overdue",
+);
 
 // Far out → little date pressure
 assert.ok(duePressure(daysFromNow(28)) <= 1);

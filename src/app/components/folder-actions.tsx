@@ -1,5 +1,7 @@
 "use client";
 
+import { isNextRedirectError } from "@/lib/next-redirect";
+
 import { useEffect, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import {
@@ -26,6 +28,7 @@ export function FolderActions({
   alwaysAccessible = false,
   moveOptions = [],
   currentParentId = null,
+  folderUpdatedAt = "",
 }: {
   workspaceId: string;
   folderId: string;
@@ -36,6 +39,7 @@ export function FolderActions({
   hideFromUnauthorized?: boolean;
   alwaysVisible?: boolean;
   alwaysAccessible?: boolean;
+  folderUpdatedAt?: string;
   /** Nest destinations (self + descendants already excluded). */
   moveOptions?: FolderMoveOption[];
   currentParentId?: string | null;
@@ -60,12 +64,18 @@ export function FolderActions({
   const [pending, startTransition] = useTransition();
   const router = useRouter();
 
+  // What was last saved. It leads the props when a refresh fails.
+  const [savedName, setSavedName] = useState(folderName);
+  const [savedParentId, setSavedParentId] = useState(currentParentId ?? "");
+
   useEffect(() => {
     setName(folderName);
+    setSavedName(folderName);
   }, [folderName]);
 
   useEffect(() => {
     setMoveParentId(currentParentId ?? "");
+    setSavedParentId(currentParentId ?? "");
   }, [currentParentId]);
 
   useEffect(() => {
@@ -76,36 +86,72 @@ export function FolderActions({
     setAlwaysAccess(alwaysAccessible);
   }, [requiredRoleIds, hideFromUnauthorized, alwaysVisible, alwaysAccessible]);
 
-  async function saveRename(e: React.FormEvent) {
-    e.preventDefault();
-    e.stopPropagation();
-    const fd = new FormData();
-    fd.set("workspaceId", workspaceId);
-    fd.set("folderId", folderId);
-    fd.set("name", name.trim());
-    const result = await renameFolderAction(null, fd);
-    if (result?.ok) {
-      setRenaming(false);
-      setOpen(false);
+  /** The change is already saved, so a failed refresh is not a failed change. */
+  function refreshAfterSave() {
+    try {
       router.refresh();
-    } else if (result && !result.ok) {
-      alert(result.error);
+    } catch (error) {
+      if (isNextRedirectError(error)) throw error;
+      alert("Saved. Reload if the page does not update.");
     }
   }
 
-  async function remove() {
-    if (!confirmDelete(`folder “${folderName}” and everything inside it`)) {
+  /** A redirect is Next's to handle, so it is never reported as a failure. */
+  function reportUnlessRedirect(error: unknown, message: string) {
+    if (isNextRedirectError(error)) throw error;
+    alert(message);
+  }
+
+  function saveRename(e: React.FormEvent) {
+    e.preventDefault();
+    e.stopPropagation();
+    const next = name.trim();
+    const fd = new FormData();
+    fd.set("workspaceId", workspaceId);
+    fd.set("folderId", folderId);
+    fd.set("name", next);
+    startTransition(async () => {
+      let result;
+      try {
+        result = await renameFolderAction(null, fd);
+      } catch (error) {
+        reportUnlessRedirect(error, "Could not rename that folder.");
+        return;
+      }
+      if (!result?.ok) {
+        alert(result?.error ?? "Could not rename that folder.");
+        return;
+      }
+      setName(next);
+      setSavedName(next);
+      setRenaming(false);
+      setOpen(false);
+      refreshAfterSave();
+    });
+  }
+
+  function remove() {
+    if (!confirmDelete(`folder “${savedName}” and everything inside it`)) {
       return;
     }
     const fd = new FormData();
     fd.set("workspaceId", workspaceId);
     fd.set("folderId", folderId);
-    const result = await deleteFolderAction(null, fd);
-    setOpen(false);
-    if (result?.ok) {
-      if (result.resetUrl) router.push(result.resetUrl);
-      else router.refresh();
-    } else if (result && !result.ok) alert(result.error);
+    startTransition(async () => {
+      let result;
+      try {
+        result = await deleteFolderAction(null, fd);
+      } catch (error) {
+        setOpen(false);
+        reportUnlessRedirect(error, "Could not delete that folder.");
+        return;
+      }
+      setOpen(false);
+      if (result?.ok) {
+        if (result.resetUrl) router.push(result.resetUrl);
+        else refreshAfterSave();
+      } else alert(result?.error ?? "Could not delete that folder.");
+    });
   }
 
   function saveAccess() {
@@ -121,14 +167,24 @@ export function FolderActions({
       fd.set("hideFromUnauthorized", hideUnauthorized ? "1" : "0");
       fd.set("alwaysVisible", alwaysShow ? "1" : "0");
       fd.set("alwaysAccessible", alwaysAccess ? "1" : "0");
-      const result = await setFolderRolesAction(null, fd);
-      if (result && !result.ok) {
-        setError(result.error);
+      if (folderUpdatedAt) fd.set("expectedUpdatedAt", folderUpdatedAt);
+      let result = await setFolderRolesAction(null, fd);
+      if (!result) {
+        setError("Could not save folder access. Try again.");
+        return;
+      }
+      if (!result.ok && result.needsConfirm) {
+        if (!window.confirm(result.error)) return;
+        fd.set("confirmRestrict", result.confirmKey ?? "");
+        result = await setFolderRolesAction(null, fd);
+      }
+      if (!result || !result.ok) {
+        setError(result?.error ?? "Could not save folder access. Try again.");
         return;
       }
       setOpen(false);
       setPanel("menu");
-      router.refresh();
+      refreshAfterSave();
     });
   }
 
@@ -136,7 +192,7 @@ export function FolderActions({
     setOpen(false);
     setPanel("menu");
     setError(null);
-    setMoveParentId(currentParentId ?? "");
+    setMoveParentId(savedParentId);
     setSelected(new Set(requiredRoleIds));
     setAccessMode(requiredRoleIds.length === 0 ? "all" : "roles");
     setHideUnauthorized(hideFromUnauthorized);
@@ -151,13 +207,22 @@ export function FolderActions({
       fd.set("workspaceId", workspaceId);
       fd.set("folderId", folderId);
       fd.set("parentId", moveParentId);
-      const result = await moveFolderAction(null, fd);
-      if (result && !result.ok) {
-        setError(result.error);
+      let result;
+      try {
+        result = await moveFolderAction(null, fd);
+      } catch (error) {
+        if (isNextRedirectError(error)) throw error;
+        setError("Could not move that folder.");
         return;
       }
-      close();
-      router.refresh();
+      if (!result || !result.ok) {
+        setError(result?.error ?? "Could not move that folder.");
+        return;
+      }
+      setSavedParentId(moveParentId);
+      setOpen(false);
+      setPanel("menu");
+      refreshAfterSave();
     });
   }
 
@@ -189,7 +254,7 @@ export function FolderActions({
             onClick={(e) => {
               e.stopPropagation();
               setRenaming(false);
-              setName(folderName);
+              setName(savedName);
             }}
           >
             Cancel
@@ -240,7 +305,7 @@ export function FolderActions({
                   role="menuitem"
                   className={menuItemClass()}
                   onClick={() => {
-                    setMoveParentId(currentParentId ?? "");
+                    setMoveParentId(savedParentId);
                     setPanel("move");
                   }}
                 >
@@ -261,7 +326,7 @@ export function FolderActions({
                 type="button"
                 role="menuitem"
                 className={menuItemClass(true)}
-                onClick={() => void remove()}
+                onClick={remove}
               >
                 Delete
               </button>
@@ -271,7 +336,7 @@ export function FolderActions({
           {panel === "move" ? (
             <div className="max-h-80 space-y-2 overflow-y-auto px-3 py-2">
               <p className="text-[11px] font-semibold uppercase tracking-wide text-[color:var(--tide-deep)]/45">
-                Nest “{folderName}” under
+                Nest “{savedName}” under
               </p>
               <select
                 value={moveParentId}
@@ -314,7 +379,7 @@ export function FolderActions({
           {panel === "access" ? (
             <div className="max-h-80 space-y-2 overflow-y-auto px-3 py-2">
               <p className="text-[11px] font-semibold uppercase tracking-wide text-[color:var(--tide-deep)]/45">
-                Who can open “{folderName}”
+                Who can open “{savedName}”
               </p>
               <label className="flex items-center gap-2 text-sm text-[color:var(--tide-deep)]">
                 <input
@@ -403,9 +468,9 @@ export function FolderActions({
                     onChange={(e) => setAlwaysAccess(e.target.checked)}
                   />
                   <span>
-                    Always accessible
+                    Always viewable
                     <span className="mt-0.5 block text-[11px] font-normal text-[color:var(--tide-deep)]/55">
-                      Anyone can open this folder even when roles are set.
+                      Anyone can view this folder. Create, edit, and claim still need a role.
                     </span>
                   </span>
                 </label>

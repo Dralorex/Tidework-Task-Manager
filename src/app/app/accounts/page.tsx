@@ -1,11 +1,17 @@
 import { getAccountRosterPublic } from "@/lib/account-roster";
 import { getCurrentUser } from "@/lib/auth";
-import { switchAccountAction, removeDeviceAccountAction } from "@/app/actions/accounts";
+import { switchAccountAction } from "@/app/actions/accounts";
+import { RemoveDeviceAccountForm } from "@/app/components/remove-device-account-form";
 import { InlineActionForm } from "@/app/components/forms";
 import { SettingsChrome } from "@/app/components/settings-chrome";
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { parseQuickSettings } from "@/lib/quick-settings";
+
+export const metadata = {
+  title: "Accounts",
+  description: "Switch between accounts on this device.",
+};
 
 export default async function AccountsPage() {
   const user = await getCurrentUser();
@@ -55,13 +61,7 @@ export default async function AccountsPage() {
                     <input type="hidden" name="userId" value={account.userId} />
                   </InlineActionForm>
                 ) : null}
-                <InlineActionForm
-                  action={removeDeviceAccountAction}
-                  submitLabel="Remove"
-                  className="flex"
-                >
-                  <input type="hidden" name="userId" value={account.userId} />
-                </InlineActionForm>
+                <RemoveDeviceAccountForm userId={account.userId} />
               </div>
             </li>
           ))}

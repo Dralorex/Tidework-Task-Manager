@@ -13,6 +13,7 @@ import {
 } from "@/app/actions/social";
 import {
   ChatTypingLine,
+  markLocalChatOnline,
   setLocalChatTyping,
 } from "@/app/components/chat-presence";
 import { highlightMessageParts, type TaskLinkInfo } from "@/lib/task-links";
@@ -240,6 +241,7 @@ export function ChatComposer({
     requestAnimationFrame(() => inputRef.current?.focus());
 
     setSending(true);
+    markLocalChatOnline(groupId);
     try {
       const fd = new FormData();
       fd.set("groupId", groupId);
@@ -345,10 +347,10 @@ export function ChatComposer({
         </div>
         <button
           type="submit"
-          disabled={!body.trim()}
+          disabled={sending || !body.trim()}
           className="tide-btn-primary min-h-11 text-sm disabled:opacity-60"
         >
-          Send
+          {sending ? "Sending…" : "Send"}
         </button>
       </form>
       {sendError ? (

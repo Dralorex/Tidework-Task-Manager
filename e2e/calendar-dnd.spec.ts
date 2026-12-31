@@ -1,9 +1,13 @@
 import { execFileSync } from "node:child_process";
 import { expect, test } from "@playwright/test";
+import {
+  canSeedTestDatabase,
+  clearFixtureAuth,
+  readFixtureAuth,
+} from "./fixtures/guard";
 
 type Fixture = {
-  cookieName: string;
-  cookieValue: string;
+  userId: string;
   eventId: string;
   recordId: string;
   fromDay: string;
@@ -38,11 +42,18 @@ test.describe("calendar HTML5 day drag", () => {
     page,
     context,
   }) => {
-    const fixture = seedFixture();
+    test.skip(
+      !canSeedTestDatabase(),
+      "Needs E2E_ALLOW_TEST_DB=1 and a local or test-named database.",
+    );
+    let fixture: Fixture | undefined;
+    try {
+    fixture = seedFixture();
+    const auth = readFixtureAuth("calendar");
     await context.addCookies([
       {
-        name: fixture.cookieName,
-        value: fixture.cookieValue,
+        name: auth.cookieName,
+        value: auth.cookieValue,
         domain: "127.0.0.1",
         path: "/",
         httpOnly: true,
@@ -51,18 +62,23 @@ test.describe("calendar HTML5 day drag", () => {
     ]);
 
     await page.goto("/app/calendar?view=month");
-    await expect(page.getByText("E2E drag me")).toBeVisible();
-
     await expect(
-      page.locator(
-        `[data-day="${fixture.fromDay}"] [data-event-id="${fixture.eventId}"]`,
-      ),
+      page
+        .locator(
+          `[data-day="${fixture!.fromDay}"] [data-event-id="${fixture!.eventId}"]`,
+        )
+        .filter({ visible: true }),
     ).toBeVisible();
 
     await page.evaluate(
       ({ eventId, toDay }) => {
-        const src = document.querySelector(`[data-event-id="${eventId}"]`);
-        const dst = document.querySelector(`[data-day="${toDay}"]`);
+        const visible = (selector: string) =>
+          [...document.querySelectorAll(selector)].find((node) => {
+            const rect = node.getBoundingClientRect();
+            return rect.width > 0 && rect.height > 0;
+          }) ?? null;
+        const src = visible(`[data-event-id="${eventId}"]`);
+        const dst = visible(`[data-day="${toDay}"]`);
         if (!src || !dst) {
           throw new Error(`Missing drag nodes: src=${!!src} dst=${!!dst}`);
         }
@@ -104,16 +120,24 @@ test.describe("calendar HTML5 day drag", () => {
           }),
         );
       },
-      { eventId: fixture.eventId, toDay: fixture.toDay },
+      { eventId: fixture!.eventId, toDay: fixture!.toDay },
     );
 
     await expect(
-      page.locator(
-        `[data-day="${fixture.toDay}"] [data-event-id="${fixture.eventId}"]`,
-      ),
+      page
+        .locator(
+          `[data-day="${fixture!.toDay}"] [data-event-id="${fixture!.eventId}"]`,
+        )
+        .filter({ visible: true }),
     ).toBeVisible({ timeout: 15_000 });
     await expect(page.getByText("Saving…")).toHaveCount(0);
 
-    expect(readSavedDay(fixture.recordId)).toBe(fixture.toDay);
+    expect(readSavedDay(fixture!.recordId)).toBe(fixture!.toDay);
+    } finally {
+      if (fixture?.userId) {
+        runTsx("e2e/fixtures/cleanup-user.ts", [fixture.userId]);
+      }
+      clearFixtureAuth("calendar");
+    }
   });
 });

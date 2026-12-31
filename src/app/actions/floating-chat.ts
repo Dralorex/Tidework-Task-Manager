@@ -3,6 +3,7 @@
 import { requireUser } from "@/lib/auth";
 import { prisma } from "@/lib/db";
 import { personLabel } from "@/lib/utils";
+import { syncWorkspaceGroupsForUser } from "@/lib/workspace-group-chats";
 
 export type FloatingChatSummary = {
   id: string;
@@ -49,6 +50,7 @@ export async function loadFloatingChatListAction(): Promise<{
   chats: FloatingChatSummary[];
 } | { ok: false; error: string }> {
   const user = await requireUser();
+  await syncWorkspaceGroupsForUser(user.id);
 
   const [memberships, unreadRows] = await Promise.all([
     prisma.chatMember.findMany({

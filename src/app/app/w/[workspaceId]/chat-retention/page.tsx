@@ -6,6 +6,11 @@ import { prisma } from "@/lib/db";
 import { parseChatRetention } from "@/lib/chat-retention";
 import { canManagePeople, requireMembership } from "@/lib/permissions";
 
+export const metadata = {
+  title: "Chat retention",
+  description: "How long workspace chat is kept.",
+};
+
 export default async function ChatRetentionPage({
   params,
 }: {

@@ -3,7 +3,12 @@ export const LEGACY_THEME_COOKIE = "tidework_theme";
 /** Once set, cookie value `burn` means dark-ember Burn (not the old soft theme). */
 export const THEME_MIGRATION_COOKIE = "rowgon_theme_v2";
 
-export type DisplayThemeGroup = "recommended" | "classic" | "fun" | "owners";
+export type DisplayThemeGroup =
+  | "recommended"
+  | "classic"
+  | "fun"
+  | "owners"
+  | "access";
 
 export const DISPLAY_THEME_GROUPS: {
   id: DisplayThemeGroup;
@@ -29,6 +34,11 @@ export const DISPLAY_THEME_GROUPS: {
     id: "owners",
     label: "Owner's Choice",
     description: "A stark signature look — pure black and blood red.",
+  },
+  {
+    id: "access",
+    label: "Access",
+    description: "High-contrast looks that do not rely on red and green.",
   },
 ];
 
@@ -86,6 +96,12 @@ export const DISPLAY_THEMES = [
     label: "Owner's Choice",
     description: "Pure black with maroon blood-red lines and text.",
     group: "owners",
+  },
+  {
+    id: "colorblind",
+    label: "Colorblind",
+    description: "Blue and orange status colors, with labels kept on every chip.",
+    group: "access",
   },
 ] as const;
 

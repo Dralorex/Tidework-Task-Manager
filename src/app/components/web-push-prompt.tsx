@@ -7,6 +7,7 @@ import {
   isIosDevice,
   isStandaloneDisplay,
   registerPushServiceWorker,
+  resubscribeIfPushKeyChanged,
   shouldAutoAskPush,
   subscribeWebPush,
   writePushPromptPref,
@@ -25,7 +26,15 @@ export function WebPushPrompt() {
   useEffect(() => {
     if (typeof window === "undefined") return;
 
-    void registerPushServiceWorker();
+    void registerPushServiceWorker().then(() => {
+      void resubscribeIfPushKeyChanged().then((result) => {
+        // Another account's device is shown in Settings, not as a failure here.
+        if (result.ok || result.ownedByOther) return;
+        // Without the panel a device that stopped receiving would say nothing.
+        setError(result.error);
+        setOpen(true);
+      });
+    });
 
     // iPhone / iPad Safari (or other) tab — guided Home Screen / notif help.
     if (isIosDevice() && !isStandaloneDisplay()) {

@@ -73,6 +73,14 @@ async function sumTaskBytes(workspaceIds: string[]) {
         WHERE t."workspaceId" IN (${ids})
           AND t."deletedAt" IS NULL
       ), 0)
+      + COALESCE((
+        SELECT SUM(octet_length(c."body"))
+        FROM "TaskComment" c
+        JOIN "Task" t ON t.id = c."taskId"
+        WHERE t."workspaceId" IN (${ids})
+          AND t."deletedAt" IS NULL
+          AND c."deletedAt" IS NULL
+      ), 0)
     )::bigint AS bytes
   `;
   return Number(rows[0]?.bytes ?? 0);

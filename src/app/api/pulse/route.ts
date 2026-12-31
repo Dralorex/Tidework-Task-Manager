@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { getCurrentUser } from "@/lib/auth";
 import { prisma } from "@/lib/db";
+import { loadMembershipFolderAccess } from "@/lib/folder-access";
 
 /** Lightweight fingerprint so clients can refresh when inbox/chat/tasks/roles change. */
 export async function GET() {
@@ -37,11 +38,10 @@ export async function GET() {
       }),
       prisma.membership.findMany({
         where: { userId: user.id },
-        select: { workspaceId: true, role: true, updatedAt: true },
+        select: { id: true, workspaceId: true, role: true, updatedAt: true },
       }),
     ]);
 
-  const workspaceIds = memberships.map((m) => m.workspaceId);
   const membershipStamp = memberships
     .map(
       (m) =>
@@ -50,19 +50,32 @@ export async function GET() {
     .sort()
     .join(",");
 
+  const visibleFolderIds = (
+    await Promise.all(
+      memberships.map(async (membership) => {
+        const access = await loadMembershipFolderAccess({
+          workspaceId: membership.workspaceId,
+          membershipId: membership.id,
+          membershipRole: membership.role,
+        });
+        return [...access.accessibleFolderIds];
+      }),
+    )
+  ).flat();
+
   const latestTask =
-    workspaceIds.length > 0
+    visibleFolderIds.length > 0
       ? await prisma.task.findFirst({
-          where: { workspaceId: { in: workspaceIds } },
+          where: { folderId: { in: visibleFolderIds } },
           orderBy: { updatedAt: "desc" },
           select: { id: true, updatedAt: true },
         })
       : null;
 
   const latestFolder =
-    workspaceIds.length > 0
+    visibleFolderIds.length > 0
       ? await prisma.folder.findFirst({
-          where: { workspaceId: { in: workspaceIds } },
+          where: { id: { in: visibleFolderIds } },
           orderBy: { updatedAt: "desc" },
           select: { id: true, updatedAt: true },
         })

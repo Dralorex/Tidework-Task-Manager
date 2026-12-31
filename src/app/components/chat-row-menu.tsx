@@ -26,6 +26,7 @@ export function ChatRowMenu({
   isDirect,
   canDelete,
   canEditMembers = false,
+  canLeave = true,
   isClosed = false,
   listTab = "groups",
   currentMembers = [],
@@ -37,6 +38,7 @@ export function ChatRowMenu({
   isDirect: boolean;
   canDelete: boolean;
   canEditMembers?: boolean;
+  canLeave?: boolean;
   /** Closed DMs stay readable but aren't closable again. */
   isClosed?: boolean;
   listTab?: "dms" | "groups" | "workspace-groups";
@@ -142,7 +144,7 @@ export function ChatRowMenu({
                 Edit members
               </button>
             ) : null}
-            {!(isDirect && isClosed) ? (
+            {canLeave && !(isDirect && isClosed) ? (
               <button
                 type="button"
                 role="menuitem"

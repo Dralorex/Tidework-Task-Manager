@@ -6,6 +6,11 @@ import { prisma } from "@/lib/db";
 import { isPlatformAdmin } from "@/lib/platform-admin";
 import { personLabel } from "@/lib/utils";
 
+export const metadata = {
+  title: "Plan codes",
+  description: "Admin plan codes.",
+};
+
 function accountsForCode(
   redemptions: {
     userId: string | null;

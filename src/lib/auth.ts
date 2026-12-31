@@ -143,6 +143,20 @@ export const getCurrentUser = cache(async function getCurrentUser() {
   return session.user;
 });
 
+/** The running sign-in behind this request. */
+export async function getCurrentSessionId() {
+  const cookieStore = await cookies();
+  const token =
+    cookieStore.get(SESSION_COOKIE)?.value ??
+    cookieStore.get(LEGACY_SESSION_COOKIE)?.value;
+  if (!token) return null;
+  const session = await prisma.session.findFirst({
+    where: { token, expiresAt: { gt: new Date() } },
+    select: { id: true },
+  });
+  return session?.id ?? null;
+}
+
 export async function requireUser() {
   const user = await getCurrentUser();
   if (!user) throw new Error("UNAUTHORIZED");

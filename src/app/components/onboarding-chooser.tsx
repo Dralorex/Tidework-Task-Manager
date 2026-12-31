@@ -1,22 +1,23 @@
 "use client";
 
 import { useWorkspaceOnboarding } from "@/app/components/workspace-onboarding-context";
+import { onboardingChooserCopy } from "@/lib/workspace-onboarding";
 
 /** First-run gate: full course, short course, hard no, or soft “I’m all set”. */
 export function OnboardingChooser() {
-  const { needsChooser, chooseTrack, decline } = useWorkspaceOnboarding();
+  const { needsChooser, chooseTrack, decline, audience } =
+    useWorkspaceOnboarding();
 
   if (!needsChooser) return null;
+
+  const copy = onboardingChooserCopy(audience);
 
   return (
     <div className="tide-panel mt-6 border border-[#1a7a82]/30 p-5 animate-tide-rise sm:p-6">
       <h2 className="font-[family-name:var(--font-display)] text-2xl text-[#0A3D45]">
-        Hey — this looks like a new account
+        {copy.title}
       </h2>
-      <p className="mt-2 max-w-xl text-sm text-[#0A3D45]/75">
-        Want help getting started? We can walk you through Rowgon — roles,
-        folders, tasks, and where people live.
-      </p>
+      <p className="mt-2 max-w-xl text-sm text-[#0A3D45]/75">{copy.body}</p>
 
       <div className="mt-5 flex flex-col gap-2.5">
         <button
@@ -24,15 +25,17 @@ export function OnboardingChooser() {
           onClick={() => chooseTrack("full")}
           className="tide-btn-primary w-full justify-center text-left sm:text-center"
         >
-          Yes — teach me the full course
+          {copy.full}
         </button>
-        <button
-          type="button"
-          onClick={() => chooseTrack("short")}
-          className="tide-btn-secondary w-full justify-center"
-        >
-          I’m too busy to learn right now — give me the short version
-        </button>
+        {audience === "member" ? null : (
+          <button
+            type="button"
+            onClick={() => chooseTrack("short")}
+            className="tide-btn-secondary w-full justify-center"
+          >
+            {copy.short}
+          </button>
+        )}
         <button
           type="button"
           onClick={() => decline("hard")}

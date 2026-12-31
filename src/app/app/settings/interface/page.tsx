@@ -6,6 +6,11 @@ import { prisma } from "@/lib/db";
 import { parsePersonalInterfacePrefs } from "@/lib/interface-prefs";
 import { parseQuickSettings } from "@/lib/quick-settings";
 
+export const metadata = {
+  title: "Interface",
+  description: "Layout and onboarding preferences.",
+};
+
 export default async function InterfaceSettingsPage() {
   const user = await getCurrentUser();
   if (!user) redirect("/login");

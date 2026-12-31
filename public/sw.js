@@ -43,9 +43,9 @@ self.addEventListener("push", (event) => {
       body: data.body || "",
       icon: "/brand/rowgon-512.png",
       badge: "/brand/favicon-32.png",
-      tag: data.tag || "rowgon",
+      // A shared fallback tag would let each alert silently replace the last.
+      ...(data.tag ? { tag: data.tag, renotify: true } : {}),
       data: { url: data.url || "/app/notifications" },
-      renotify: Boolean(data.tag),
     }),
   );
 });
@@ -88,6 +88,54 @@ self.addEventListener("notificationclick", (event) => {
       if (self.clients.openWindow) {
         await self.clients.openWindow(url);
       }
+    })(),
+  );
+});
+
+function keyBytes(base64) {
+  const padded = (base64 + "=".repeat((4 - (base64.length % 4)) % 4))
+    .replace(/-/g, "+")
+    .replace(/_/g, "/");
+  return Uint8Array.from(atob(padded), (c) => c.charCodeAt(0));
+}
+
+/** The browser replaced or expired the subscription: save a new one. */
+self.addEventListener("pushsubscriptionchange", (event) => {
+  event.waitUntil(
+    (async () => {
+      // Replace it only for the account that owns the old one. Signed out, or
+      // signed in as someone else, nothing is created: opening the app as the
+      // owner restores it.
+      const oldEndpoint = event.oldSubscription?.endpoint;
+      if (!oldEndpoint) return;
+      const check = await fetch("/api/push/status", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ endpoint: oldEndpoint }),
+      });
+      if (!check.ok || (await check.json()).state !== "mine") return;
+      const res = await fetch("/api/push/vapid-public", { credentials: "same-origin" });
+      const { publicKey } = await res.json();
+      if (!publicKey) throw new Error("Push is not set up on the server.");
+      const subscription =
+        event.newSubscription ||
+        (await self.registration.pushManager.subscribe({
+          userVisibleOnly: true,
+          applicationServerKey: keyBytes(publicKey),
+        }));
+      const saved = await fetch("/api/push/subscribe", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          ...subscription.toJSON(),
+          sync: true,
+          oldEndpoint,
+        }),
+      });
+      // Reopening the app retries through the normal refresh.
+      if (!saved.ok) throw new Error(`Saving the new subscription failed (${saved.status}).`);
     })(),
   );
 });

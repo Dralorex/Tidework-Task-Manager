@@ -13,7 +13,6 @@ import {
   urgencyLabel,
   urgencyLevel,
   urgencyParts,
-  urgencyScore,
   urgencyTag,
   type UrgencyLevel,
 } from "@/lib/urgency";
@@ -32,13 +31,13 @@ export function TaskUrgencyEdge({
   priority: TaskPriority;
   dueDate: Date | null;
 }) {
-  const score = urgencyScore(priority, dueDate);
-  const level = urgencyLevel(score);
+  const parts = urgencyParts(priority, dueDate);
+  const level = urgencyLevel(parts.total);
   return (
     <span
       className="absolute inset-y-0 left-0 w-[4px] rounded-l-md"
       style={{ backgroundColor: URGENCY_EDGE[level] }}
-      title={`${urgencyLabel(level)} · ${formatTotalHover(score)}`}
+      title={`${urgencyLabel(level)} · ${formatTotalHover(parts.total, parts)}`}
       aria-hidden
     />
   );
@@ -81,12 +80,12 @@ export function UrgencyTag({
     return () => window.clearInterval(id);
   }, []);
 
-  const score = urgencyScore(priority, dueDate, now);
-  const level = urgencyLevel(score);
+  const parts = urgencyParts(priority, dueDate, now);
+  const level = urgencyLevel(parts.total);
   return (
     <span
       className={`${CHIP_BASE} ${TAG_STYLES[level]}`}
-      title={formatTotalHover(score)}
+      title={formatTotalHover(parts.total, parts)}
     >
       {urgencyTag(level)}
     </span>
@@ -94,7 +93,7 @@ export function UrgencyTag({
 }
 
 /**
- * Base / Date / Total chips — level names on the face, /100 scores on hover only.
+ * Base / Date / Total chips — level names on the face, Base + Date = Total on hover.
  */
 export function UrgencyChips({
   priority,
@@ -144,7 +143,7 @@ export function UrgencyChips({
       {showTotal ? (
         <span
           className={`${CHIP_BASE} ${TAG_STYLES[level]}`}
-          title={formatTotalHover(total)}
+          title={formatTotalHover(total, { base, date })}
         >
           Total: {urgencyTag(level)}
         </span>

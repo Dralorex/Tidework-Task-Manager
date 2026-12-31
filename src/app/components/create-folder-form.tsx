@@ -84,11 +84,19 @@ export function CreateFolderForm({
               className="mt-0.5"
             />
             <span>
-              Always accessible
+              Always viewable
               <span className="mt-0.5 block text-[11px] font-normal text-[color:var(--tide-deep)]/50">
-                Anyone can open this folder even when roles are set.
+                Anyone can view this folder. Create, edit, and claim still need a role.
               </span>
             </span>
+          </label>
+          <label className="flex cursor-pointer items-start gap-2 text-xs text-[color:var(--tide-deep)]">
+            <input type="checkbox" name="grantReview" value="1" className="mt-0.5" />
+            <span>Selected roles can review</span>
+          </label>
+          <label className="flex cursor-pointer items-start gap-2 text-xs text-[color:var(--tide-deep)]">
+            <input type="checkbox" name="grantAdmin" value="1" className="mt-0.5" />
+            <span>Selected roles can admin</span>
           </label>
         </>
       ) : null}

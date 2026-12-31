@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 export type InviteFriendOption = {
   id: string;
@@ -44,6 +44,18 @@ export function FriendInvitePicker({
 
   const [query, setQuery] = useState("");
   const [selected, setSelected] = useState<Set<string>>(new Set());
+  const rootRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const form = rootRef.current?.closest("form");
+    if (!form) return;
+    function onReset() {
+      setQuery("");
+      setSelected(new Set());
+    }
+    form.addEventListener("reset", onReset);
+    return () => form.removeEventListener("reset", onReset);
+  }, []);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -70,7 +82,7 @@ export function FriendInvitePicker({
     }
 
     return (
-      <div className="space-y-2">
+      <div ref={rootRef} className="space-y-2">
         <input
           type="search"
           value={query}
@@ -133,7 +145,7 @@ export function FriendInvitePicker({
   }
 
   return (
-    <div className="space-y-2">
+    <div ref={rootRef} className="space-y-2">
       <input
         name={targetName}
         required={required}

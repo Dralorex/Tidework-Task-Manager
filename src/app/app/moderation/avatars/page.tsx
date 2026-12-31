@@ -7,6 +7,11 @@ import { isPlatformAdmin } from "@/lib/platform-admin";
 import { avatarCacheVersion } from "@/lib/avatar-version";
 import { personLabel } from "@/lib/utils";
 
+export const metadata = {
+  title: "Avatar review",
+  description: "Review pending profile pictures.",
+};
+
 export default async function AvatarModerationPage() {
   const user = await getCurrentUser();
   if (!user) redirect("/login");

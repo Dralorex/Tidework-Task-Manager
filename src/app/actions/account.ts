@@ -97,6 +97,13 @@ export async function confirmAccountDeletionAction(
     return { ok: false, error: "That code doesn’t match. Try again." };
   }
 
+  const workspaceIds = (
+    await prisma.membership.findMany({
+      where: { userId: user.id },
+      select: { workspaceId: true },
+    })
+  ).map((row) => row.workspaceId);
+
   const claimedTasks = await prisma.task.findMany({
     where: {
       assigneeId: user.id,
@@ -106,6 +113,9 @@ export async function confirmAccountDeletionAction(
     select: { id: true },
   });
 
+  // Invites that may still hold a seat are kept as scrubbed, unusable rows that
+  // carry the release marker, so the scheduled run can finish after a failure.
+  let releases: Array<{ id: string; workspaceId: string }> = [];
   await prisma.$transaction(async (tx) => {
     for (const task of claimedTasks) {
       await tx.task.update({
@@ -141,14 +151,47 @@ export async function confirmAccountDeletionAction(
       where: { subjectId: user.id },
     });
     await tx.membership.deleteMany({ where: { userId: user.id } });
-    await tx.invite.deleteMany({
+    await tx.webPushSubscription.deleteMany({ where: { userId: user.id } });
+    const theirs = {
+      OR: [
+        { invitedById: user.id },
+        { targetUsername: user.username },
+        ...(user.email ? [{ targetEmail: user.email }] : []),
+      ],
+    };
+    const bumped = await tx.seatBump.findMany({
+      where: { compensatedAt: null, inviteId: { not: null } },
+      select: { inviteId: true },
+    });
+    releases = await tx.invite.findMany({
       where: {
-        OR: [
-          { invitedById: user.id },
-          { targetUsername: user.username },
-          ...(user.email ? [{ targetEmail: user.email }] : []),
+        AND: [
+          theirs,
+          {
+            OR: [
+              { status: "PENDING" },
+              { seatReleasePendingAt: { not: null } },
+              { id: { in: bumped.map((row) => row.inviteId as string) } },
+            ],
+          },
         ],
       },
+      select: { id: true, workspaceId: true },
+    });
+    for (const invite of releases) {
+      await tx.invite.update({
+        where: { id: invite.id },
+        data: {
+          status: "EXPIRED",
+          seatReleasePendingAt: new Date(),
+          targetUsername: null,
+          targetEmail: null,
+          token: `released:${invite.id}`,
+        },
+      });
+    }
+    await tx.invite.deleteMany({
+      where: { AND: [theirs, { id: { notIn: releases.map((row) => row.id) } }] },
     });
     await tx.notification.deleteMany({ where: { userId: user.id } });
     await tx.session.deleteMany({ where: { userId: user.id } });
@@ -173,6 +216,21 @@ export async function confirmAccountDeletionAction(
       },
     });
   });
+
+  const { releaseInviteSeat } = await import("@/lib/invite-expiry");
+  for (const invite of releases) {
+    try {
+      await releaseInviteSeat(invite.id, invite.workspaceId);
+    } catch (error) {
+      // The account is gone either way. The scheduled run retries the release.
+      console.error("[account:delete] seat release", invite.id, error);
+    }
+  }
+
+  const { syncWorkspaceGroupMembers } = await import("@/lib/workspace-group-chats");
+  for (const workspaceId of workspaceIds) {
+    await syncWorkspaceGroupMembers(workspaceId);
+  }
 
   await destroySession();
   revalidatePath("/", "layout");
